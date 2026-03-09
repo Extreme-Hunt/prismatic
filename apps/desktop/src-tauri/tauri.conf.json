@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "prismatic",
+  "productName": "Prismatic",
   "version": "0.1.0",
-  "identifier": "com.extremehunt.prismatic",
+  "identifier": "com.extremehunt.universal-prismatic",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -12,9 +12,11 @@
   "app": {
     "windows": [
       {
-        "title": "prismatic",
-        "width": 800,
-        "height": 600
+        "title": "Prismatic",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600
       }
     ],
     "security": {
