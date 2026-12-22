@@ -36,3 +36,5 @@ directories = "6.0.0"
 
 [dev-dependencies]
 egui_kittest = "0.38.1"
+# The same version as prismatic-core, to build test databases.
+rusqlite = { version = "0.44", features = ["bundled"] }

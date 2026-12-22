@@ -3020,6 +3020,7 @@ dependencies = [
  "image",
  "prismatic-core",
  "rfd",
+ "rusqlite",
  "serde",
  "serde_json",
 ]

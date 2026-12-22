@@ -13,19 +13,17 @@
 //! tasks; the app asks before anything would throw edits away (see
 //! `App::apply`).
 //!
-//! # Extension points for Phase 3b
+//! # Views
 //!
-//! - **Raw tree / SQLite grid:** add a module drawing [`Tab::Raw`] and turn
-//!   on [`SHOW_RAW_TAB`]. Raw edits go through `Document::apply` with
-//!   pointers under `/raw`; `Document::is_editable` says whether the engine
-//!   writes raw back. The SQLite grid can use the same tab slot.
-//! - **Compare / Backups:** turn on [`SHOW_COMPARE_AND_BACKUPS`] and handle
-//!   `EditorAction::Compare` / `EditorAction::Backups`.
-//! - **Batch edits:** `EditorAction::ToggleBatch` (Ctrl+B) arrives in
-//!   [`EditorScreen::handle`]; apply a batch with `Document::apply_group`
-//!   so it is one undo step.
-//! - **Debug patch:** the game card leaves room under Change folder
-//!   ([`EditorScreen::debug_controls`]).
+//! - **Sections** (party, inventory, variables, switches) and the **raw
+//!   tree** ([`raw`]) edit the document; batch mode (Ctrl+B) applies one
+//!   action to selected entries as one undo step (`Document::apply_group`).
+//! - **SQLite** saves show the table grid ([`tables`]) instead, with its
+//!   own pending cell edits; they count as unsaved changes, and the changes
+//!   pane is hidden.
+//! - **Compare / Backups** open dialogs (`dialogs::compare`,
+//!   `dialogs::backups`); a restore runs here and reads the save again.
+//! - **Debug patch:** the game card's switch ([`EditorScreen::debug_controls`]).
 
 pub mod batch_bar;
 pub mod cells;
@@ -34,6 +32,7 @@ pub mod inventory;
 pub mod party;
 pub mod raw;
 pub mod switches;
+pub mod tables;
 pub mod variables;
 
 use crate::actions::{AppAction, EditorAction};
@@ -73,6 +72,8 @@ pub enum Tab {
     Variables,
     Switches,
     Raw,
+    /// The SQLite grid, the only tab of a SQLite save.
+    Tables,
 }
 
 impl Tab {
@@ -83,6 +84,7 @@ impl Tab {
             Tab::Variables => "Variables",
             Tab::Switches => "Switches",
             Tab::Raw => "Raw",
+            Tab::Tables => "Tables",
         }
     }
 
@@ -93,6 +95,7 @@ impl Tab {
             Tab::Variables => "Search variables",
             Tab::Switches => "Search switches",
             Tab::Raw => "Search keys and values",
+            Tab::Tables => "Search tables",
         }
     }
 }
@@ -184,6 +187,7 @@ pub struct EditorScreen {
     variables: variables::State,
     switches: switches::State,
     raw: raw::State,
+    tables: tables::State,
     changes_open: bool,
     saving: Option<SaveJob>,
     reloading: Option<ReloadJob>,
@@ -230,6 +234,7 @@ impl EditorScreen {
             variables: variables::State::default(),
             switches: switches::State::default(),
             raw: raw::State::new(renpy),
+            tables: tables::State::default(),
             changes_open: false,
             saving: None,
             reloading: None,
@@ -279,11 +284,43 @@ impl EditorScreen {
 
     /// Unsaved changes in the open save.
     pub fn unsaved_count(&self) -> usize {
-        self.document().map_or(0, Document::pending_count)
+        self.document().map_or(0, Document::pending_count) + self.tables.unsaved()
     }
 
     pub fn is_saving(&self) -> bool {
-        self.saving.is_some()
+        self.saving.is_some() || self.tables.is_saving()
+    }
+
+    /// A SQLite database: the grid instead of sections, no changes pane.
+    fn is_sqlite(&self) -> bool {
+        self.engine.id == "sqlite"
+    }
+
+    fn tabs(&self, data: &SaveData) -> Vec<Tab> {
+        if self.is_sqlite() {
+            vec![Tab::Tables]
+        } else {
+            tabs_for(data)
+        }
+    }
+
+    fn poll_tables(&mut self, ctx: &egui::Context, cx: &mut Cx<'_>) {
+        let Some(done) = self.tables.poll() else {
+            return;
+        };
+        if done.wrote {
+            self.last_saved = Some(clock_now());
+            self.backup_generation.fetch_add(1, Ordering::Relaxed);
+            self.refresh = Some(list_saves(ctx, &self.plugin, &self.game_dir));
+        }
+        match done.message {
+            Ok(text) => cx.notify.flash(text, FlashKind::Success),
+            Err((text, Some(retry))) => cx.notify.error_with_action(text, "Try again", retry),
+            Err((text, None)) => cx.notify.error(text),
+        }
+        if let Some(then) = done.then {
+            cx.actions.push(then);
+        }
     }
 
     /// "09:41" after a save in this session.
@@ -335,6 +372,7 @@ impl EditorScreen {
         self.poll_reload(cx);
         self.poll_debug(ctx, cx);
         self.poll_compare_and_restore(ctx, cx);
+        self.poll_tables(ctx, cx);
         if let Some(doc) = self.document_mut() {
             doc.set_depth(cx.prefs.undo_history_depth as usize);
         }
@@ -517,7 +555,7 @@ impl EditorScreen {
             Some(sync),
             cx.prefs.undo_history_depth as usize,
         );
-        let tabs = tabs_for(doc.data());
+        let tabs = self.tabs(doc.data());
         if !tabs.contains(&self.tab) {
             self.tab = tabs.first().copied().unwrap_or(Tab::Party);
         }
@@ -604,6 +642,7 @@ impl EditorScreen {
         };
         if self.selected != Some(index) {
             self.raw = raw::State::new(self.engine.id == "renpy");
+            self.tables = tables::State::default();
         }
         self.selected = Some(index);
         let task = parse_task(ctx, &self.plugin, PathBuf::from(&save.path), &self.game_dir);
@@ -649,6 +688,17 @@ impl EditorScreen {
                     }
                     cx.clear_drafts = true;
                 }
+            }
+            EditorAction::DiscardAll if self.is_sqlite() => {
+                let n = self.tables.unsaved();
+                self.tables.discard();
+                cx.notify.flash(
+                    match n {
+                        1 => "Discarded 1 change.".to_string(),
+                        n => format!("Discarded {n} changes."),
+                    },
+                    FlashKind::Info,
+                );
             }
             EditorAction::DiscardAll => {
                 if let Some(doc) = self.document_mut() {
@@ -718,8 +768,11 @@ impl EditorScreen {
                 self.reloading = None;
                 self.restoring = Some((task, when));
             }
-            // Later in this phase.
-            EditorAction::DeleteRows { .. } => {}
+            EditorAction::DeleteRows { table, rowids } => {
+                if let Some(db) = self.selected_save().map(|s| PathBuf::from(&s.path)) {
+                    self.tables.delete(ctx, &db, table, rowids);
+                }
+            }
         }
     }
 
@@ -730,6 +783,14 @@ impl EditorScreen {
         let Some(path) = self.selected_save().map(|s| PathBuf::from(&s.path)) else {
             return;
         };
+        if self.is_sqlite() {
+            if self.tables.unsaved() == 0 {
+                cx.notify.flash("Nothing to save.", FlashKind::Info);
+            } else {
+                self.tables.save(ctx, &path, then);
+            }
+            return;
+        }
         let Some(doc) = self.document() else {
             return;
         };
@@ -752,6 +813,8 @@ impl EditorScreen {
     }
 
     fn reload(&mut self, ctx: &egui::Context) {
+        // The app has asked about pending cell edits already.
+        self.tables.discard();
         let Some(path) = self.selected_save().map(|s| PathBuf::from(&s.path)) else {
             return;
         };
@@ -784,7 +847,7 @@ impl EditorScreen {
             }
         };
 
-        let save_text = if self.saving.is_some() {
+        let save_text = if self.is_saving() {
             "Saving…"
         } else {
             "Save"
@@ -795,7 +858,7 @@ impl EditorScreen {
                 PrimaryButton::new(save_text).icon(icon::FLOPPY_DISK),
             )
             .on_hover_text(tip("Save, keeping a backup".into(), Command::Save))
-            .on_disabled_hover_text(if self.saving.is_some() {
+            .on_disabled_hover_text(if self.is_saving() {
                 "Saving…".to_string()
             } else {
                 "Nothing to save yet".to_string()
@@ -804,7 +867,7 @@ impl EditorScreen {
             actions.push(AppAction::Editor(EditorAction::Save));
         }
 
-        if compact && doc.is_some() {
+        if compact && doc.is_some() && !self.is_sqlite() {
             let label = match pending {
                 0 => "No changes".to_string(),
                 1 => "1 change".to_string(),
@@ -916,7 +979,8 @@ impl EditorScreen {
             )
             .show(ui, |ui| self.navigator(ui, cx, &p));
 
-        if wide {
+        let sqlite = self.is_sqlite();
+        if wide && !sqlite {
             egui::Panel::right("changes")
                 .resizable(true)
                 .default_size(300.0)
@@ -938,19 +1002,20 @@ impl EditorScreen {
         }
 
         let mut out = Out::default();
-        let debounce = f64::from(cx.prefs.search_debounce) / 1000.0;
-        let batch_keys = cx.keymap.text(Command::ToggleBatch);
+        let opts = CentreOpts {
+            debounce: f64::from(cx.prefs.search_debounce) / 1000.0,
+            batch_keys: cx.keymap.text(Command::ToggleBatch),
+            page_size: cx.prefs.table_page_size as usize,
+        };
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(p.canvas)
                     .inner_margin(Margin::symmetric(24, 18)),
             )
-            .show(ui, |ui| {
-                self.centre(ui, &p, debounce, &batch_keys, &mut out)
-            });
+            .show(ui, |ui| self.centre(ui, &p, &opts, &mut out));
 
-        if !wide && self.changes_open {
+        if !wide && self.changes_open && !sqlite {
             let close = changes::overlay(
                 &ctx,
                 self.document(),
@@ -965,6 +1030,9 @@ impl EditorScreen {
 
         for text in out.flash {
             cx.notify.flash(text, FlashKind::Info);
+        }
+        for (dialog, opener) in out.dialogs {
+            cx.open_dialog(dialog, opener);
         }
         if let Some(doc) = self.document_mut() {
             for edit in out.edits {
@@ -1180,7 +1248,9 @@ impl EditorScreen {
         }
     }
 
-    fn centre(&mut self, ui: &mut Ui, p: &Palette, debounce: f64, batch_keys: &str, out: &mut Out) {
+    fn centre(&mut self, ui: &mut Ui, p: &Palette, opts: &CentreOpts, out: &mut Out) {
+        let (debounce, batch_keys) = (opts.debounce, opts.batch_keys.as_str());
+        let db = self.selected_save().map(|s| PathBuf::from(&s.path));
         let Some(name) = self.selected_save_name().map(str::to_string) else {
             empty_state(
                 ui,
@@ -1211,7 +1281,7 @@ impl EditorScreen {
             Some(Opened::Ready(doc)) => doc,
         };
 
-        let tabs = tabs_for(doc.data());
+        let tabs = self.tabs(doc.data());
         let mut tab = self.tab;
 
         // Header: the save name on the left; the search field on the right
@@ -1281,13 +1351,16 @@ impl EditorScreen {
             return;
         }
 
-        ui.horizontal(|ui| {
-            for &t in &tabs {
-                if tab_button(ui, p, t, count_for(doc.data(), t), t == tab).clicked() {
-                    tab = t;
+        // A SQLite save has one view, so no tab row.
+        if tabs != [Tab::Tables] {
+            ui.horizontal(|ui| {
+                for &t in &tabs {
+                    if tab_button(ui, p, t, count_for(doc.data(), t), t == tab).clicked() {
+                        tab = t;
+                    }
                 }
-            }
-        });
+            });
+        }
         self.tab = tab;
         let query = self.queries.get(&self.tab).cloned().unwrap_or_default();
         // The active tab's underline sits on this line.
@@ -1315,11 +1388,32 @@ impl EditorScreen {
                 out.edits.extend(raw_out.edits);
                 out.flash.extend(raw_out.flash);
             }
+            Tab::Tables => {
+                let tables = tables::tables_of(&doc.data().raw);
+                if let Some(db) = &db {
+                    tables::ui(
+                        ui,
+                        &mut self.tables,
+                        &tables,
+                        db,
+                        opts.page_size,
+                        &query,
+                        &mut out.dialogs,
+                    );
+                }
+            }
         }
         if std::mem::take(&mut out.clear_search) {
             self.queries.remove(&self.tab);
         }
     }
+}
+
+/// What the centre needs from the preferences and keymap.
+struct CentreOpts {
+    debounce: f64,
+    batch_keys: String,
+    page_size: usize,
 }
 
 /// What the sections hand back after drawing; applied after the frame.
@@ -1332,6 +1426,8 @@ pub struct Out {
     pub flash: Vec<String>,
     /// The section's "Clear search" button was pressed.
     pub clear_search: bool,
+    /// Dialogs to open (with the control that opened them).
+    pub dialogs: Vec<(Box<dyn crate::dialogs::Dialog>, Option<Id>)>,
 }
 
 /// How many entries a tab holds, shown next to its name.
@@ -1344,7 +1440,7 @@ fn count_for(data: &SaveData, tab: Tab) -> Option<usize> {
             .map(|i| i.items.len() + i.weapons.len() + i.armors.len()),
         Tab::Variables => data.variables.as_ref().map(Vec::len),
         Tab::Switches => data.switches.as_ref().map(Vec::len),
-        Tab::Raw => None,
+        Tab::Raw | Tab::Tables => None,
     }
 }
 

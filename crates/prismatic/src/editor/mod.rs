@@ -10,3 +10,4 @@ pub mod humanize;
 pub mod linediff;
 pub mod model;
 pub mod rawtree;
+pub mod sqlite;

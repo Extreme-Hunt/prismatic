@@ -193,3 +193,41 @@ pub fn backups(save: &Path) -> Vec<PathBuf> {
         .map(|entries| entries.flatten().map(|e| e.path()).collect())
         .unwrap_or_default()
 }
+
+pub const DB_FOLDER: &str = "Sample Database";
+
+/// A folder with one SQLite save, `progress.db`: `items` (name, qty) with
+/// `item_rows` rows and `hero` (name, level, note) with one. Returns the
+/// database file.
+pub fn sqlite_save(root: &Path, item_rows: usize) -> PathBuf {
+    let dir = root.join(DB_FOLDER);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("progress.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE items (name TEXT, qty INTEGER DEFAULT 0);
+         CREATE TABLE hero (name TEXT, level INTEGER, note TEXT);
+         INSERT INTO hero VALUES ('Arden', 14, NULL);",
+    )
+    .unwrap();
+    let names = ["Potion", "Ether", "Elixir", "Tent", "Herb", "Antidote"];
+    for i in 0..item_rows {
+        let name = if i < names.len() {
+            names[i].to_string()
+        } else {
+            format!("Crate {}", i + 1)
+        };
+        conn.execute(
+            "INSERT INTO items (name, qty) VALUES (?1, ?2)",
+            rusqlite::params![name, (i as i64 * 7 + 12) % 100],
+        )
+        .unwrap();
+    }
+    db
+}
+
+/// One cell of a test database.
+pub fn db_value(db: &Path, sql: &str) -> rusqlite::types::Value {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
