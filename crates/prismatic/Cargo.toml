@@ -45,11 +45,11 @@ base64 = "0.23"
 thiserror.workspace = true
 # The system's interface and monospace fonts (Settings › Appearance ›
 # "System"): DirectWrite on Windows, fontconfig opened at run time on Linux.
-fontique = { version = "0.13", default-features = false, features = ["system", "fontconfig-dlopen"] }
+fontique = { version = "0.14", default-features = false, features = ["system", "fontconfig-dlopen"] }
 
 [target.'cfg(windows)'.dependencies]
 self-replace = "1.5"
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 # Icon and version info in prismatic.exe (MSVC rc.exe or GNU windres).
