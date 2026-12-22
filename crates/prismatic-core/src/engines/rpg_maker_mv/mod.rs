@@ -15,8 +15,8 @@ const WEAPONS_KEY: &str = "_weapons";
 const ARMORS_KEY: &str = "_armors";
 const WEAPON_CLASS: &str = "weapon";
 const ARMOR_CLASS: &str = "armor";
-const CONFIG_SAVE: &str = "config.rpgsave";
-const GLOBAL_SAVE: &str = "global.rpgsave";
+/// Non-slot save files (settings and the save index), for MV and MZ alike.
+const NON_SLOT_SAVES: &[&str] = &["config", "global"];
 const EQUIP_SLOT_NAMES: &[&str] = &["Weapon", "Shield", "Head", "Body", "Accessory"];
 
 pub struct RpgMakerMvPlugin;
@@ -521,11 +521,12 @@ impl EnginePlugin for RpgMakerMvPlugin {
             name: "RPG Maker MV/MZ".into(),
             icon: "rpg-maker-mv".into(),
             supports_debug: true,
+            folder_kind: FolderKind::GameRoot,
             save_extensions: vec!["rpgsave".into(), "rmmzsave".into()],
             description: "RPG Maker MV and MZ game saves".into(),
             save_dir_hint: Some(
-                "Select the game folder containing your .rpgsave or .rmmzsave files.\n\
-                 Save files are usually in the game's root directory."
+                "Select the game folder (the one containing Game.exe).\n\
+                 Saves are read from www/save (MV) or save (MZ) inside it."
                     .to_string(),
             ),
             pick_mode: "folder".into(),
@@ -566,7 +567,7 @@ impl EnginePlugin for RpgMakerMvPlugin {
 
             if name.ends_with(".rpgsave") || name.ends_with(".rmmzsave") {
                 // Skip config saves
-                if name == CONFIG_SAVE || name == GLOBAL_SAVE {
+                if NON_SLOT_SAVES.contains(&name.split('.').next().unwrap_or_default()) {
                     continue;
                 }
 
@@ -747,5 +748,40 @@ impl EnginePlugin for RpgMakerMvPlugin {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(super) fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("prismatic_mv_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn mz_list_saves_skips_config_and_global() {
+        let game = temp_dir("mz_list");
+        fs::create_dir_all(game.join("js")).unwrap();
+        fs::write(game.join("js").join("rmmz_managers.js"), "").unwrap();
+        fs::create_dir_all(game.join("save")).unwrap();
+        for name in [
+            "file1.rmmzsave",
+            "global.rmmzsave",
+            "config.rmmzsave",
+            "notes.txt",
+        ] {
+            fs::write(game.join("save").join(name), "x").unwrap();
+        }
+
+        let plugin = RpgMakerMvPlugin;
+        assert!(plugin.detect(&game));
+        let saves = plugin.list_saves(&game).unwrap();
+        let names: Vec<&str> = saves.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["file1"]);
+        fs::remove_dir_all(&game).ok();
     }
 }

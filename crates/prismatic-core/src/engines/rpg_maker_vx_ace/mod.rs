@@ -876,11 +876,12 @@ impl EnginePlugin for RpgMakerVxaPlugin {
             name: "RPG Maker VX Ace".into(),
             icon: "rpg-maker-vx-ace".into(),
             supports_debug: true,
+            folder_kind: FolderKind::GameRoot,
             save_extensions: vec!["rvdata2".into()],
             description: "RPG Maker VX Ace game saves".into(),
             save_dir_hint: Some(
-                "Select the game folder containing your .rvdata2 save files.\n\
-                 Save files are usually in the game's root directory."
+                "Select the game folder (the one containing Game.exe and Data).\n\
+                 Save*.rvdata2 files are read from that folder."
                     .to_string(),
             ),
             pick_mode: "folder".into(),

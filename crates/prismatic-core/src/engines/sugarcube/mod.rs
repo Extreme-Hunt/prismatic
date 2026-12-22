@@ -13,6 +13,7 @@ impl EnginePlugin for SugarCubePlugin {
             name: "SugarCube".to_string(),
             icon: "sugarcube".to_string(),
             supports_debug: false,
+            folder_kind: FolderKind::SaveFolder,
             save_extensions: vec!["save".to_string()],
             description: "SugarCube / Twine 2 game saves".to_string(),
             save_dir_hint: Some(

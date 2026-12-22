@@ -256,17 +256,16 @@ impl EnginePlugin for RenpyPlugin {
             name: "Ren'Py".into(),
             icon: "renpy".into(),
             supports_debug: true,
+            folder_kind: FolderKind::GameRoot,
             save_extensions: vec!["save".into()],
             description: "Ren'Py visual novel engine saves".into(),
             save_dir_hint: Some(if cfg!(target_os = "windows") {
-                "Select the folder containing your .save files.\n\
-                 Typically found in:\n\
-                 <game_folder>/game/saves/ or %APPDATA%\\RenPy\\<game_name>"
+                "Select the game folder (the one containing the game and renpy folders).\n\
+                 Saves are read from game/saves and %APPDATA%\\RenPy\\<save directory>."
                     .to_string()
             } else {
-                "Select the folder containing your .save files.\n\
-                 Typically found in:\n\
-                 <game_folder>/game/saves/ or ~/.renpy/<game_name>"
+                "Select the game folder (the one containing the game and renpy folders).\n\
+                 Saves are read from game/saves and ~/.renpy/<save directory>."
                     .to_string()
             }),
             pick_mode: "folder".into(),

@@ -15,6 +15,7 @@ impl EnginePlugin for FlashSolPlugin {
             name: "Flash".to_string(),
             icon: "flash".to_string(),
             supports_debug: false,
+            folder_kind: FolderKind::SaveFolder,
             save_extensions: vec!["sol".to_string()],
             description: "Flash .sol saves".to_string(),
             save_dir_hint: Some(if cfg!(target_os = "windows") {

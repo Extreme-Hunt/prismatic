@@ -108,6 +108,7 @@ impl EnginePlugin for SqlitePlugin {
             name: "SQLite".to_string(),
             icon: "sqlite".to_string(),
             supports_debug: false,
+            folder_kind: FolderKind::SaveFolder,
             save_extensions: SAVE_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
             description: "Generic SQLite database save files".to_string(),
             save_dir_hint: Some(

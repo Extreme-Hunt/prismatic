@@ -14,6 +14,7 @@ impl EnginePlugin for UnityPlugin {
             name: "Unity".to_string(),
             icon: "unity".to_string(),
             supports_debug: false,
+            folder_kind: FolderKind::SaveFolder,
             save_extensions: SUPPORTED_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
             description: "Unity game saves (JSON, XML, ES3)".to_string(),
             save_dir_hint: Some(if cfg!(target_os = "windows") {

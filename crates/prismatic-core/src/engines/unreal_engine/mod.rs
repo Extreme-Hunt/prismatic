@@ -15,6 +15,7 @@ impl EnginePlugin for UnrealPlugin {
             name: "Unreal Engine".to_string(),
             icon: "unreal-engine".to_string(),
             supports_debug: false,
+            folder_kind: FolderKind::SaveFolder,
             save_extensions: vec!["sav".to_string()],
             description: "Unreal Engine game saves".to_string(),
             save_dir_hint: Some(if cfg!(target_os = "windows") {

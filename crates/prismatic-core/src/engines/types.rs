@@ -134,12 +134,24 @@ pub enum PatchAction {
     Modified { original: String },
 }
 
+/// Which folder the user should choose for an engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderKind {
+    /// The game's install folder; the engine finds the saves inside it.
+    GameRoot,
+    /// The folder that holds the save files themselves.
+    SaveFolder,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineInfo {
     pub id: String,
     pub name: String,
     pub icon: String,
     pub supports_debug: bool,
+    /// Whether the user picks the game folder or the save folder.
+    pub folder_kind: FolderKind,
     /// File extensions (without the dot, lower case) that identify save files.
     pub save_extensions: Vec<String>,
     pub description: String,

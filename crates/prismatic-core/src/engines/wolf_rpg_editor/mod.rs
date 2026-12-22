@@ -25,11 +25,12 @@ impl EnginePlugin for WolfRpgEditorPlugin {
             name: "Wolf RPG Editor".into(),
             icon: "wolf-rpg-editor".into(),
             supports_debug: true,
+            folder_kind: FolderKind::GameRoot,
             save_extensions: vec!["sav".into()],
             description: "Wolf RPG Editor game saves".into(),
             save_dir_hint: Some(
-                "Select the game folder containing your .sav save files.\n\
-                 Save files are usually in the game's root directory."
+                "Select the game folder (the one containing Game.exe and Data).\n\
+                 Saves are read from the Save folder inside it."
                     .to_string(),
             ),
             pick_mode: "folder".into(),

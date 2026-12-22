@@ -146,11 +146,12 @@ impl EnginePlugin for PgmmvPlugin {
             name: "Pixel Game Maker MV".into(),
             icon: "pixel-game-maker-mv".into(),
             supports_debug: false,
+            folder_kind: FolderKind::GameRoot,
             save_extensions: vec!["json".into()],
             description: "Pixel Game Maker MV encrypted saves".into(),
             save_dir_hint: Some(
-                "Select the game folder containing your save .json files.\n\
-                 Save files are usually in the game's root directory."
+                "Select the game folder (the one containing Resources).\n\
+                 Saves are read from Resources/save inside it."
                     .to_string(),
             ),
             pick_mode: "folder".into(),
