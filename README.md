@@ -82,6 +82,26 @@ pnpm tauri build --bundles rpm
 pnpm tauri build --bundles appimage
 ```
 
+## Releasing
+
+Releases are built, signed and published by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a version tag is pushed. The same steps run locally as `cargo xtask bundle`, `cargo xtask sign`, `cargo xtask latest-json` and `cargo xtask verify` (see [`xtask/src/main.rs`](xtask/src/main.rs)).
+
+One-time setup (repository owner): under **Settings → Secrets and variables → Actions**, add two repository secrets:
+
+- `TAURI_SIGNING_PRIVATE_KEY`: the content of the updater private key file, the key with ID `7E925295FA6C13FA`. Its public key is in [`packaging/updater.pub`](packaging/updater.pub) and built into every release since 1.0.0.
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: the key's password (an empty value if it has none).
+
+The release fails if the key is missing, and checks every signature against `packaging/updater.pub` before publishing, so a wrong key can't reach users.
+
+To release:
+
+1. Set `version` in [`crates/prismatic/Cargo.toml`](crates/prismatic/Cargo.toml), for example `2.0.0`, and add a `## [2.0.0]` section to `CHANGELOG.md`; it becomes the release notes.
+2. Tag and push: `git tag v2.0.0 && git push origin v2.0.0`. The tag must match the version.
+
+The workflow builds the MSI, the NSIS setup and the standalone exe on Windows and the deb, rpm and AppImage on Linux, signs them, publishes the release as the latest one, and uploads `latest.json` last.
+
+**Updating from 1.0.0:** 1.0.0 looks for updates only when you click **Check for updates**; it then installs 2.0.0 over itself. From 2.0.0 on, Prismatic checks at startup, following the update setting (Automatic, Notify or Off).
+
 ## Project Structure
 
 ```

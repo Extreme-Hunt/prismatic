@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 publish = false
 default-run = "prismatic"
+build = "build.rs"
 
 [[bin]]
 name = "prismatic"
@@ -33,6 +34,23 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 egui-phosphor = "0.15.0"
 rfd = "0.18.0"
 directories = "6.0.0"
+# Updater: HTTPS with rustls (no OpenSSL), the same minisign verifier as the
+# 1.0.0 updater, and in-place replacement of the standalone exe.
+ureq = "3.6"
+minisign-verify = "=0.2.5"
+semver = "1"
+base64 = "0.23"
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+self-replace = "1.5"
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+# Icon and version info in prismatic.exe (MSVC rc.exe or GNU windres).
+winresource = "0.1"
 
 [dev-dependencies]
 egui_kittest = "0.38.1"
+# Signs test data the way `tauri signer` does (updater tests).
+minisign = "=0.7.3"

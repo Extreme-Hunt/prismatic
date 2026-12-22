@@ -4,6 +4,8 @@
 //! line for a few seconds ([`Notifications::flash`]); only errors the user
 //! has to act on become toasts ([`Notifications::error`]). A toast with an
 //! action stays until dismissed; others go after the preference's duration.
+//! The one non-error toast is an offer the user may take up later, such as
+//! an available update ([`Notifications::info_with_action`]).
 
 use crate::actions::AppAction;
 use crate::theme::Palette;
@@ -24,9 +26,16 @@ pub struct Flash {
     shown_at: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Error,
+    Info,
+}
+
 #[derive(Debug, Clone)]
 pub struct Toast {
     id: u64,
+    pub kind: ToastKind,
     pub message: String,
     pub action: Option<(String, AppAction)>,
     shown_at: Option<f64>,
@@ -51,7 +60,7 @@ impl Notifications {
 
     /// An error toast that disappears after a while.
     pub fn error(&mut self, message: impl Into<String>) {
-        self.push(message.into(), None);
+        self.push(ToastKind::Error, message.into(), None);
     }
 
     /// An error toast with a button; it stays until dismissed or used.
@@ -61,15 +70,35 @@ impl Notifications {
         label: impl Into<String>,
         action: AppAction,
     ) {
-        self.push(message.into(), Some((label.into(), action)));
+        self.push(
+            ToastKind::Error,
+            message.into(),
+            Some((label.into(), action)),
+        );
     }
 
-    fn push(&mut self, message: String, action: Option<(String, AppAction)>) {
+    /// A non-error toast with a button (an update is available); it stays
+    /// until dismissed or used.
+    pub fn info_with_action(
+        &mut self,
+        message: impl Into<String>,
+        label: impl Into<String>,
+        action: AppAction,
+    ) {
+        self.push(
+            ToastKind::Info,
+            message.into(),
+            Some((label.into(), action)),
+        );
+    }
+
+    fn push(&mut self, kind: ToastKind, message: String, action: Option<(String, AppAction)>) {
         // The same message twice in a row would only stack noise.
         self.toasts.retain(|t| t.message != message);
         self.next_id += 1;
         self.toasts.push(Toast {
             id: self.next_id,
+            kind,
             message,
             action,
             shown_at: None,
@@ -149,8 +178,12 @@ fn toast_ui(ui: &mut Ui, p: &Palette, toast: &Toast) -> Option<Option<AppAction>
         })
         .show(ui, |ui| {
             ui.set_width(360.0);
-            // The left edge carries the error colour; the icon and words
-            // carry the meaning.
+            // The left edge carries the error (or accent) colour; the icon
+            // and words carry the meaning.
+            let (edge, glyph) = match toast.kind {
+                ToastKind::Error => (p.danger, icon::WARNING_CIRCLE),
+                ToastKind::Info => (p.accent, icon::INFO),
+            };
             let r = ui.max_rect();
             ui.painter().rect_filled(
                 egui::Rect::from_min_max(
@@ -163,10 +196,10 @@ fn toast_ui(ui: &mut Ui, p: &Palette, toast: &Toast) -> Option<Option<AppAction>
                     ne: 0,
                     se: 0,
                 },
-                p.danger,
+                edge,
             );
             ui.horizontal_top(|ui| {
-                widgets::icon(ui, icon::WARNING_CIRCLE, p.danger, 16.0);
+                widgets::icon(ui, glyph, edge, 16.0);
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     let close = widgets::icon_button(ui, icon::X, "Dismiss");
                     if close.clicked() {

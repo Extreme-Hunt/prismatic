@@ -1,10 +1,14 @@
 name: Build
 
+# Builds the app and its installers on Windows and Linux as a check (no
+# signing, nothing published). Installers are kept as workflow artifacts.
+
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, "egui-*"]
   pull_request:
-    branches: [main, master]
+    branches: [main, master, "egui-*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,16 +17,21 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            label: Linux
           - os: windows-latest
             label: Windows
+            targets: msi,nsis
+          - os: ubuntu-latest
+            label: Linux
+            targets: deb,rpm,appimage
 
     runs-on: ${{ matrix.os }}
     name: Build (${{ matrix.label }})
@@ -30,28 +39,30 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/setup-linux
-
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
+      - uses: ./.github/actions/setup-packaging
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/desktop/src-tauri -> target
 
-      - uses: actions/cache@v6
-        with:
-          path: .turbo
-          key: turbo-${{ runner.os }}-${{ github.sha }}
-          restore-keys: turbo-${{ runner.os }}-
+      - run: cargo build --release --locked -p prismatic
 
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm tauri:build
+      - run: cargo test --locked -p xtask
+
+      - run: cargo xtask bundle --target ${{ matrix.targets }} --out-dir dist
+
+      - name: Add the standalone exe
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cp target/release/prismatic.exe dist/Prismatic_standalone.exe
+
+      - name: Check the install-type markers
+        shell: bash
+        run: .github/scripts/check-markers.sh dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ matrix.label }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14

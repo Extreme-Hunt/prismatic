@@ -33,4 +33,9 @@ pub enum AppAction {
     GoToStart,
     SetEngineOrder(Vec<String>),
     ResetEngineOrder,
+    /// "Check for updates": check now and report the result.
+    CheckForUpdates,
+    /// Install the available update (downloading it first if needed). The
+    /// app exits when the installer starts.
+    InstallUpdate,
 }

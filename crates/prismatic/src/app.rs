@@ -18,6 +18,7 @@ use crate::screens::editor::{self, EditorScreen};
 use crate::screens::start::{self, Notice, StartScreen, StartView};
 use crate::tasks::{self, Task};
 use crate::theme::{self, Palette};
+use crate::updater::flow::UpdateFlow;
 use crate::widgets::{self, FocusRing};
 use egui::{Align, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText, Ui};
 use egui_phosphor::regular as icon;
@@ -71,6 +72,7 @@ pub struct App {
     notify: Notifications,
     detect: Option<Task<Detected>>,
     focus_ring: FocusRing,
+    updates: UpdateFlow,
     setup_done: bool,
 }
 
@@ -79,6 +81,8 @@ impl App {
     pub fn new(ctx: &egui::Context) -> Self {
         let mut app = Self::with_store(PrefsStore::platform());
         app.setup(ctx);
+        // Only the real app checks for updates; tests build it without.
+        app.updates = UpdateFlow::startup(ctx, app.prefs.update_mode);
         app
     }
 
@@ -106,6 +110,7 @@ impl App {
             notify,
             detect: None,
             focus_ring: FocusRing::default(),
+            updates: UpdateFlow::default(),
             setup_done: false,
         }
     }
@@ -184,6 +189,7 @@ impl App {
             actions.push(AppAction::OpenGameFolder);
         }
         self.poll_detect(&ctx, &mut actions);
+        self.updates.poll(&ctx, &mut self.notify);
 
         self.top_bar(ui, &p, &mut actions);
         self.status_line(ui, &p);
@@ -466,6 +472,23 @@ impl App {
             }
             AppAction::SetEngineOrder(order) => self.prefs.engine_order = order,
             AppAction::ResetEngineOrder => self.prefs.engine_order.clear(),
+            AppAction::CheckForUpdates => self.updates.check_now(ctx, &mut self.notify),
+            AppAction::InstallUpdate => {
+                // Installing quits the app, so never with edits unsaved.
+                let unsaved = match &self.screen {
+                    Screen::Editor(editor) => editor.unsaved_count(),
+                    Screen::Start => 0,
+                };
+                if unsaved > 0 {
+                    self.notify.info_with_action(
+                        "Save or discard your changes, then update",
+                        "Update",
+                        AppAction::InstallUpdate,
+                    );
+                } else {
+                    self.updates.install_now(ctx, &mut self.notify);
+                }
+            }
         }
     }
 
