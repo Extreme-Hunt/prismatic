@@ -53,10 +53,10 @@ jobs:
       - name: Check the signing secrets are set
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          UPDATER_SIGNING_KEY: ${{ secrets.UPDATER_SIGNING_KEY }}
         run: |
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is empty. Add the updater key (ID 7E925295FA6C13FA) and its password as repository secrets; see README > Releasing."
+          if [ -z "$UPDATER_SIGNING_KEY" ]; then
+            echo "::error::The UPDATER_SIGNING_KEY secret is empty. Add the updater key (ID 7E925295FA6C13FA) and its password as repository secrets; see README > Releasing."
             exit 1
           fi
 
@@ -82,8 +82,8 @@ jobs:
       - name: Sign
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          UPDATER_SIGNING_KEY: ${{ secrets.UPDATER_SIGNING_KEY }}
+          UPDATER_SIGNING_KEY_PASSWORD: ${{ secrets.UPDATER_SIGNING_KEY_PASSWORD }}
         run: cargo xtask sign dist/*
 
       - uses: actions/upload-artifact@v7

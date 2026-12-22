@@ -5,8 +5,8 @@
 //! bundle --target <msi|nsis|deb|rpm|appimage|all-for-host>[,...] [--binary-dir D] [--out-dir D]
 //!     Installers for target/release/prismatic (build it first).
 //! sign <file>...
-//!     Write <file>.sig like `tauri signer sign`. Reads TAURI_SIGNING_PRIVATE_KEY
-//!     and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (empty for none) from the environment.
+//!     Write <file>.sig like `tauri signer sign`. Reads UPDATER_SIGNING_KEY
+//!     and UPDATER_SIGNING_KEY_PASSWORD (empty for none) from the environment.
 //! latest-json --version V --base-url URL --assets-dir D [--notes-file F] [--out F]
 //!     The update manifest for the signed assets in D (default out: D/latest.json).
 //! verify <file> <sig>
