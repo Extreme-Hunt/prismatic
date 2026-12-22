@@ -58,8 +58,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Headers for the native app's windowing (eframe/winit) and file dialog.
+      # The Tauri crate is its own workspace; the lint job above covers it.
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libgl1-mesa-dev
+
       - run: cargo fmt --all --check
-      # The Tauri crate needs the WebKit system packages; the lint job above
-      # installs them and runs clippy on it.
-      - run: cargo clippy --workspace --all-targets --exclude prismatic -- -D warnings
-      - run: cargo test --workspace --exclude prismatic
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
