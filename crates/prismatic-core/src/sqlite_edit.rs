@@ -153,10 +153,12 @@ pub fn update_rows(db: &Path, changes: &[CellChange]) -> Result<usize> {
     Ok(affected)
 }
 
-/// Insert a row of default values into `table` and return its rowid.
+/// Insert a row of default values into `table`, after backing up the
+/// database, and return its rowid.
 pub fn insert_row(db: &Path, table: &str) -> Result<i64> {
     let conn = Connection::open(db)?;
     table_columns(&conn, table)?;
+    BackupManager::create_backup(db)?;
     conn.execute(
         &format!("INSERT INTO {} DEFAULT VALUES", quote_ident(table)),
         [],
@@ -304,6 +306,33 @@ mod tests {
         assert!(table_exists(&db, "x"));
         // Rejected edits take no backup.
         assert!(!dir.join("save_backups").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn every_write_takes_a_backup_first() {
+        let (dir, db) = sample_db("backups");
+        let backups = || BackupManager::list_backups(&db).unwrap().len();
+        assert_eq!(backups(), 0);
+
+        let before = std::fs::read(&db).unwrap();
+        insert_row(&db, "x").unwrap();
+        let after_insert = BackupManager::list_backups(&db).unwrap();
+        assert_eq!(after_insert.len(), 1, "insert takes a backup");
+        assert_eq!(std::fs::read(&after_insert[0].path).unwrap(), before);
+
+        delete_rows(&db, "x", &[1]).unwrap();
+        update_rows(
+            &db,
+            &[CellChange {
+                table: TRICKY_TABLE.into(),
+                rowid: 1,
+                column: "name".into(),
+                value: json!("Player"),
+            }],
+        )
+        .unwrap();
+        assert_eq!(backups(), 3, "delete and update take backups too");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
