@@ -4,6 +4,7 @@ pub mod reader;
 pub mod vardb;
 
 use crate::engines::types::*;
+use crate::engines::utils::has_extension;
 use crate::engines::EnginePlugin;
 
 // Magic number constants for Wolf RPG Editor save file parsing
@@ -36,24 +37,7 @@ impl EnginePlugin for WolfRpgEditorPlugin {
     }
 
     fn detect(&self, game_dir: &Path) -> bool {
-        // Must have Data/*.wolf files AND must NOT be an RPG Maker game
-        let has_wolf = game_dir
-            .join("Data")
-            .read_dir()
-            .ok()
-            .map(|entries| {
-                entries.filter_map(|e| e.ok()).any(|e| {
-                    e.path()
-                        .extension()
-                        .is_some_and(|ext| ext == "wolf-rpg-editor")
-                })
-            })
-            .unwrap_or(false);
-
-        let not_rpgmaker = !game_dir.join("Data").join("Actors.rvdata2").exists()
-            && !game_dir.join("www").join("js").exists();
-
-        has_wolf && not_rpgmaker
+        is_wolf_game(game_dir)
     }
 
     fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>> {
@@ -327,6 +311,26 @@ impl EnginePlugin for WolfRpgEditorPlugin {
     }
 }
 
+/// A Wolf RPG Editor game folder has its data either packed into `.wolf`
+/// archives (`Data/*.wolf`, or a single `Data.wolf` next to the exe) or
+/// unpacked under `Data/BasicData/` (which holds `Game.dat`). RPG Maker
+/// folders, which also have a `Data` folder, are rejected.
+fn is_wolf_game(game_dir: &Path) -> bool {
+    let data = game_dir.join("Data");
+    let has_wolf_archive = data
+        .read_dir()
+        .map(|entries| entries.flatten().any(|e| has_extension(&e.path(), "wolf")))
+        .unwrap_or(false);
+    let has_wolf = has_wolf_archive
+        || game_dir.join("Data.wolf").is_file()
+        || data.join("BasicData").join("Game.dat").is_file();
+
+    let is_rpgmaker =
+        data.join("Actors.rvdata2").exists() || game_dir.join("www").join("js").exists();
+
+    has_wolf && !is_rpgmaker
+}
+
 fn vardb_to_variables(vardb: &vardb::VariableDatabase) -> Vec<Variable> {
     let mut variables = Vec::new();
     for (ti, vtype) in vardb.types.iter().enumerate() {
@@ -370,6 +374,54 @@ fn vardb_to_variables(vardb: &vardb::VariableDatabase) -> Vec<Variable> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_game(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("prismatic_wolf_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Data")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn detect_packed_data_folder() {
+        let dir = temp_game("packed");
+        assert!(
+            !WolfRpgEditorPlugin.detect(&dir),
+            "empty Data folder is not Wolf"
+        );
+        fs::write(dir.join("Data").join("BasicData.WOLF"), b"").unwrap();
+        assert!(WolfRpgEditorPlugin.detect(&dir));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn detect_single_data_archive_and_unpacked_data() {
+        let packed = temp_game("single");
+        fs::write(packed.join("Data.wolf"), b"").unwrap();
+        assert!(WolfRpgEditorPlugin.detect(&packed));
+
+        let unpacked = temp_game("unpacked");
+        fs::create_dir_all(unpacked.join("Data").join("BasicData")).unwrap();
+        fs::write(
+            unpacked.join("Data").join("BasicData").join("Game.dat"),
+            b"",
+        )
+        .unwrap();
+        assert!(WolfRpgEditorPlugin.detect(&unpacked));
+
+        fs::remove_dir_all(&packed).ok();
+        fs::remove_dir_all(&unpacked).ok();
+    }
+
+    #[test]
+    fn detect_rejects_rpg_maker_folders() {
+        let dir = temp_game("rpgmaker");
+        fs::write(dir.join("Data").join("BasicData.wolf"), b"").unwrap();
+        fs::write(dir.join("Data").join("Actors.rvdata2"), b"").unwrap();
+        assert!(!WolfRpgEditorPlugin.detect(&dir));
+        fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     #[ignore] // requires real save file on disk
