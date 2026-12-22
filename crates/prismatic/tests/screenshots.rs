@@ -7,7 +7,9 @@
 //! ```
 #![cfg(feature = "screenshots")]
 
-use egui::{Key, Role};
+mod common;
+
+use egui::{Key, Modifiers, Role};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use prismatic::app::Screen;
@@ -148,4 +150,105 @@ fn render_error_toast() {
         std::fs::write(dir.join(prismatic::prefs::FILE_NAME), "{ broken").unwrap();
     }
     std::fs::remove_dir_all(&dir).ok();
+}
+
+fn type_into(h: &mut Harness<'static, App>, label: &str, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, label).focus();
+    h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.get_by_role_and_label(Role::TextInput, label)
+        .type_text(text);
+    h.step();
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+}
+
+fn wait_for(h: &mut Harness<'static, App>, done: impl Fn(&Harness<'static, App>) -> bool) {
+    for _ in 0..300 {
+        h.step();
+        if done(h) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out");
+}
+
+/// The editor with a synthetic RPG Maker MV save: every section, a few
+/// pending edits, the collapsed changes pane and the dialogs.
+#[test]
+fn render_editor() {
+    let root = common::temp_dir("shots_editor");
+    let game = common::mv_game(&root);
+    let save_path = game.join("www").join("save").join("file1.rpgsave");
+    for (theme, theme_name) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+        for size in [(900.0, 600.0), (1280.0, 800.0), (1600.0, 900.0)] {
+            let tag = format!("{theme_name}-{}x{}", size.0, size.1);
+            // A fresh copy of the save each round.
+            common::write_save(&save_path, common::save_raw(1500));
+            let mut p = Prefs {
+                theme,
+                ..Prefs::default()
+            };
+            p.add_recent("rpg-maker-mv", &game.to_string_lossy(), 1);
+            let mut h = harness(p, size);
+            settle(&mut h, 200);
+            h.get_by_label_contains(&format!("{}, RPG Maker MV", common::GAME_NAME))
+                .click();
+            wait_for(&mut h, |h| h.query_by_label_contains("file1,").is_some());
+            settle(&mut h, 100);
+            save(&mut h, &format!("editor-noselection-{tag}"));
+            h.get_by_label_contains("file1,").click();
+            wait_for(&mut h, |h| {
+                h.state().editor().is_some_and(|e| e.document().is_some())
+            });
+            settle(&mut h, 200);
+            save(&mut h, &format!("editor-party-clean-{tag}"));
+
+            type_into(&mut h, "Gold", "99999");
+            type_into(&mut h, "Arden, Level", "15");
+            settle(&mut h, 100);
+            save(&mut h, &format!("editor-party-{tag}"));
+
+            h.get_by_label_contains("Inventory").click();
+            settle(&mut h, 100);
+            type_into(&mut h, "Ether quantity", "9");
+            settle(&mut h, 100);
+            save(&mut h, &format!("editor-inventory-{tag}"));
+
+            h.get_by_label_contains("Variables").click();
+            settle(&mut h, 100);
+            type_into(&mut h, "Variable 2 Gate keys", "oops");
+            settle(&mut h, 100);
+            save(&mut h, &format!("editor-variables-error-{tag}"));
+            type_into(&mut h, "Variable 2 Gate keys, Not a value: use a number, true or false, or text in \"quotes\".", "13");
+            settle(&mut h, 100);
+            save(&mut h, &format!("editor-variables-{tag}"));
+
+            h.get_by_label_contains("Switches").click();
+            settle(&mut h, 100);
+            h.get_by_label("Switch 3 Met the smith").click();
+            settle(&mut h, 100);
+            save(&mut h, &format!("editor-switches-{tag}"));
+
+            if size.0 < 1100.0 {
+                h.get_by_role_and_label(Role::Button, "5 changes").click();
+                settle(&mut h, 100);
+                save(&mut h, &format!("editor-overlay-{tag}"));
+                h.key_press(Key::Escape);
+                settle(&mut h, 60);
+            }
+
+            h.key_press_modifiers(Modifiers::COMMAND, Key::R);
+            settle(&mut h, 100);
+            save(&mut h, &format!("dialog-reload-{tag}"));
+            common::write_save(&save_path, common::save_raw(321));
+            h.get_by_role_and_label(Role::Button, "Reload and discard")
+                .click();
+            wait_for(&mut h, |h| h.query_by_label("Changed on disk").is_some());
+            settle(&mut h, 100);
+            save(&mut h, &format!("dialog-disk-changes-{tag}"));
+        }
+    }
+    std::fs::remove_dir_all(&root).ok();
 }

@@ -132,7 +132,11 @@ pub fn cell(
         .font(font)
         .text_color(p.text)
         .desired_width(style.width)
-        .clip_text(true);
+        .clip_text(true)
+        // Same height whatever the font, so mono values line up with the
+        // names beside them.
+        .min_size(egui::vec2(0.0, 26.0))
+        .align(egui::Align2::LEFT_CENTER);
     if style.numeric {
         edit = edit.align(egui::Align2::RIGHT_CENTER);
     }

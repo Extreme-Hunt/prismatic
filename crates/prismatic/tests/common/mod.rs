@@ -77,9 +77,9 @@ pub fn save_raw(gold: i64) -> Value {
         },
         "actors": {"_data": {"@c": 2, "@a": [
             null,
-            actor(1, "Arden", 1, 14, 5320, &[("weapon", 1), ("armor", 1), ("armor", 2), ("armor", 0), ("armor", 4)], &[1, 2, 5]),
-            actor(2, "Mira", 2, 12, 4110, &[("weapon", 2), ("armor", 0), ("armor", 3), ("armor", 0), ("armor", 0)], &[3, 4, 6, 7]),
-            actor(3, "Tobin", 3, 11, 3650, &[("weapon", 3), ("armor", 1), ("armor", 2), ("armor", 0), ("armor", 0)], &[1, 8])
+            actor(1, "Arden", 1, 14, 5320, &[("weapon", 1), ("armor", 2), ("armor", 1), ("armor", 0), ("armor", 4)], &[1, 2, 5]),
+            actor(2, "Mira", 2, 12, 4110, &[("weapon", 2), ("armor", 0), ("armor", 1), ("armor", 3), ("armor", 0)], &[3, 4, 6, 7]),
+            actor(3, "Tobin", 3, 11, 3650, &[("weapon", 3), ("armor", 2), ("armor", 0), ("armor", 3), ("armor", 4)], &[1, 8])
         ]}},
         "variables": {"_data": {"@a": variables}},
         "switches": {"_data": {"@a": switches}}

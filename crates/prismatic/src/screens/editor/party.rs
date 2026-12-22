@@ -133,6 +133,15 @@ fn card(
         return;
     };
     let who = c.name.clone();
+    // Modified fields get the amber bar in the card's left margin.
+    let bar_x = std::cell::Cell::new(0.0_f32);
+    let bar = |ui: &Ui, r: egui::Rect| {
+        let x = bar_x.get();
+        cells::modified_bar(
+            ui,
+            egui::Rect::from_min_max(egui::pos2(x, r.top()), egui::pos2(x + 3.0, r.bottom())),
+        );
+    };
     let field = |ui: &mut Ui,
                  edits: &mut Vec<EditCommand>,
                  key: &str,
@@ -152,14 +161,7 @@ fn card(
             parse,
         );
         if modified {
-            let r = out.response.rect;
-            cells::modified_bar(
-                ui,
-                egui::Rect::from_min_max(
-                    egui::pos2(r.left() - 7.0, r.top()),
-                    egui::pos2(r.left() - 4.0, r.bottom()),
-                ),
-            );
+            bar(ui, out.response.rect);
         }
         if let Some(v) = out.committed {
             edits.extend(doc.command(&ptr, v, &name));
@@ -173,161 +175,181 @@ fn card(
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(width - 28.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            let mut errors: Vec<String> = Vec::new();
+            bar_x.set(ui.max_rect().left() - 10.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let mut errors: Vec<String> = Vec::new();
 
-            // Name, then class and id.
-            ui.horizontal(|ui| {
-                let name_w = (ui.available_width() - 110.0).clamp(120.0, 260.0);
-                errors.extend(field(
-                    ui,
-                    edits,
-                    "name",
-                    "Name",
-                    c.name.clone(),
-                    CellStyle::text(name_w).framed(),
-                    &|t| {
-                        if t.is_empty() {
-                            Err("Enter a name.".into())
-                        } else {
-                            Ok(Value::String(t.to_string()))
+                // Name, then class and id.
+                ui.horizontal(|ui| {
+                    let name_w = (ui.available_width() - 110.0).clamp(120.0, 260.0);
+                    errors.extend(field(
+                        ui,
+                        edits,
+                        "name",
+                        "Name",
+                        c.name.clone(),
+                        CellStyle::text(name_w).framed(),
+                        &|t| {
+                            if t.is_empty() {
+                                Err("Enter a name.".into())
+                            } else {
+                                Ok(Value::String(t.to_string()))
+                            }
+                        },
+                    ));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("#{}", c.id))
+                                .text_style(role::numeric_meta())
+                                .color(p.text_secondary),
+                        );
+                        if let Some(class) = &c.class_name {
+                            ui.add(egui::Label::new(widgets::meta(p, class.as_str())).truncate());
                         }
-                    },
-                ));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("#{}", c.id))
-                            .text_style(role::numeric_meta())
-                            .color(p.text_secondary),
-                    );
-                    if let Some(class) = &c.class_name {
-                        ui.add(egui::Label::new(widgets::meta(p, class.as_str())).truncate());
-                    }
+                    });
                 });
-            });
 
-            ui.horizontal(|ui| {
-                ui.label(widgets::label(p, "Level"));
-                errors.extend(field(
-                    ui,
-                    edits,
-                    "level",
-                    "Level",
-                    c.level.to_string(),
-                    CellStyle::number(64.0).framed(),
-                    &|t| cells::parse_int(t, 1, 9999),
-                ));
-                ui.add_space(12.0);
-                ui.label(widgets::label(p, "EXP"));
-                errors.extend(field(
-                    ui,
-                    edits,
-                    "exp",
-                    "EXP",
-                    c.exp.to_string(),
-                    CellStyle::number(110.0).framed(),
-                    &|t| cells::parse_int(t, 0, 999_999_999_999),
-                ));
-            });
+                ui.horizontal(|ui| {
+                    ui.label(widgets::label(p, "Level"));
+                    errors.extend(field(
+                        ui,
+                        edits,
+                        "level",
+                        "Level",
+                        c.level.to_string(),
+                        CellStyle::number(64.0).framed(),
+                        &|t| cells::parse_int(t, 1, 9999),
+                    ));
+                    ui.add_space(12.0);
+                    ui.label(widgets::label(p, "EXP"));
+                    errors.extend(field(
+                        ui,
+                        edits,
+                        "exp",
+                        "EXP",
+                        c.exp.to_string(),
+                        CellStyle::number(110.0).framed(),
+                        &|t| cells::parse_int(t, 0, 999_999_999_999),
+                    ));
+                });
 
-            // Stats: label and value pairs in columns.
-            if !c.stats.is_empty() {
-                ui.add_space(2.0);
-                ui.label(widgets::label(p, "Stats"));
-                let pair_w = 150.0;
-                let per_row = ((ui.available_width() / pair_w).floor() as usize).clamp(1, 4);
-                egui::Grid::new(("stats", c.id))
-                    .num_columns(per_row * 2)
-                    .spacing([10.0, 6.0])
-                    .show(ui, |ui| {
-                        for (i, stat) in c.stats.iter().enumerate() {
-                            ui.label(RichText::new(&stat.label).color(p.text_secondary));
-                            let key = format!("stats/{i}/current");
-                            errors.extend(field(
-                                ui,
-                                edits,
-                                &key,
-                                &stat.label,
-                                cells::number_text(stat.current),
-                                CellStyle::number(70.0).framed(),
-                                &cells::parse_float,
-                            ));
-                            if (i + 1) % per_row == 0 {
+                // Stats: label and value pairs in columns.
+                if !c.stats.is_empty() {
+                    ui.add_space(2.0);
+                    ui.label(widgets::label(p, "Stats"));
+                    let (label_w, field_w, gap) = (56.0, 72.0, 14.0);
+                    // Label, field and the gap, each followed by item spacing.
+                    let spacing = ui.spacing().item_spacing.x;
+                    let pair = label_w + field_w + gap + 3.0 * spacing;
+                    let per_row = ((ui.available_width() + gap + spacing) / pair)
+                        .floor()
+                        .clamp(1.0, 4.0) as usize;
+                    for (row_i, row) in c.stats.chunks(per_row).enumerate() {
+                        ui.horizontal(|ui| {
+                            for (j, stat) in row.iter().enumerate() {
+                                let i = row_i * per_row + j;
+                                if j > 0 {
+                                    ui.add_space(gap);
+                                }
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(label_w, 26.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_min_width(label_w);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&stat.label).color(p.text_secondary),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                                let key = format!("stats/{i}/current");
+                                errors.extend(field(
+                                    ui,
+                                    edits,
+                                    &key,
+                                    &stat.label,
+                                    cells::number_text(stat.current),
+                                    CellStyle::number(field_w).framed(),
+                                    &cells::parse_float,
+                                ));
+                            }
+                        });
+                    }
+                }
+
+                // Equipment.
+                if !c.equipment.is_empty() {
+                    ui.add_space(2.0);
+                    ui.label(widgets::label(p, "Equipment"));
+                    egui::Grid::new(("equip", c.id))
+                        .num_columns(2)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            for (i, slot) in c.equipment.iter().enumerate() {
+                                ui.label(RichText::new(&slot.slot_name).color(p.text_secondary));
+                                let ptr = format!("{base}/equipment/{i}/item_id");
+                                let label = format!("{who}, {}", slot.slot_name);
+                                let list = match slot.data_class.as_str() {
+                                    "weapon" => &names.weapons,
+                                    _ => &names.armors,
+                                };
+                                let modified = doc.differs(&ptr);
+                                let r = if list.is_empty() {
+                                    let out = cells::cell(
+                                        ui,
+                                        Id::unique(("equip", c.id, i)),
+                                        &slot.item_id.unwrap_or(0).to_string(),
+                                        CellStyle::number(80.0).framed(),
+                                        &format!("{label} item number, 0 for none"),
+                                        &|t| cells::parse_int(t, 0, 99_999),
+                                    );
+                                    if let Some(v) = out.committed {
+                                        let v = if v == 0 { Value::Null } else { v };
+                                        edits.extend(doc.command(&ptr, v, &label));
+                                    }
+                                    out.response
+                                } else {
+                                    equipment_combo(
+                                        ui,
+                                        (c.id, i),
+                                        list,
+                                        slot.item_id,
+                                        &label,
+                                        |new| {
+                                            let v = new.map(Value::from).unwrap_or(Value::Null);
+                                            edits.extend(doc.command(&ptr, v, &label));
+                                        },
+                                    )
+                                };
+                                if modified {
+                                    bar(ui, r.rect);
+                                }
                                 ui.end_row();
                             }
-                        }
-                    });
-            }
+                        });
+                }
 
-            // Equipment.
-            if !c.equipment.is_empty() {
-                ui.add_space(2.0);
-                ui.label(widgets::label(p, "Equipment"));
-                egui::Grid::new(("equip", c.id))
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
+                if !c.skills.is_empty() {
+                    egui::CollapsingHeader::new(
+                        RichText::new(format!("Skills ({})", c.skills.len())).color(p.text),
+                    )
+                    .id_salt(("skills", c.id))
+                    .default_open(false)
                     .show(ui, |ui| {
-                        for (i, slot) in c.equipment.iter().enumerate() {
-                            ui.label(RichText::new(&slot.slot_name).color(p.text_secondary));
-                            let ptr = format!("{base}/equipment/{i}/item_id");
-                            let label = format!("{who}, {}", slot.slot_name);
-                            let list = match slot.data_class.as_str() {
-                                "weapon" => &names.weapons,
-                                _ => &names.armors,
-                            };
-                            let modified = doc.differs(&ptr);
-                            let r = if list.is_empty() {
-                                let out = cells::cell(
-                                    ui,
-                                    Id::unique(("equip", c.id, i)),
-                                    &slot.item_id.unwrap_or(0).to_string(),
-                                    CellStyle::number(80.0).framed(),
-                                    &format!("{label} item number, 0 for none"),
-                                    &|t| cells::parse_int(t, 0, 99_999),
-                                );
-                                if let Some(v) = out.committed {
-                                    let v = if v == 0 { Value::Null } else { v };
-                                    edits.extend(doc.command(&ptr, v, &label));
-                                }
-                                out.response
-                            } else {
-                                equipment_combo(ui, (c.id, i), list, slot.item_id, &label, |new| {
-                                    let v = new.map(Value::from).unwrap_or(Value::Null);
-                                    edits.extend(doc.command(&ptr, v, &label));
-                                })
-                            };
-                            if modified {
-                                let r = r.rect;
-                                cells::modified_bar(
-                                    ui,
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(r.left() - 7.0, r.top()),
-                                        egui::pos2(r.left() - 4.0, r.bottom()),
-                                    ),
-                                );
-                            }
-                            ui.end_row();
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        for skill in &c.skills {
+                            ui.label(RichText::new(&skill.name).color(p.text));
                         }
                     });
-            }
+                }
 
-            if !c.skills.is_empty() {
-                egui::CollapsingHeader::new(
-                    RichText::new(format!("Skills ({})", c.skills.len())).color(p.text),
-                )
-                .id_salt(("skills", c.id))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    for skill in &c.skills {
-                        ui.label(RichText::new(&skill.name).color(p.text));
-                    }
-                });
-            }
-
-            for e in errors {
-                ui.label(RichText::new(e).color(p.danger));
-            }
+                for e in errors {
+                    ui.label(RichText::new(e).color(p.danger));
+                }
+            });
         });
 }
 

@@ -46,14 +46,14 @@ impl Dialog for DiskChanges {
         ui.add_space(4.0);
         let n = self.rows.len();
         let what = if n == 1 {
-            "1 value".to_string()
+            "1 value differs".to_string()
         } else {
-            format!("{n} values")
+            format!("{n} values differ")
         };
         ui.add(
             egui::Label::new(
                 RichText::new(format!(
-                    "{what} in {} differ from the copy that was open. The editor now shows the file as it is on disk.",
+                    "{what} in {} from the copy that was open. The editor now shows the file as it is on disk.",
                     self.save
                 ))
                 .color(p.text),

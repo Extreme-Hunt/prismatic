@@ -846,17 +846,44 @@ impl EditorScreen {
             Some(Opened::Ready(doc)) => doc,
         };
 
-        // Header: save name, and what's going on with it.
+        let tabs = tabs_for(doc.data());
+        let mut tab = self.tab;
+
+        // Header: the save name on the left; the search field on the right
+        // stays in place whichever tab is showing.
         ui.horizontal(|ui| {
             ui.label(widgets::title(p, &name));
             if self.reloading.is_some() {
                 ui.add_space(8.0);
                 widgets::busy(ui, "Reloading…");
             }
+            if tabs.is_empty() {
+                return;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let query = self.queries.entry(tab).or_default();
+                let width = ui.available_width().clamp(120.0, 280.0);
+                let search = ui.add(
+                    egui::TextEdit::singleline(query)
+                        .id(Id::unique("editor_search"))
+                        .prefix(
+                            RichText::new(icon::MAGNIFYING_GLASS)
+                                .family(crate::fonts::icons())
+                                .size(14.0)
+                                .color(p.text_secondary),
+                        )
+                        .hint_text(tab.search_hint())
+                        .desired_width(width),
+                );
+                let search = search.accessible_name(tab.search_hint());
+                if self.focus_search {
+                    search.request_focus();
+                    self.focus_search = false;
+                }
+            });
         });
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
-        let tabs = tabs_for(doc.data());
         if tabs.is_empty() {
             empty_state(
                 ui,
@@ -867,30 +894,12 @@ impl EditorScreen {
             return;
         }
 
-        // Tabs on the left, the search field on the right.
-        let mut tab = self.tab;
-        let query = self.queries.entry(self.tab).or_default();
         ui.horizontal(|ui| {
             for &t in &tabs {
                 if tab_button(ui, p, t, count_for(doc.data(), t), t == tab).clicked() {
                     tab = t;
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let width = ui.available_width().clamp(140.0, 260.0);
-                let search = ui.add(
-                    egui::TextEdit::singleline(query)
-                        .id(Id::unique("editor_search"))
-                        .hint_text(tab.search_hint())
-                        .desired_width(width),
-                );
-                let search = search.accessible_name(tab.search_hint());
-                if self.focus_search {
-                    search.request_focus();
-                    self.focus_search = false;
-                }
-                widgets::icon(ui, icon::MAGNIFYING_GLASS, p.text_secondary, 15.0);
-            });
         });
         self.tab = tab;
         let query = self.queries.get(&self.tab).cloned().unwrap_or_default();

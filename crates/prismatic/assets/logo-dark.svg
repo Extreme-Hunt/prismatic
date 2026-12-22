@@ -17,36 +17,36 @@
   </defs>
   <g clip-path="url(#bounds)">
     <!-- White beam -->
-    <line x1="36" y1="256" x2="136" y2="256" stroke="#e0e0e0" stroke-width="10"
+    <line x1="36" y1="256" x2="136" y2="256" stroke="#e8e8f2" stroke-width="24"
       stroke-linecap="round" />
     <!-- Rainbow beams -->
-    <line x1="376" y1="256" x2="476" y2="108" stroke="#ef4444" stroke-width="10"
-      stroke-linecap="round" opacity="0.9" />
-    <line x1="376" y1="256" x2="480" y2="182" stroke="#f97316" stroke-width="10"
-      stroke-linecap="round" opacity="0.9" />
-    <line x1="376" y1="256" x2="480" y2="256" stroke="#eab308" stroke-width="10"
-      stroke-linecap="round" opacity="0.9" />
-    <line x1="376" y1="256" x2="480" y2="330" stroke="#22c55e" stroke-width="10"
-      stroke-linecap="round" opacity="0.9" />
-    <line x1="376" y1="256" x2="476" y2="404" stroke="#8b5cf6" stroke-width="10"
-      stroke-linecap="round" opacity="0.9" />
+    <line x1="376" y1="256" x2="476" y2="108" stroke="#ef4444" stroke-width="22"
+      stroke-linecap="round" opacity="1" />
+    <line x1="376" y1="256" x2="480" y2="182" stroke="#f97316" stroke-width="22"
+      stroke-linecap="round" opacity="1" />
+    <line x1="376" y1="256" x2="480" y2="256" stroke="#eab308" stroke-width="22"
+      stroke-linecap="round" opacity="1" />
+    <line x1="376" y1="256" x2="480" y2="330" stroke="#22c55e" stroke-width="22"
+      stroke-linecap="round" opacity="1" />
+    <line x1="376" y1="256" x2="476" y2="404" stroke="#8b5cf6" stroke-width="22"
+      stroke-linecap="round" opacity="1" />
   </g>
   <!-- Dark floppy body -->
-  <rect x="136" y="120" width="240" height="272" rx="20" fill="#34344a" />
+  <rect x="136" y="120" width="240" height="272" rx="20" fill="#55557a" />
   <!-- Chamfered corner and rainbow edge clipped to floppy -->
   <g clip-path="url(#floppyClip)">
-    <polygon points="136,120 180,120 136,164" fill="#40405a" />
+    <polygon points="136,120 180,120 136,164" fill="#6a6a90" />
     <rect x="368" y="120" width="5" height="272" fill="url(#er)" opacity="0.8" />
   </g>
   <!-- Metal slider -->
-  <rect x="196" y="120" width="120" height="72" rx="6" fill="#6e6e8c" />
-  <rect x="232" y="128" width="48" height="56" rx="4" fill="#34344a" />
+  <rect x="196" y="120" width="120" height="72" rx="6" fill="#9a9abc" />
+  <rect x="232" y="128" width="48" height="56" rx="4" fill="#55557a" />
   <!-- Label area -->
-  <rect x="172" y="252" width="168" height="100" rx="8" fill="#40405a" />
+  <rect x="172" y="252" width="168" height="100" rx="8" fill="#6a6a90" />
   <!-- Label lines -->
-  <line x1="192" y1="284" x2="320" y2="284" stroke="#8a8aa6" stroke-width="6" stroke-linecap="round" />
-  <line x1="192" y1="308" x2="290" y2="308" stroke="#8a8aa6" stroke-width="6" stroke-linecap="round" />
+  <line x1="192" y1="284" x2="320" y2="284" stroke="#b4b4d0" stroke-width="10" stroke-linecap="round" />
+  <line x1="192" y1="308" x2="290" y2="308" stroke="#b4b4d0" stroke-width="10" stroke-linecap="round" />
   <!-- Outline -->
-  <rect x="136" y="120" width="240" height="272" rx="20" fill="none" stroke="#a0a0bc"
-    stroke-width="14" />
+  <rect x="136" y="120" width="240" height="272" rx="20" fill="none" stroke="#d0d0e4"
+    stroke-width="16" />
 </svg>

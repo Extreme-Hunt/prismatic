@@ -317,8 +317,8 @@ pub fn readable_on(color: Color32, backgrounds: &[Color32], mode: ThemeMode) -> 
 /// transparent (the 1.x gradient), drawn as a mesh with vertex colours.
 pub fn paint_spectral_line(painter: &Painter, rect: Rect, mode: ThemeMode) {
     let alpha = match mode {
-        ThemeMode::Dark => 0.45,
-        ThemeMode::Light => 0.55,
+        ThemeMode::Dark => 0.9,
+        ThemeMode::Light => 0.8,
     };
     let violet = Color32::from_rgba_unmultiplied(168, 85, 247, (255.0 * alpha) as u8);
     let blue = Color32::from_rgba_unmultiplied(59, 130, 246, (255.0 * alpha) as u8);
