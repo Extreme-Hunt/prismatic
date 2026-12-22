@@ -277,15 +277,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "block-padding"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
-dependencies = [
- "hybrid-array",
-]
-
-[[package]]
 name = "block2"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -423,15 +414,6 @@ dependencies = [
  "semver",
  "serde",
  "toml 1.1.2+spec-1.1.0",
-]
-
-[[package]]
-name = "cbc"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896"
-dependencies = [
- "cipher",
 ]
 
 [[package]]
@@ -1893,7 +1875,6 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4250ce6452e92010fdf7268ccc5d14faa80bb12fc741938534c58f16804e03c7"
 dependencies = [
- "block-padding",
  "hybrid-array",
 ]
 
@@ -2946,20 +2927,12 @@ dependencies = [
 name = "prismatic"
 version = "1.0.0"
 dependencies = [
- "base64 0.23.1",
- "cbc",
  "chrono",
- "dirs",
- "flate2",
- "hex",
- "lz-str",
- "marshal-rs",
  "notify",
- "quick-xml 0.42.0",
+ "prismatic-core",
  "rusqlite",
  "serde",
  "serde_json",
- "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -2967,6 +2940,22 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-process",
  "tauri-plugin-updater",
+]
+
+[[package]]
+name = "prismatic-core"
+version = "1.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "dirs",
+ "flate2",
+ "lz-str",
+ "marshal-rs",
+ "quick-xml 0.42.0",
+ "rusqlite",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "twofish",
  "uesave",

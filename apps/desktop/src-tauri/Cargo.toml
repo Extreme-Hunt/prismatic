@@ -3,7 +3,7 @@ name = "prismatic"
 version = "1.0.0"
 description = "A cross-platform game save editor"
 authors = ["you"]
-edition = "2021"
+edition.workspace = true
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -11,34 +11,23 @@ edition = "2021"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+# Desktop only: the staticlib/cdylib outputs were for mobile targets, which this app never ships.
 name = "prismatic_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+prismatic-core.workspace = true
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-notify = "9"
-base64 = "0.23"
-flate2 = "1"
-twofish = "0.8"
-cbc = "0.2"
-chrono = "0.4"
-thiserror = "2"
-lz-str = "0.2"
-zip = "9"
-sha2 = "0.11"
-hex = "0.4"
-marshal-rs = { path = "../../../crates/marshal-rs" }
-uesave = "0.7"
-rusqlite = { version = "0.44", features = ["bundled"] }
-quick-xml = { version = "0.42", features = ["serialize"] }
-dirs = "7"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+serde.workspace = true
+serde_json.workspace = true
+notify = "9"
+chrono.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }

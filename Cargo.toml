@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/prismatic-core",
+    "crates/marshal-rs",
+    # The Tauri app stays in the workspace until the egui app replaces it.
+    "apps/desktop/src-tauri",
+]
+default-members = ["crates/prismatic-core", "crates/marshal-rs"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+prismatic-core = { path = "crates/prismatic-core" }
+marshal-rs = { path = "crates/marshal-rs" }
+serde = { version = "1", features = ["derive"] }
+# Key order in saves matters, so preserve_order is required (not just inherited from marshal-rs).
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+chrono = "0.4"

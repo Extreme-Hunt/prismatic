@@ -1,6 +1,6 @@
-use crate::backup::{BackupEntry, BackupManager};
-use crate::engines::types::*;
-use crate::engines::EngineRegistry;
+use prismatic_core::backup::{BackupEntry, BackupManager};
+use prismatic_core::engines::types::*;
+use prismatic_core::engines::EngineRegistry;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
@@ -22,7 +22,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    fn engine_and_dir(&self) -> Result<(std::sync::Arc<dyn crate::engines::EnginePlugin>, String), String> {
+    fn engine_and_dir(&self) -> Result<(std::sync::Arc<dyn prismatic_core::engines::EnginePlugin>, String), String> {
         let engine_id = self
             .current_engine
             .lock()
@@ -228,7 +228,7 @@ pub async fn browse_save_dir(
     let base = match dir {
         Some(d) => std::path::PathBuf::from(d),
         None => match default_dir {
-            Some(dd) => std::path::PathBuf::from(crate::platform::expand_env(&dd)),
+            Some(dd) => std::path::PathBuf::from(prismatic_core::platform::expand_env(&dd)),
             None => return Err("No directory specified and no default directory provided".to_string()),
         },
     };

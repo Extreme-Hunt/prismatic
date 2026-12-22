@@ -37,30 +37,6 @@ repository = "https://github.com/savannstm/marshal-rs"
 name = "marshal_rs"
 path = "src/lib.rs"
 
-[[example]]
-name = "complex"
-path = "examples/complex.rs"
-
-[[example]]
-name = "simple"
-path = "examples/simple.rs"
-
-[[test]]
-name = "dump"
-path = "tests/dump.rs"
-
-[[test]]
-name = "game"
-path = "tests/game.rs"
-
-[[test]]
-name = "load"
-path = "tests/load.rs"
-
-[[test]]
-name = "serde"
-path = "tests/serde.rs"
-
 [dependencies.bitflags]
 version = "2.10.0"
 

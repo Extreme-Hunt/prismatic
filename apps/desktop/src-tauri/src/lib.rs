@@ -1,11 +1,8 @@
-mod backup;
 mod commands;
-mod engines;
-pub(crate) mod platform;
 mod watcher;
 
 use commands::AppState;
-use engines::EngineRegistry;
+use prismatic_core::engines::{self, EngineRegistry};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use watcher::FileWatcher;
