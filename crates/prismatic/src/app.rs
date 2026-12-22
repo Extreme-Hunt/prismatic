@@ -12,6 +12,8 @@
 use crate::actions::{AppAction, EditorAction};
 use crate::dialogs::confirm::{ButtonKind, Confirm, ConfirmButton};
 use crate::dialogs::folder_browser::FolderBrowser;
+use crate::dialogs::settings::Settings;
+use crate::dialogs::shortcuts::ShortcutsOverlay;
 use crate::dialogs::{Dialog, DialogStack};
 use crate::engine_meta;
 use crate::keymap::{Command, Keymap};
@@ -21,7 +23,7 @@ use crate::screens::editor::{self, EditorScreen};
 use crate::screens::start::{self, Notice, StartScreen, StartView};
 use crate::tasks::{self, Task};
 use crate::theme::{self, Palette};
-use crate::updater::flow::UpdateFlow;
+use crate::updater::flow::{CheckFn, UpdateFlow, UpdateStatus};
 use crate::widgets::{self, FocusRing};
 use egui::{Align, Id, Layout, Margin, RichText, Ui};
 use egui_phosphor::regular as icon;
@@ -54,6 +56,8 @@ pub struct Cx<'a> {
     /// Set when the save shown changed under the text fields (undo,
     /// reload, discard), so their unfinished drafts are dropped.
     pub clear_drafts: bool,
+    /// The updater's state, for Settings › General.
+    pub update_status: UpdateStatus,
 }
 
 impl Cx<'_> {
@@ -92,6 +96,11 @@ pub struct App {
     allow_close: bool,
     updates: UpdateFlow,
     setup_done: bool,
+    /// The font choices the installed fonts were built for.
+    fonts_for: (String, String),
+    /// The zoom last applied to the context, to tell a change made in
+    /// Settings from one made with Ctrl+= / Ctrl+-.
+    applied_zoom: f32,
 }
 
 impl App {
@@ -133,7 +142,15 @@ impl App {
             allow_close: false,
             updates: UpdateFlow::default(),
             setup_done: false,
+            fonts_for: (String::new(), String::new()),
+            applied_zoom: 1.0,
         }
+    }
+
+    /// Use `checker` instead of the update server (tests).
+    pub fn set_update_checker(&mut self, checker: CheckFn) {
+        self.updates = UpdateFlow::with_checker(checker);
+        self.updates.set_mode(self.prefs.update_mode);
     }
 
     /// In-memory preferences, for tests.
@@ -189,11 +206,43 @@ impl App {
         }
         self.setup_done = true;
         egui_extras::install_image_loaders(ctx);
-        ctx.set_fonts(crate::fonts::definitions());
+        self.sync_fonts(ctx);
         ctx.set_zoom_factor(self.prefs.zoom);
+        self.applied_zoom = self.prefs.zoom;
         ctx.options_mut(|o| o.zoom_with_keyboard = true);
         self.palette.install(ctx);
         true
+    }
+
+    /// Rebuild the fonts when a font preference changed.
+    fn sync_fonts(&mut self, ctx: &egui::Context) -> bool {
+        let wanted = (self.prefs.app_font.clone(), self.prefs.mono_font.clone());
+        if self.fonts_for == wanted {
+            return false;
+        }
+        crate::fonts::install(ctx, &wanted.0, &wanted.1);
+        self.fonts_for = wanted;
+        true
+    }
+
+    /// Keep the context's zoom and the preference in step: Settings
+    /// changes the preference, Ctrl+= / Ctrl+- / Ctrl+0 change the context.
+    fn sync_zoom(&mut self, ctx: &egui::Context) {
+        let pref = self.prefs.zoom;
+        if (pref - self.applied_zoom).abs() > 0.001 {
+            ctx.set_zoom_factor(pref);
+            self.applied_zoom = pref;
+            return;
+        }
+        let zoom = ctx.zoom_factor();
+        if (zoom - self.applied_zoom).abs() > 0.001 {
+            self.prefs.set_zoom(zoom);
+            if (self.prefs.zoom - zoom).abs() > 0.001 {
+                // Outside the preference's range: hold it at the limit.
+                ctx.set_zoom_factor(self.prefs.zoom);
+            }
+            self.applied_zoom = self.prefs.zoom;
+        }
     }
 
     /// Re-apply the theme when the theme or accent preference changed.
@@ -211,19 +260,22 @@ impl App {
     /// call it from an `egui_kittest` harness.
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        // Fonts and styles take effect from the next pass, so redo this one.
-        if self.setup(&ctx) || self.sync_theme(&ctx) {
-            ctx.request_discard("fonts or theme changed");
+        // Fonts and styles take effect from the next pass. On the first
+        // frame nothing is drawn (the icon font isn't there yet); later the
+        // pass is drawn anyway and discarded, so the focused widget is still
+        // seen and keeps focus (Settings changes these while you type).
+        if self.setup(&ctx) {
+            ctx.request_discard("fonts and theme installed");
             return;
+        }
+        if self.sync_fonts(&ctx) | self.sync_theme(&ctx) {
+            ctx.request_discard("fonts or theme changed");
         }
         self.focus_ring.track_input(&ctx);
         let p = Arc::clone(&self.palette);
 
-        // egui handles Ctrl+= / Ctrl+- / Ctrl+0; keep the result.
-        let zoom = ctx.zoom_factor();
-        if (zoom - self.prefs.zoom).abs() > 0.001 {
-            self.prefs.set_zoom(zoom);
-        }
+        self.sync_zoom(&ctx);
+        self.updates.set_mode(self.prefs.update_mode);
 
         let keymap = Keymap::from_prefs(&self.prefs.keybindings);
         if keymap != self.keymap {
@@ -257,6 +309,7 @@ impl App {
                 keymap: &self.keymap,
                 dialogs: &mut requests,
                 clear_drafts: false,
+                update_status: self.updates.status(),
             };
             match &mut self.screen {
                 Screen::Start => {
@@ -306,6 +359,17 @@ impl App {
                     actions.push(AppAction::OpenGameFolder);
                     continue;
                 }
+                Command::OpenSettings => {
+                    actions.push(AppAction::OpenSettings {
+                        page: None,
+                        opener: None,
+                    });
+                    continue;
+                }
+                Command::ShowShortcuts | Command::ShowShortcutsAlt => {
+                    actions.push(AppAction::ShowShortcuts { opener: None });
+                    continue;
+                }
                 Command::Save => EditorAction::Save,
                 Command::Undo => EditorAction::Undo,
                 Command::Redo | Command::RedoAlt => EditorAction::Redo,
@@ -341,21 +405,40 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    let mark = crate::assets::app_mark_small(p.mode);
                     ui.add(
-                        egui::Image::new(crate::assets::app_mark(p.mode))
-                            .fit_to_exact_size(egui::vec2(24.0, 24.0)),
+                        egui::Image::new(mark)
+                            .fit_to_exact_size(egui::vec2(24.0, 24.0))
+                            .show_loading_spinner(false),
                     );
                     let crumbs = self.breadcrumb();
-                    if crumbs.is_empty() {
-                        ui.label(widgets::section(p, "Prismatic"));
-                        return;
-                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let gear = widgets::icon_button_tip(
+                            ui,
+                            icon::GEAR_SIX,
+                            "Settings",
+                            &self.keymap.tip("Settings", Command::OpenSettings),
+                        );
+                        if gear.clicked() {
+                            actions.push(AppAction::OpenSettings {
+                                page: None,
+                                opener: Some(gear.id),
+                            });
+                        }
                         if let Screen::Editor(editor) = &self.screen {
+                            ui.add_space(4.0);
+                            let (sep, _) =
+                                ui.allocate_exact_size(egui::vec2(1.0, 20.0), egui::Sense::hover());
+                            ui.painter().rect_filled(sep, 0, p.divider);
+                            ui.add_space(4.0);
                             editor.toolbar(ui, &self.keymap, actions);
                         }
                         ui.add_space(12.0);
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            if crumbs.is_empty() {
+                                ui.label(widgets::section(p, "Prismatic"));
+                                return;
+                            }
                             let home = ui
                                 .add(
                                     egui::Button::new(widgets::section(p, "Prismatic"))
@@ -645,6 +728,7 @@ impl App {
                     keymap: &self.keymap,
                     dialogs: &mut requests,
                     clear_drafts: false,
+                    update_status: self.updates.status(),
                 };
                 if let Screen::Editor(editor) = &mut self.screen {
                     editor.handle(ctx, editor_action, &mut cx);
@@ -735,7 +819,14 @@ impl App {
             AppAction::GoToStart => self.screen = Screen::Start,
             AppAction::SetEngineOrder(order) => self.prefs.engine_order = order,
             AppAction::ResetEngineOrder => self.prefs.engine_order.clear(),
-            AppAction::CheckForUpdates => self.updates.check_now(ctx, &mut self.notify),
+            AppAction::CheckForUpdates => self.updates.check_now(ctx),
+            AppAction::OpenSettings { page, opener } => {
+                let settings = Settings::new(ctx, page, &self.prefs);
+                self.dialogs.push(ctx, Box::new(settings), opener);
+            }
+            AppAction::ShowShortcuts { opener } => {
+                self.dialogs.push(ctx, Box::new(ShortcutsOverlay), opener);
+            }
             AppAction::InstallUpdate => {
                 // Installing quits the app, so never with edits unsaved.
                 let unsaved = match &self.screen {

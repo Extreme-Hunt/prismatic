@@ -297,6 +297,29 @@ pub fn accent_with_text(accent: Color32) -> (Color32, Color32) {
     (fill, Color32::WHITE)
 }
 
+/// How the contrast rule changed a chosen accent, for the note under the
+/// custom colour field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccentFit {
+    /// White text reads well on it as it is.
+    AsIs,
+    /// Light colour: button text switches to near-black.
+    DarkText,
+    /// Mid-tone colour: the fill is darkened slightly for white text.
+    Darkened,
+}
+
+pub fn accent_fit(accent: Color32) -> AccentFit {
+    let (fill, text) = accent_with_text(accent);
+    if fill != accent {
+        AccentFit::Darkened
+    } else if text == NEAR_BLACK {
+        AccentFit::DarkText
+    } else {
+        AccentFit::AsIs
+    }
+}
+
 /// `a` blended over `b`; `t` is the share of `a` (0 to 1).
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let lerp = |x: u8, y: u8| (f32::from(x) * t + f32::from(y) * (1.0 - t)).round() as u8;
@@ -432,6 +455,17 @@ mod tests {
         // A pale custom accent still yields a readable focus colour.
         let p = Palette::new(ThemeMode::Light, "#ffe0f0");
         at_least(p.focus, p.panel, TEXT_CONTRAST);
+    }
+
+    #[test]
+    fn accent_fit_names_what_the_contrast_rule_did() {
+        assert_eq!(accent_fit(hex(0x6c5ce7)), AccentFit::AsIs);
+        assert_eq!(accent_fit(hex(0xf59e0b)), AccentFit::DarkText);
+        assert_eq!(accent_fit(hex(0xffffff)), AccentFit::DarkText);
+        // Indigo: neither white nor near-black reaches 4.5:1 as it is.
+        assert_eq!(accent_fit(hex(0x6366f1)), AccentFit::Darkened);
+        let (fill, text) = accent_with_text(hex(0x6366f1));
+        assert!(contrast_ratio(text, fill) >= TEXT_CONTRAST);
     }
 
     #[test]

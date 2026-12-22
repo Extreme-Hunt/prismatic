@@ -45,6 +45,16 @@ pub enum AppAction {
     /// Install the available update (downloading it first if needed). The
     /// app exits when the installer starts.
     InstallUpdate,
+    /// Open Settings on `page` (the last one used if `None`). `opener` gets
+    /// focus back on close.
+    OpenSettings {
+        page: Option<crate::dialogs::settings::Page>,
+        opener: Option<egui::Id>,
+    },
+    /// The keyboard shortcuts overlay.
+    ShowShortcuts {
+        opener: Option<egui::Id>,
+    },
 }
 
 /// What the editor screen is asked to do. Actions that would throw away

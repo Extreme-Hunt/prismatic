@@ -76,7 +76,10 @@ impl StartScreen {
                     !view.detecting,
                     PrimaryButton::new(text).icon(icon::FOLDER_OPEN),
                 )
-                .on_hover_text("Ctrl+O");
+                .on_hover_text(cx.keymap.tip(
+                    "Pick a folder; Prismatic detects the engine",
+                    crate::keymap::Command::OpenFolder,
+                ));
             if open.clicked() {
                 self.notice = None;
                 cx.actions.push(AppAction::OpenGameFolder);

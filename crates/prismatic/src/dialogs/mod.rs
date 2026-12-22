@@ -7,14 +7,19 @@
 //! - A dialog puts focus on its first useful control itself, using the
 //!   `first_frame` flag.
 //!
-//! Phase 3 and 4 add dialogs (Settings, Backups, Compare, confirmations) by
-//! implementing [`Dialog`] and calling [`DialogStack::push`].
+//! Dialogs (Settings, the shortcuts overlay, Backups, Compare,
+//! confirmations) implement [`Dialog`] and are opened with
+//! [`DialogStack::push`]. A dialog that uses Esc itself while in some state
+//! (Settings while capturing a shortcut) says so with
+//! [`Dialog::handles_escape`].
 
 pub mod backups;
 pub mod compare;
 pub mod confirm;
 pub mod disk_changes;
 pub mod folder_browser;
+pub mod settings;
+pub mod shortcuts;
 
 use crate::app::Cx;
 use crate::prefs::ThemeMode;
@@ -33,6 +38,17 @@ pub trait Dialog {
         560.0
     }
 
+    /// A fixed content height in points (shrunk on small windows), or
+    /// `None` to fit the contents.
+    fn height(&self) -> Option<f32> {
+        None
+    }
+
+    /// True while the dialog wants Esc for itself instead of closing.
+    fn handles_escape(&self) -> bool {
+        false
+    }
+
     /// Draw the dialog's contents. `first_frame` is true the first time, so
     /// the dialog can put focus on its first useful control.
     fn ui(&mut self, ui: &mut Ui, cx: &mut Cx<'_>, first_frame: bool) -> DialogResult;
@@ -49,6 +65,9 @@ struct Entry {
 pub struct DialogStack {
     entries: Vec<Entry>,
     serial: u64,
+    /// Focus to give back at the start of the next frame, after the click
+    /// or key press that closed a dialog has been fully handled.
+    restore: Option<Id>,
 }
 
 impl DialogStack {
@@ -76,16 +95,25 @@ impl DialogStack {
     /// Close the top dialog and give focus back to its opener.
     pub fn close_top(&mut self, ctx: &egui::Context) {
         if let Some(entry) = self.entries.pop() {
-            restore_focus(ctx, entry.opener);
+            self.restore = entry.opener;
+            ctx.request_repaint();
         }
     }
 
     /// Handle Esc and draw every open dialog, bottom to top.
     pub fn show(&mut self, ctx: &egui::Context, cx: &mut Cx<'_>) {
+        if let Some(id) = self.restore.take() {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
         if self.entries.is_empty() {
             return;
         }
-        let esc = !egui::Popup::is_any_open(ctx)
+        let top_handles_escape = self
+            .entries
+            .last()
+            .is_some_and(|e| e.dialog.handles_escape());
+        let esc = !top_handles_escape
+            && !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         if esc {
             self.close_top(ctx);
@@ -100,6 +128,11 @@ impl DialogStack {
         let mut closed = Vec::new();
         for entry in &mut self.entries {
             let width = entry.dialog.width().min(screen.width() - 80.0).max(280.0);
+            // 40 for the frame's margins, 40 to keep the backdrop visible.
+            let height = entry
+                .dialog
+                .height()
+                .map(|h| h.min(screen.height() - 80.0).max(240.0));
             let frame = egui::Frame::new()
                 .fill(p.raised)
                 .stroke(egui::Stroke::new(1.0, p.divider))
@@ -113,6 +146,9 @@ impl DialogStack {
                 .backdrop_color(backdrop);
             let response = modal.show(ctx, |ui| {
                 ui.set_width(width);
+                if let Some(h) = height {
+                    ui.set_height(h);
+                }
                 entry.dialog.ui(ui, cx, first_frame)
             });
             if response.inner == DialogResult::Close {
@@ -122,14 +158,9 @@ impl DialogStack {
         for serial in closed {
             if let Some(pos) = self.entries.iter().position(|e| e.serial == serial) {
                 let entry = self.entries.remove(pos);
-                restore_focus(ctx, entry.opener);
+                self.restore = entry.opener;
+                ctx.request_repaint();
             }
         }
-    }
-}
-
-fn restore_focus(ctx: &egui::Context, opener: Option<Id>) {
-    if let Some(id) = opener {
-        ctx.memory_mut(|m| m.request_focus(id));
     }
 }

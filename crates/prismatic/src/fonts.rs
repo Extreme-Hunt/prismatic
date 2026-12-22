@@ -10,7 +10,12 @@
 //!
 //! All three are under the SIL Open Font License; the licence texts sit next
 //! to the font files.
+//!
+//! Settings can swap either for the system's font ("System"): [`system`]
+//! finds it, and if it can't be loaded the bundled font stays in use and
+//! [`FontStatus`] says so.
 
+use crate::prefs;
 use egui::{FontData, FontDefinitions, FontFamily, FontId, TextStyle};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -19,6 +24,9 @@ const INTER: &str = "inter";
 const INTER_SEMIBOLD: &str = "inter-semibold";
 const INTER_TABULAR: &str = "inter-tabular";
 const JETBRAINS_MONO: &str = "jetbrains-mono";
+const SYSTEM_UI: &str = "system-ui";
+const SYSTEM_UI_SEMIBOLD: &str = "system-ui-semibold";
+const SYSTEM_MONO: &str = "system-mono";
 /// The name `egui_phosphor::add_to_fonts` registers the icon font under.
 const PHOSPHOR: &str = "phosphor";
 
@@ -39,6 +47,24 @@ pub fn tabular() -> FontFamily {
 
 /// The bundled fonts, with egui's defaults and Phosphor icons as fallbacks.
 pub fn definitions() -> FontDefinitions {
+    definitions_for(prefs::APP_FONTS[0], prefs::MONO_FONTS[0]).0
+}
+
+/// Whether a "System" font choice could be honoured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FontStatus {
+    /// "System" was chosen for the interface but couldn't be loaded, so
+    /// Inter is in use.
+    pub app_fallback: bool,
+    /// The same for the monospace font (JetBrains Mono is in use).
+    pub mono_fallback: bool,
+}
+
+/// The fonts for the interface choice `app` and monospace choice `mono`
+/// (values of `Prefs::app_font` / `Prefs::mono_font`). A "system" choice
+/// that can't be loaded falls back to the bundled font and says so in the
+/// status.
+pub fn definitions_for(app: &str, mono: &str) -> (FontDefinitions, FontStatus) {
     let mut defs = FontDefinitions::default();
     let mut add = |name: &str, bytes: &'static [u8]| {
         defs.font_data
@@ -58,6 +84,33 @@ pub fn definitions() -> FontDefinitions {
         include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
     );
 
+    let mut status = FontStatus::default();
+    let wants_system = |choice: &str| choice == "system";
+    let system_ui = if wants_system(app) {
+        let found = system::fonts().ui.clone();
+        status.app_fallback = found.is_none();
+        found
+    } else {
+        None
+    };
+    let system_mono = if wants_system(mono) {
+        let found = system::fonts().mono.clone();
+        status.mono_fallback = found.is_none();
+        found
+    } else {
+        None
+    };
+    if let Some(ui) = &system_ui {
+        defs.font_data
+            .insert(SYSTEM_UI.into(), Arc::new(ui.regular.clone()));
+        defs.font_data
+            .insert(SYSTEM_UI_SEMIBOLD.into(), Arc::new(ui.semibold.clone()));
+    }
+    if let Some(mono) = &system_mono {
+        defs.font_data
+            .insert(SYSTEM_MONO.into(), Arc::new(mono.regular.clone()));
+    }
+
     // Icons first, so they also become a fallback of the proportional family.
     egui_phosphor::add_to_fonts(&mut defs, egui_phosphor::Variant::Regular);
 
@@ -69,21 +122,153 @@ pub fn definitions() -> FontDefinitions {
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
+    // Inter stays as a fallback behind a system font, for any glyph the
+    // system font lacks.
     let with_fallbacks = |first: &[&str]| -> Vec<String> {
         let mut list: Vec<String> = first.iter().map(|s| s.to_string()).collect();
-        list.extend(fallbacks.iter().cloned());
+        for extra in std::iter::once(INTER.to_string()).chain(fallbacks.iter().cloned()) {
+            if !list.contains(&extra) {
+                list.push(extra);
+            }
+        }
         list
     };
+    let (regular, semi, tabular_first): (&str, &str, &[&str]) = if system_ui.is_some() {
+        (SYSTEM_UI, SYSTEM_UI_SEMIBOLD, &[SYSTEM_UI])
+    } else {
+        (INTER, INTER_SEMIBOLD, &[INTER_TABULAR, INTER])
+    };
     defs.families
-        .insert(FontFamily::Proportional, with_fallbacks(&[INTER]));
+        .insert(FontFamily::Proportional, with_fallbacks(&[regular]));
+    defs.families.insert(semibold(), with_fallbacks(&[semi]));
     defs.families
-        .insert(semibold(), with_fallbacks(&[INTER_SEMIBOLD]));
-    defs.families
-        .insert(tabular(), with_fallbacks(&[INTER_TABULAR, INTER]));
-    let mono = defs.families.entry(FontFamily::Monospace).or_default();
-    mono.insert(0, JETBRAINS_MONO.to_string());
-    mono.push(INTER.to_string());
-    defs
+        .insert(tabular(), with_fallbacks(tabular_first));
+    let mono_family = defs.families.entry(FontFamily::Monospace).or_default();
+    if system_mono.is_some() {
+        mono_family.insert(0, SYSTEM_MONO.to_string());
+        mono_family.insert(1, JETBRAINS_MONO.to_string());
+    } else {
+        mono_family.insert(0, JETBRAINS_MONO.to_string());
+    }
+    mono_family.push(INTER.to_string());
+    (defs, status)
+}
+
+/// The fonts installed in the egui context, with the choices they were
+/// built for, so they're rebuilt only when a choice changes.
+pub fn install(ctx: &egui::Context, app: &str, mono: &str) -> FontStatus {
+    let (defs, status) = definitions_for(app, mono);
+    ctx.set_fonts(defs);
+    ctx.data_mut(|d| d.insert_temp(status_id(), status));
+    status
+}
+
+fn status_id() -> egui::Id {
+    egui::Id::unique("prismatic_font_status")
+}
+
+/// The status of the fonts installed last (for Settings).
+pub fn status(ctx: &egui::Context) -> FontStatus {
+    ctx.data(|d| d.get_temp(status_id())).unwrap_or_default()
+}
+
+/// The system's interface and monospace fonts, found with fontique
+/// (DirectWrite on Windows, fontconfig on Linux, loaded at run time so the
+/// binary has no link-time dependency on it). Looked up once, on first use.
+pub mod system {
+    use egui::FontData;
+    use fontique::{
+        Collection, CollectionOptions, FontStyle, FontWeight, FontWidth, GenericFamily,
+    };
+    use std::sync::{Arc, OnceLock};
+
+    #[derive(Clone)]
+    pub struct SystemFont {
+        /// The family name, e.g. "Segoe UI".
+        pub name: String,
+        pub regular: FontData,
+        /// SemiBold, or the regular face at weight 600 for variable fonts,
+        /// or the regular face when the family has neither.
+        pub semibold: FontData,
+    }
+
+    #[derive(Clone, Default)]
+    pub struct SystemFonts {
+        pub ui: Option<SystemFont>,
+        pub mono: Option<SystemFont>,
+    }
+
+    pub fn fonts() -> &'static SystemFonts {
+        static FONTS: OnceLock<SystemFonts> = OnceLock::new();
+        FONTS.get_or_init(|| {
+            // fontique can panic on unusual font setups; a failure only
+            // means the bundled fonts stay in use.
+            std::panic::catch_unwind(find).unwrap_or_default()
+        })
+    }
+
+    fn find() -> SystemFonts {
+        let mut collection = Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: true,
+        });
+        SystemFonts {
+            ui: first_loadable(
+                &mut collection,
+                &[GenericFamily::SystemUi, GenericFamily::SansSerif],
+            ),
+            mono: first_loadable(
+                &mut collection,
+                &[GenericFamily::UiMonospace, GenericFamily::Monospace],
+            ),
+        }
+    }
+
+    fn first_loadable(
+        collection: &mut Collection,
+        generics: &[GenericFamily],
+    ) -> Option<SystemFont> {
+        for &generic in generics {
+            let ids: Vec<_> = collection.generic_families(generic).collect();
+            for id in ids {
+                let Some(family) = collection.family(id) else {
+                    continue;
+                };
+                if let Some(font) = load_family(&family) {
+                    return Some(font);
+                }
+            }
+        }
+        None
+    }
+
+    fn load_family(family: &fontique::FamilyInfo) -> Option<SystemFont> {
+        let face = |weight: FontWeight| {
+            family.match_font(FontWidth::NORMAL, FontStyle::Normal, weight, false)
+        };
+        let regular_info = face(FontWeight::NORMAL)?;
+        let regular = to_font_data(regular_info)?;
+        let semibold = match face(FontWeight::SEMI_BOLD) {
+            Some(info) if info.weight().value() >= 550.0 => to_font_data(info),
+            Some(info) if info.has_weight_axis() => to_font_data(info).map(|mut data| {
+                data.tweak.coords.push("wght", 600.0);
+                data
+            }),
+            _ => None,
+        }
+        .unwrap_or_else(|| regular.clone());
+        Some(SystemFont {
+            name: family.name().to_string(),
+            regular,
+            semibold,
+        })
+    }
+
+    fn to_font_data(info: &fontique::FontInfo) -> Option<FontData> {
+        let blob = info.load(None)?;
+        let bytes: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(blob.data().to_vec());
+        Some(FontData::from_blob(bytes, info.index()))
+    }
 }
 
 /// Named type roles (see design.md, Typography).

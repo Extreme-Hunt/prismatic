@@ -27,10 +27,38 @@ pub fn bundle_type() -> &'static str {
     marker.strip_prefix(PREFIX).unwrap_or("UNK")
 }
 
+/// How this copy was installed, in words (Settings › About).
+pub fn install_label(marker: &str, os: &str) -> &'static str {
+    match (marker, os) {
+        ("NSS", _) => "installed with the setup program",
+        ("MSI", _) => "installed with the MSI package",
+        ("DEB", _) => "Debian package",
+        ("RPM", _) => "RPM package",
+        ("APP", _) => "AppImage",
+        (_, "windows") => "standalone exe",
+        _ => "not packaged (built from source)",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn unpatched_binary_reports_unknown() {
         assert_eq!(super::bundle_type(), "UNK");
+    }
+
+    #[test]
+    fn install_labels() {
+        use super::install_label;
+        assert_eq!(install_label("UNK", "windows"), "standalone exe");
+        assert_eq!(
+            install_label("MSI", "windows"),
+            "installed with the MSI package"
+        );
+        assert_eq!(install_label("APP", "linux"), "AppImage");
+        assert_eq!(
+            install_label("UNK", "linux"),
+            "not packaged (built from source)"
+        );
     }
 }

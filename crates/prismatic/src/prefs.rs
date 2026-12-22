@@ -85,19 +85,10 @@ pub struct Prefs {
 }
 
 pub fn default_keybindings() -> BTreeMap<String, String> {
-    [
-        ("undo", "Ctrl+Z"),
-        ("redo", "Ctrl+Shift+Z"),
-        ("redo_alt", "Ctrl+Y"),
-        ("save", "Ctrl+S"),
-        ("reload", "Ctrl+R"),
-        ("toggle_batch", "Ctrl+B"),
-        ("focus_search", "Ctrl+F"),
-        ("open_folder", "Ctrl+O"),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect()
+    crate::keymap::Command::ALL
+        .iter()
+        .map(|c| (c.pref_key().to_string(), c.default_combo().to_string()))
+        .collect()
 }
 
 impl Default for Prefs {
@@ -190,10 +181,15 @@ impl Prefs {
             .map(str::to_string)
             .unwrap_or(d.accent_color.clone());
 
+        // Known actions only; a combo must parse or be empty (no shortcut).
         let mut keybindings = default_keybindings();
         if let Some(Value::Object(bindings)) = get("keybindings") {
             for (action, shortcut) in bindings {
-                if let Some(s) = shortcut.as_str() {
+                let known = crate::keymap::Command::from_pref_key(action).is_some();
+                let valid = shortcut
+                    .as_str()
+                    .filter(|s| s.is_empty() || crate::keymap::parse_combo(s).is_some());
+                if let (true, Some(s)) = (known, valid) {
                     keybindings.insert(action.clone(), s.to_string());
                 }
             }
@@ -542,10 +538,22 @@ mod tests {
 
     #[test]
     fn keybindings_merge_over_defaults() {
-        let p = from(json!({"keybindings": {"save": "Ctrl+Shift+S", "bad": 3}}));
+        let p = from(json!({"keybindings": {
+            "save": "Ctrl+Shift+S",
+            "bad": 3,
+            "unknown_action": "Ctrl+K",
+            "reload": "Ctrl+Nonsense",
+            "toggle_batch": "",
+            "settings": 7,
+        }}));
         assert_eq!(p.keybindings["save"], "Ctrl+Shift+S");
         assert_eq!(p.keybindings["undo"], "Ctrl+Z");
         assert!(!p.keybindings.contains_key("bad"));
+        assert!(!p.keybindings.contains_key("unknown_action"));
+        assert_eq!(p.keybindings["reload"], "Ctrl+R", "unreadable combo");
+        assert_eq!(p.keybindings["toggle_batch"], "", "explicitly unbound");
+        assert_eq!(p.keybindings["settings"], "Ctrl+Comma");
+        assert_eq!(p.keybindings["shortcuts"], "F1");
     }
 
     #[test]

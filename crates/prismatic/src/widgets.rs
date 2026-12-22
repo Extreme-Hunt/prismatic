@@ -124,7 +124,17 @@ pub fn icon_button(ui: &mut Ui, icon: &str, name: &str) -> Response {
     icon_button_sized(ui, icon, name, 28.0)
 }
 
+/// An icon button whose tooltip says more than its accessible name, e.g.
+/// "Settings" with the tooltip "Settings (Ctrl+,)".
+pub fn icon_button_tip(ui: &mut Ui, icon: &str, name: &str, tip: &str) -> Response {
+    icon_button_inner(ui, icon, name, 28.0).on_hover_text(tip)
+}
+
 pub fn icon_button_sized(ui: &mut Ui, icon: &str, name: &str, side: f32) -> Response {
+    icon_button_inner(ui, icon, name, side).on_hover_text(name)
+}
+
+fn icon_button_inner(ui: &mut Ui, icon: &str, name: &str, side: f32) -> Response {
     let p = palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     let enabled = ui.is_enabled();
@@ -143,7 +153,7 @@ pub fn icon_button_sized(ui: &mut Ui, icon: &str, name: &str, side: f32) -> Resp
             color,
         );
     }
-    response.on_hover_text(name)
+    response
 }
 
 /// A full-width clickable region (a row or card) whose contents can hold
