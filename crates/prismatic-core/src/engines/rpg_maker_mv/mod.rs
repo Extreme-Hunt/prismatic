@@ -1,12 +1,15 @@
-use crate::error::{format_err, Result};
 pub mod names;
 
 use crate::engines::types::*;
+use crate::engines::utils::has_extension;
 use crate::engines::EnginePlugin;
+use crate::error::{format_err, CoreError, Result};
 use chrono::Local;
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+const MZ_EXTENSION: &str = "rmmzsave";
 const DATA_KEY: &str = "_data";
 const ARRAY_WRAPPER: &str = "@a";
 const PARTY_KEY: &str = "party";
@@ -49,8 +52,8 @@ impl RpgMakerMvPlugin {
         Err("Could not find save directory".into())
     }
 
-    /// Decode .rpgsave: base64 → LZString decompress → JSON
-    fn decode_save(content: &str) -> Result<serde_json::Value> {
+    /// Decode an MV `.rpgsave`: base64 → LZString decompress → JSON
+    fn decode_lz(content: &str) -> Result<serde_json::Value> {
         let decompressed = lz_str::decompress_from_base64(content)
             .ok_or("Failed to LZString decompress save data")?;
         let json_str = String::from_utf16(&decompressed)
@@ -59,12 +62,77 @@ impl RpgMakerMvPlugin {
             .map_err(|e| format_err!("Failed to parse decompressed save JSON: {e}"))
     }
 
-    /// Encode save data: JSON → LZString compress → base64
-    fn encode_save(data: &serde_json::Value) -> Result<String> {
-        let json_str = serde_json::to_string(data)
-            .map_err(|e| format!("Failed to serialize save data: {e}"))?;
+    /// Encode an MV `.rpgsave`: JSON → LZString compress → base64
+    fn encode_lz(data: &serde_json::Value) -> Result<String> {
+        let json_str = serde_json::to_string(data)?;
         let utf16: Vec<u16> = json_str.encode_utf16().collect();
         Ok(lz_str::compress_to_base64(&utf16))
+    }
+
+    /// Decode an MZ `.rmmzsave`.
+    ///
+    /// MZ's StorageManager saves `pako.deflate(json, { to: "string", level: 1 })`:
+    /// zlib-compressed UTF-8 JSON held in a "binary string" (one char per
+    /// byte, U+0000..=U+00FF), which `fs.writeFileSync` then writes as UTF-8.
+    /// Files holding the raw zlib bytes are accepted too.
+    fn decode_mz(bytes: &[u8]) -> Result<serde_json::Value> {
+        let zlib: Vec<u8> = match std::str::from_utf8(bytes) {
+            Ok(text) => text
+                .chars()
+                .map(|c| u8::try_from(u32::from(c)))
+                .collect::<std::result::Result<_, _>>()
+                .map_err(|_| format_err!("MZ save is not a zlib binary string"))?,
+            Err(_) => bytes.to_vec(),
+        };
+        let mut json = String::new();
+        flate2::read::ZlibDecoder::new(zlib.as_slice())
+            .read_to_string(&mut json)
+            .map_err(|e| format_err!("Failed to zlib-decompress MZ save: {e}"))?;
+        serde_json::from_str(&json)
+            .map_err(|e| format_err!("Failed to parse decompressed save JSON: {e}"))
+    }
+
+    /// Encode an MZ `.rmmzsave` the way MZ does (see [`Self::decode_mz`]).
+    fn encode_mz(data: &serde_json::Value) -> Result<Vec<u8>> {
+        let json = serde_json::to_string(data)?;
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(1));
+        encoder
+            .write_all(json.as_bytes())
+            .and_then(|_| encoder.finish())
+            .map(|zlib| {
+                zlib.into_iter()
+                    .map(char::from)
+                    .collect::<String>()
+                    .into_bytes()
+            })
+            .map_err(|e| format_err!("Failed to zlib-compress MZ save: {e}"))
+    }
+
+    fn is_mz_save(path: &Path) -> bool {
+        has_extension(path, MZ_EXTENSION)
+    }
+
+    /// Decode a save file's bytes, trying the format its extension implies
+    /// first and the other format second.
+    fn decode_save(path: &Path, bytes: &[u8]) -> Result<serde_json::Value> {
+        let lz = || {
+            let text = std::str::from_utf8(bytes)
+                .map_err(|e| format_err!("Save file is not text: {e}"))?;
+            Self::decode_lz(text.trim())
+        };
+        if Self::is_mz_save(path) {
+            Self::decode_mz(bytes).or_else(|e| lz().map_err(|_| e))
+        } else {
+            lz().or_else(|e| Self::decode_mz(bytes).map_err(|_| e))
+        }
+    }
+
+    fn encode_save(path: &Path, data: &serde_json::Value) -> Result<Vec<u8>> {
+        if Self::is_mz_save(path) {
+            Self::encode_mz(data)
+        } else {
+            Self::encode_lz(data).map(String::into_bytes)
+        }
     }
 
     /// Extract structured data from raw RPG Maker MV save JSON
@@ -594,10 +662,9 @@ impl EnginePlugin for RpgMakerMvPlugin {
     }
 
     fn parse_save(&self, save_path: &Path, game_dir: &Path) -> Result<SaveData> {
-        let content =
-            fs::read_to_string(save_path).map_err(|e| format!("Failed to read save file: {e}"))?;
-
-        let raw = Self::decode_save(content.trim())?;
+        let bytes =
+            fs::read(save_path).map_err(|e| CoreError::io("Failed to read", save_path, e))?;
+        let raw = Self::decode_save(save_path, &bytes)?;
         let name_map = self.resolve_names(game_dir).unwrap_or_default();
         let (party, inventory, currency, variables, switches) =
             Self::extract_structured(&raw, &name_map);
@@ -617,7 +684,7 @@ impl EnginePlugin for RpgMakerMvPlugin {
         let mut raw = data.raw.clone();
         Self::apply_edits(&mut raw, data);
 
-        let encoded = Self::encode_save(&raw)?;
+        let encoded = Self::encode_save(save_path, &raw)?;
         fs::write(save_path, encoded).map_err(|e| format!("Failed to write save file: {e}"))?;
         Ok(())
     }
@@ -760,6 +827,87 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn sample_save() -> serde_json::Value {
+        serde_json::json!({
+            "system": {"_saveCount": 3, "_versionId": 1},
+            "party": {"_gold": 1234, "_items": {"1": 5}, "_weapons": {}, "_armors": {}},
+            "actors": {"_data": {"@c": 2, "@a": [null, {"_actorId": 1, "_name": "Hero", "_level": 7}]}},
+            "variables": {"_data": {"@a": [null, 42, "text \u{e9}\u{4e16}"]}},
+            "switches": {"_data": {"@a": [null, true, false]}}
+        })
+    }
+
+    #[test]
+    fn mz_encode_matches_mz_storage_format() {
+        let bytes = RpgMakerMvPlugin::encode_mz(&sample_save()).unwrap();
+        // The file is UTF-8 text in which every char is one zlib byte.
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let zlib: Vec<u8> = text
+            .chars()
+            .map(|c| u8::try_from(u32::from(c)).unwrap())
+            .collect();
+        // zlib header for level 1 (as pako writes it): 0x78 0x01.
+        assert_eq!(&zlib[..2], &[0x78, 0x01]);
+        let mut json = String::new();
+        flate2::read::ZlibDecoder::new(zlib.as_slice())
+            .read_to_string(&mut json)
+            .unwrap();
+        // Key order is preserved.
+        assert!(json.starts_with(r#"{"system":"#), "{json}");
+    }
+
+    #[test]
+    fn mz_save_round_trips_through_parse_and_write() {
+        let dir = temp_dir("mz_roundtrip");
+        let path = dir.join("file1.rmmzsave");
+        fs::write(&path, RpgMakerMvPlugin::encode_mz(&sample_save()).unwrap()).unwrap();
+
+        let plugin = RpgMakerMvPlugin;
+        let mut data = plugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(data.raw, sample_save());
+        assert_eq!(data.currency.as_ref().unwrap().amount, 1234);
+        assert_eq!(data.party.as_ref().unwrap()[0].name, "Hero");
+
+        data.currency.as_mut().unwrap().amount = 99999;
+        plugin.write_save(&path, &data).unwrap();
+        let reloaded = plugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(reloaded.currency.unwrap().amount, 99999);
+        assert_eq!(reloaded.raw["variables"], sample_save()["variables"]);
+
+        // Written in MZ format, not LZString.
+        let written = fs::read(&path).unwrap();
+        assert!(RpgMakerMvPlugin::decode_mz(&written).is_ok());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn mz_decoder_accepts_raw_zlib_bytes() {
+        let json = serde_json::to_string(&sample_save()).unwrap();
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(1));
+        encoder.write_all(json.as_bytes()).unwrap();
+        let raw = encoder.finish().unwrap();
+        assert_eq!(RpgMakerMvPlugin::decode_mz(&raw).unwrap(), sample_save());
+    }
+
+    #[test]
+    fn mv_save_round_trips_through_lzstring() {
+        let dir = temp_dir("mv_roundtrip");
+        let path = dir.join("file1.rpgsave");
+        fs::write(&path, RpgMakerMvPlugin::encode_lz(&sample_save()).unwrap()).unwrap();
+        let plugin = RpgMakerMvPlugin;
+        let data = plugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(data.raw, sample_save());
+        plugin.write_save(&path, &data).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let written = RpgMakerMvPlugin::decode_lz(&text).unwrap();
+        // Untouched sections survive unchanged (structured edits may add
+        // actor fields such as _hp).
+        for key in ["system", "party", "variables", "switches"] {
+            assert_eq!(written[key], sample_save()[key], "{key}");
+        }
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
