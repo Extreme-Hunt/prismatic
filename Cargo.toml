@@ -1,12 +1,9 @@
 [workspace]
 resolver = "2"
-members = [
-    "crates/prismatic-core",
-    "crates/marshal-rs",
-    # The Tauri app stays in the workspace until the egui app replaces it.
-    "apps/desktop/src-tauri",
-]
-default-members = ["crates/prismatic-core", "crates/marshal-rs"]
+members = ["crates/prismatic", "crates/prismatic-core", "crates/marshal-rs"]
+default-members = ["crates/prismatic", "crates/prismatic-core", "crates/marshal-rs"]
+# The Tauri app (apps/desktop/src-tauri) is no longer a member: it is its own
+# workspace, kept only as the behaviour reference until it is removed.
 
 [workspace.package]
 edition = "2021"

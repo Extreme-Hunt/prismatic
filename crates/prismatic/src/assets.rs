@@ -1,0 +1,51 @@
+//! Files compiled into the binary: the app icon and the engine logos.
+
+use egui::ImageSource;
+
+pub const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
+/// The app mark without the icon's dark tile, for the top bar.
+pub fn app_mark() -> ImageSource<'static> {
+    ImageSource::Bytes {
+        uri: "bytes://prismatic/logo.svg".into(),
+        bytes: include_bytes!("../assets/logo.svg").as_slice().into(),
+    }
+}
+
+macro_rules! logos {
+    ($($id:literal),* $(,)?) => {
+        /// The logo of an engine by id, as an SVG for egui_extras' loader.
+        pub fn engine_logo(engine_id: &str) -> Option<ImageSource<'static>> {
+            match engine_id {
+                $($id => Some(ImageSource::Bytes {
+                    uri: concat!("bytes://engines/", $id, ".svg").into(),
+                    bytes: include_bytes!(concat!("../assets/engines/", $id, ".svg")).as_slice().into(),
+                }),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+logos!(
+    "flash",
+    "pixel-game-maker-mv",
+    "renpy",
+    "rpg-maker-mv",
+    "rpg-maker-vx-ace",
+    "sqlite",
+    "sugarcube",
+    "unity",
+    "unreal-engine",
+    "wolf-rpg-editor",
+);
+
+/// White-only logos, drawn in the text colour on the light theme.
+pub fn is_white_logo(engine_id: &str) -> bool {
+    engine_id == "unreal-engine"
+}
+
+/// Logos that are wide banners rather than square marks.
+pub fn is_banner_logo(engine_id: &str) -> bool {
+    matches!(engine_id, "wolf-rpg-editor" | "pixel-game-maker-mv")
+}
