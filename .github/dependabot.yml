@@ -1,10 +1,14 @@
 version: 2
 
+# Paused during the egui rewrite: a limit of 0 stops new version-update PRs.
+# Remove the open-pull-requests-limit lines to switch updates back on.
+
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 0
     groups:
       dev-dependencies:
         dependency-type: development
@@ -15,6 +19,7 @@ updates:
     directory: /apps/desktop/src-tauri
     schedule:
       interval: weekly
+    open-pull-requests-limit: 0
     groups:
       rust-dependencies:
         patterns:
@@ -24,8 +29,10 @@ updates:
     directory: /crates/marshal-rs
     schedule:
       interval: weekly
+    open-pull-requests-limit: 0
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 0
