@@ -156,3 +156,43 @@ impl FlashSolPlugin {
         false
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use amf3::{AmfValue, SolFile};
+
+    #[test]
+    fn plugin_parse_edit_write_round_trip() {
+        let dir = std::env::temp_dir().join(format!("prismatic_flash_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.sol");
+        for amf_version in [0, 3] {
+            let sol = SolFile {
+                name: "sample".into(),
+                amf_version,
+                pairs: vec![
+                    ("name".into(), AmfValue::String("Hero".into())),
+                    ("gold".into(), AmfValue::Integer(10)),
+                ],
+            };
+            std::fs::write(&path, amf3::write_sol(&sol)).unwrap();
+
+            let plugin = FlashSolPlugin;
+            assert!(plugin.detect(&dir));
+            assert_eq!(plugin.list_saves(&dir).unwrap().len(), 1);
+            let mut data = plugin.parse_save(&path, &dir).unwrap();
+            assert_eq!(data.raw["name"], "Hero");
+            data.raw["gold"] = serde_json::json!(500);
+            plugin.write_save(&path, &data).unwrap();
+
+            let reloaded = plugin.parse_save(&path, &dir).unwrap();
+            assert_eq!(reloaded.raw["gold"].as_f64(), Some(500.0));
+            assert_eq!(reloaded.raw["name"], "Hero");
+            let written = amf3::parse_sol(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(written.amf_version, amf_version, "AMF version is kept");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

@@ -990,135 +990,221 @@ pub fn write_sol(sol: &SolFile) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parse_real_sol_file() {
-        let data = std::fs::read("../test-data/amf3-sample.sol")
-            .or_else(|_| std::fs::read("../test-data/amf3-sample.sol"))
-            .expect("test .sol file not found");
+    /// Build a .sol file by hand, independent of `write_sol`.
+    fn sol_bytes(name: &str, amf_version: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x00, 0xBF];
+        let total = 4 + 2 + 4 + 2 + name.len() + 4 + body.len();
+        out.extend_from_slice(&(total as u32).to_be_bytes());
+        out.extend_from_slice(b"TCSO");
+        out.extend_from_slice(&[0x00, 0x04, 0x00, 0x00, 0x00, 0x00]);
+        out.extend_from_slice(&(name.len() as u16).to_be_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&amf_version.to_be_bytes());
+        out.extend_from_slice(body);
+        out
+    }
 
-        let sol = parse_sol(&data).expect("failed to parse SOL");
-        assert_eq!(sol.name, "amf3-sample");
-        assert!(!sol.pairs.is_empty(), "should have parsed some pairs");
+    /// An inline AMF3 string: U29 (len << 1 | 1) then UTF-8 bytes.
+    fn amf3_str(s: &str) -> Vec<u8> {
+        let mut w = AmfWriter::new();
+        w.write_u29(((s.len() as u32) << 1) | 1);
+        let mut out = w.into_bytes();
+        out.extend_from_slice(s.as_bytes());
+        out
+    }
 
-        // Check known values from the file
-        let find = |key: &str| sol.pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+    fn find<'a>(sol: &'a SolFile, key: &str) -> Option<&'a AmfValue> {
+        sol.pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
 
-        // gender = int 1
-        match find("gender") {
-            Some(AmfValue::Integer(1)) => {}
-            other => panic!("expected gender=Integer(1), got {:?}", other),
+    /// A sample with every value type the reader and writer handle.
+    fn sample_pairs() -> Vec<(String, AmfValue)> {
+        vec![
+            ("name".into(), AmfValue::String("Hero".into())),
+            ("level".into(), AmfValue::Integer(71)),
+            ("negative".into(), AmfValue::Integer(-5)),
+            ("gold".into(), AmfValue::Double(1234.5)),
+            ("visited".into(), AmfValue::Bool(false)),
+            ("ready".into(), AmfValue::Bool(true)),
+            ("nothing".into(), AmfValue::Null),
+            ("saved".into(), AmfValue::Date(1_700_000_000_000.0, 0)),
+            (
+                "inventory".into(),
+                AmfValue::Array {
+                    dense: vec![
+                        AmfValue::String("Potion".into()),
+                        AmfValue::String("Potion".into()),
+                        AmfValue::Integer(3),
+                    ],
+                    assoc: vec![],
+                },
+            ),
+            (
+                "options".into(),
+                AmfValue::Object {
+                    class: String::new(),
+                    sealed: vec![],
+                    dynamic: vec![
+                        ("music".into(), AmfValue::Double(1.0)),
+                        ("sound".into(), AmfValue::Double(0.5)),
+                    ],
+                },
+            ),
+        ]
+    }
+
+    /// JSON equality with all numbers compared as f64 (AMF0 has no integer
+    /// type, so integers come back as doubles).
+    fn same_json(a: &JsonValue, b: &JsonValue) -> bool {
+        match (a, b) {
+            (JsonValue::Number(x), JsonValue::Number(y)) => x.as_f64() == y.as_f64(),
+            (JsonValue::Array(x), JsonValue::Array(y)) => {
+                x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_json(a, b))
+            }
+            (JsonValue::Object(x), JsonValue::Object(y)) => {
+                x.len() == y.len()
+                    && x.iter()
+                        .zip(y)
+                        .all(|((k1, v1), (k2, v2))| k1 == k2 && same_json(v1, v2))
+            }
+            _ => a == b,
         }
+    }
 
-        // hairColor = string "black"
-        match find("hairColor") {
-            Some(AmfValue::String(s)) if s == "black" => {}
-            other => panic!("expected hairColor=String(\"black\"), got {:?}", other),
+    fn assert_same_pairs(a: &SolFile, b: &SolFile) {
+        assert_eq!(a.pairs.len(), b.pairs.len());
+        for ((k1, v1), (k2, v2)) in a.pairs.iter().zip(b.pairs.iter()) {
+            assert_eq!(k1, k2);
+            assert!(
+                same_json(&v1.to_json(), &v2.to_json()),
+                "value mismatch at key '{k1}': {:?} vs {:?}",
+                v1.to_json(),
+                v2.to_json()
+            );
         }
-
-        // short = string "Player"
-        match find("short") {
-            Some(AmfValue::String(s)) if s == "Player" => {}
-            other => panic!("expected short=String(\"Player\"), got {:?}", other),
-        }
-
-        // tallness = int 71
-        match find("tallness") {
-            Some(AmfValue::Integer(71)) => {}
-            other => panic!("expected tallness=Integer(71), got {:?}", other),
-        }
-
-        // foundMountain = false (Bool)
-        match find("foundMountain") {
-            Some(AmfValue::Bool(false)) => {}
-            other => panic!("expected foundMountain=Bool(false), got {:?}", other),
-        }
-
-        eprintln!(
-            "Parsed {} key-value pairs from amf3-sample.sol",
-            sol.pairs.len()
-        );
     }
 
     #[test]
-    fn roundtrip_real_sol_file() {
-        let data = std::fs::read("../test-data/amf3-sample.sol")
-            .or_else(|_| std::fs::read("../test-data/amf3-sample.sol"))
-            .expect("test .sol file not found");
+    fn parse_hand_built_amf3_sol() {
+        let mut body = Vec::new();
+        // level = int 7
+        body.extend(amf3_str("level"));
+        body.extend([0x04, 0x07, 0x00]);
+        // name = "Hero"
+        body.extend(amf3_str("name"));
+        body.push(0x06);
+        body.extend(amf3_str("Hero"));
+        body.push(0x00);
+        // flag = false
+        body.extend(amf3_str("flag"));
+        body.extend([0x02, 0x00]);
+        // alias = reference to string #2 ("Hero"; keys are in the table too)
+        body.extend(amf3_str("alias"));
+        body.extend([0x06, 2 << 1, 0x00]);
 
-        let sol = parse_sol(&data).expect("failed to parse SOL");
+        let sol = parse_sol(&sol_bytes("sample", 3, &body)).expect("parse");
+        assert_eq!(sol.name, "sample");
+        assert_eq!(sol.amf_version, 3);
+        assert!(matches!(find(&sol, "level"), Some(AmfValue::Integer(7))));
+        assert!(matches!(find(&sol, "name"), Some(AmfValue::String(s)) if s == "Hero"));
+        assert!(matches!(find(&sol, "flag"), Some(AmfValue::Bool(false))));
+        assert!(matches!(find(&sol, "alias"), Some(AmfValue::String(s)) if s == "Hero"));
+    }
+
+    #[test]
+    fn parse_hand_built_amf0_sol() {
+        let mut body = Vec::new();
+        let key = |body: &mut Vec<u8>, k: &str| {
+            body.extend_from_slice(&(k.len() as u16).to_be_bytes());
+            body.extend_from_slice(k.as_bytes());
+        };
+        // score = number 42.0
+        key(&mut body, "score");
+        body.push(0x00);
+        body.extend_from_slice(&42.0f64.to_be_bytes());
+        body.push(0x00);
+        // name = "Player"
+        key(&mut body, "name");
+        body.push(0x02);
+        body.extend_from_slice(&6u16.to_be_bytes());
+        body.extend_from_slice(b"Player");
+        body.push(0x00);
+        // OBJ = { music: 1.0 }
+        key(&mut body, "OBJ");
+        body.push(0x03);
+        key(&mut body, "music");
+        body.push(0x00);
+        body.extend_from_slice(&1.0f64.to_be_bytes());
+        body.extend_from_slice(&[0x00, 0x00, 0x09]);
+        body.push(0x00);
+
+        let sol = parse_sol(&sol_bytes("options", 0, &body)).expect("parse");
+        assert_eq!(sol.amf_version, 0);
+        assert!(matches!(find(&sol, "score"), Some(AmfValue::Double(v)) if *v == 42.0));
+        assert!(matches!(find(&sol, "name"), Some(AmfValue::String(s)) if s == "Player"));
+        match find(&sol, "OBJ") {
+            Some(AmfValue::Object { dynamic, .. }) => {
+                assert!(matches!(
+                    dynamic.iter().find(|(k, _)| k == "music"),
+                    Some((_, AmfValue::Double(v))) if *v == 1.0
+                ));
+            }
+            other => panic!("expected OBJ=Object, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn amf3_sol_round_trip() {
+        let sol = SolFile {
+            name: "sample".into(),
+            amf_version: 3,
+            pairs: sample_pairs(),
+        };
         let written = write_sol(&sol);
-
-        // Re-parse the written data
-        let sol2 = parse_sol(&written).expect("failed to re-parse written SOL");
-        assert_eq!(sol2.name, sol.name);
-        assert_eq!(sol2.pairs.len(), sol.pairs.len());
-
-        // Compare JSON representations for semantic equality
-        for (i, ((k1, v1), (k2, v2))) in sol.pairs.iter().zip(sol2.pairs.iter()).enumerate() {
-            assert_eq!(k1, k2, "key mismatch at pair {i}");
-            assert_eq!(v1.to_json(), v2.to_json(), "value mismatch at key '{k1}'");
-        }
+        let reparsed = parse_sol(&written).expect("re-parse AMF3");
+        assert_eq!(reparsed.name, "sample");
+        assert_same_pairs(&sol, &reparsed);
+        // Writing the parsed file again gives identical bytes.
+        assert_eq!(write_sol(&reparsed), written);
     }
 
     #[test]
-    fn parse_amf0_sol_file() {
-        let data = std::fs::read("../test-data/amf0-options.sol");
-        if let Ok(data) = data {
-            let sol = parse_sol(&data).expect("failed to parse AMF0 SOL");
-            assert_eq!(sol.amf_version, 0);
-            assert!(!sol.pairs.is_empty());
-
-            // Known: OBJ key with nested object containing "music" = 1.0
-            let find = |key: &str| sol.pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v);
-            match find("OBJ") {
-                Some(AmfValue::Object { dynamic, .. }) => {
-                    let music = dynamic.iter().find(|(k, _)| k == "music");
-                    match music {
-                        Some((_, AmfValue::Double(v))) if (*v - 1.0).abs() < 0.001 => {}
-                        other => panic!("expected music=1.0, got {:?}", other),
-                    }
-                }
-                other => panic!("expected OBJ=Object, got {:?}", other),
-            }
-
-            // Roundtrip
-            let written = write_sol(&sol);
-            let sol2 = parse_sol(&written).expect("failed to re-parse AMF0 SOL");
-            assert_eq!(sol2.pairs.len(), sol.pairs.len());
-            for ((k1, v1), (k2, v2)) in sol.pairs.iter().zip(sol2.pairs.iter()) {
-                assert_eq!(k1, k2);
-                assert_eq!(v1.to_json(), v2.to_json(), "mismatch at key '{k1}'");
-            }
-
-            eprintln!(
-                "AMF0 test passed: {} pairs from amf0-options.sol",
-                sol.pairs.len()
-            );
-        } else {
-            eprintln!("Skipping AMF0 test (amf0-options.sol not found)");
-        }
+    fn amf0_sol_round_trip() {
+        let sol = SolFile {
+            name: "options".into(),
+            amf_version: 0,
+            pairs: sample_pairs(),
+        };
+        let written = write_sol(&sol);
+        let reparsed = parse_sol(&written).expect("re-parse AMF0");
+        assert_eq!(reparsed.amf_version, 0);
+        assert_same_pairs(&sol, &reparsed);
+        assert_eq!(write_sol(&reparsed), written);
     }
 
     #[test]
-    fn parse_amf0_large_sol() {
-        let data = std::fs::read("../test-data/amf0-large.sol");
-        if let Ok(data) = data {
-            let sol = parse_sol(&data).expect("failed to parse AMF0 save");
-            assert_eq!(sol.amf_version, 0);
-            assert!(!sol.pairs.is_empty());
-            eprintln!(
-                "AMF0 large test passed: {} pairs, {} bytes",
-                sol.pairs.len(),
-                data.len()
-            );
+    fn large_amf0_sol_round_trip() {
+        let pairs: Vec<(String, AmfValue)> = (0..2000)
+            .map(|i| (format!("flag{i}"), AmfValue::Double(i as f64)))
+            .collect();
+        let sol = SolFile {
+            name: "large".into(),
+            amf_version: 0,
+            pairs,
+        };
+        let reparsed = parse_sol(&write_sol(&sol)).expect("re-parse");
+        assert_same_pairs(&sol, &reparsed);
+    }
 
-            // Roundtrip
-            let written = write_sol(&sol);
-            let sol2 = parse_sol(&written).expect("roundtrip failed");
-            assert_eq!(sol2.pairs.len(), sol.pairs.len());
-        } else {
-            eprintln!("Skipping AMF0 large test (amf0-large.sol not found)");
-        }
+    #[test]
+    fn rejects_bad_magic_and_truncated_files() {
+        assert!(parse_sol(b"short").is_err());
+        let mut bytes = sol_bytes("sample", 3, &[]);
+        bytes[1] = 0x00;
+        assert!(parse_sol(&bytes).is_err());
+        let mut body = amf3_str("level");
+        body.push(0x04); // value missing
+        assert!(parse_sol(&sol_bytes("sample", 3, &body)).is_err());
     }
 
     #[test]
