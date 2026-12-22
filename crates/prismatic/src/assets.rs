@@ -20,6 +20,27 @@ pub fn app_mark(mode: crate::prefs::ThemeMode) -> ImageSource<'static> {
     }
 }
 
+/// The app mark redrawn on a 24 px grid (one beam in, the floppy, three
+/// beams out, edges on whole pixels), for the top bar. The full mark turns
+/// to mush at that size. egui rasterizes it at the exact pixel size, so it
+/// stays crisp at any zoom.
+pub fn app_mark_small(mode: crate::prefs::ThemeMode) -> ImageSource<'static> {
+    match mode {
+        crate::prefs::ThemeMode::Light => ImageSource::Bytes {
+            uri: "bytes://prismatic/logo-small-light.svg".into(),
+            bytes: include_bytes!("../assets/logo-small-light.svg")
+                .as_slice()
+                .into(),
+        },
+        crate::prefs::ThemeMode::Dark => ImageSource::Bytes {
+            uri: "bytes://prismatic/logo-small-dark.svg".into(),
+            bytes: include_bytes!("../assets/logo-small-dark.svg")
+                .as_slice()
+                .into(),
+        },
+    }
+}
+
 macro_rules! logos {
     ($($id:literal),* $(,)?) => {
         /// The logo of an engine by id, as an SVG for egui_extras' loader.
