@@ -12,11 +12,11 @@ publish = false
 # keep the MSI UpgradeCode, the NSIS install folders and registry keys, and
 # the install-type marker, so 2.x installers upgrade 1.0.0 in place.
 tauri-bundler = "=2.8.1"
-tauri-utils = "=2.8.3"
+tauri-utils = "=2.11.1"
 # The signer tauri-cli uses (`tauri signer sign`), and the verifier the 1.0.0
 # updater uses, so signatures are checked exactly as clients will check them.
-minisign = "=0.7.3"
-minisign-verify = "=0.2.5"
+minisign = "=0.11.0"
+minisign-verify = "=0.3.2"
 anyhow = "1"
 base64 = "0.23"
 chrono.workspace = true
@@ -24,7 +24,7 @@ log = "0.4"
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true
-toml = "0.9"
+toml = "1.2"
 
 [dev-dependencies]
 url = { version = "2", features = ["serde"] }

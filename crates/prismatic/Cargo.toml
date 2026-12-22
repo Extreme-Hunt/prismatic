@@ -39,17 +39,17 @@ directories = "6.0.0"
 # Updater: HTTPS with rustls (no OpenSSL), the same minisign verifier as the
 # 1.0.0 updater, and in-place replacement of the standalone exe.
 ureq = "3.6"
-minisign-verify = "=0.2.5"
+minisign-verify = "=0.3.2"
 semver = "1"
 base64 = "0.23"
 thiserror.workspace = true
 # The system's interface and monospace fonts (Settings › Appearance ›
 # "System"): DirectWrite on Windows, fontconfig opened at run time on Linux.
-fontique = { version = "0.13", default-features = false, features = ["system", "fontconfig-dlopen"] }
+fontique = { version = "0.14", default-features = false, features = ["system", "fontconfig-dlopen"] }
 
 [target.'cfg(windows)'.dependencies]
 self-replace = "1.5"
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 # Icon and version info in prismatic.exe (MSVC rc.exe or GNU windres).
@@ -60,4 +60,4 @@ egui_kittest = "0.38.1"
 # The same version as prismatic-core, to build test databases.
 rusqlite = { version = "0.44", features = ["bundled"] }
 # Signs test data the way `tauri signer` does (updater tests).
-minisign = "=0.7.3"
+minisign = "=0.11.0"
