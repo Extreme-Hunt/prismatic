@@ -361,3 +361,83 @@ fn debug_mode_turns_on_and_asks_before_turning_off() {
     assert!(!list.contains("SaveEditorDebug"));
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// Gold 777 saved over 1500, so the save has one backup holding 1500.
+fn saved_once(name: &str) -> (H, PathBuf, PathBuf) {
+    let (mut h, root, save) = open(name, (1280.0, 800.0));
+    type_into(&mut h, Role::TextInput, "Gold", "777");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    step_until(&mut h, "the save to finish", |h| {
+        unsaved(h) == 0 && !h.state().editor().unwrap().is_saving()
+    });
+    assert_eq!(gold_on_disk(&save), 777);
+    assert_eq!(common::backups(&save).len(), 1);
+    (h, root, save)
+}
+
+fn open_backups(h: &mut H) {
+    h.get_by_role_and_label(Role::Button, "Backups").click();
+    step_until(h, "the backups", |h| {
+        h.query_by_label_contains("Compare with the backup from")
+            .is_some()
+    });
+}
+
+#[test]
+fn compare_against_a_backup_shows_the_changed_value() {
+    let (mut h, root, _save) = saved_once("compare");
+    open_backups(&mut h);
+    h.get_by_label_contains("Compare with the backup from")
+        .click();
+    step_until(&mut h, "the comparison", |h| {
+        h.query_by_label("Gold: 777 in the open save, 1500 in the other file, differs")
+            .is_some()
+    });
+    assert_eq!(h.state().dialog_count(), 2);
+    // The raw diff names the same change, with signs.
+    h.get_by_label_contains("Raw, ").click();
+    h.run_steps(2);
+    h.get_by_label("removed: \"_gold\": 777,");
+    h.get_by_label("added: \"_gold\": 1500,");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn restore_asks_first_and_reloads() {
+    let (mut h, root, save) = saved_once("restore");
+    open_backups(&mut h);
+    h.get_by_label_contains("Restore the backup from").click();
+    step_until(&mut h, "the confirmation", |h| {
+        h.query_by_label("The current file is backed up first.")
+            .is_some()
+    });
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert_eq!(gold_on_disk(&save), 777, "Cancel leaves the file alone");
+
+    h.get_by_label_contains("Restore the backup from").click();
+    step_until(&mut h, "the confirmation", |h| {
+        h.query_by_label("Restore backup").is_some()
+    });
+    h.get_by_role_and_label(Role::Button, "Restore backup")
+        .click();
+    step_until(&mut h, "the restored save", |h| {
+        let doc = h.state().editor().unwrap().document().unwrap();
+        doc.data().currency.as_ref().unwrap().amount == 1500
+    });
+    assert_eq!(gold_on_disk(&save), 1500);
+    assert_eq!(
+        common::backups(&save).len(),
+        2,
+        "the 777 file was backed up"
+    );
+    // The open Backups dialog lists both.
+    step_until(&mut h, "the new backup in the list", |h| {
+        h.query_all_by_label_contains("Compare with the backup from")
+            .count()
+            == 2
+    });
+    std::fs::remove_dir_all(&root).ok();
+}

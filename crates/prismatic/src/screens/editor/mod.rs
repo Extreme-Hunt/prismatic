@@ -56,12 +56,13 @@ use prismatic_core::engines::EnginePlugin;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Below this window width the changes pane collapses (design.md).
 pub const CHANGES_PANE_MIN_WINDOW: f32 = 1100.0;
-/// Phase 3b: show the Compare and Backups buttons.
-pub const SHOW_COMPARE_AND_BACKUPS: bool = false;
+/// Show the Compare and Backups buttons.
+pub const SHOW_COMPARE_AND_BACKUPS: bool = true;
 /// Show the Raw tab.
 pub const SHOW_RAW_TAB: bool = true;
 
@@ -190,6 +191,13 @@ pub struct EditorScreen {
     /// while typing: the field commits on losing focus, then the save runs).
     deferred: Option<EditorAction>,
     last_saved: Option<String>,
+    /// Bumped whenever the save is written, so an open Backups dialog
+    /// lists again.
+    backup_generation: Arc<AtomicU64>,
+    /// The file dialog for Compare.
+    picking: Option<Task<Option<PathBuf>>>,
+    /// Restoring a backup, then reading the save again; the backup's time.
+    restoring: Option<(Task<Result<Loaded, String>>, String)>,
 }
 
 impl EditorScreen {
@@ -227,6 +235,9 @@ impl EditorScreen {
             reloading: None,
             deferred: None,
             last_saved: None,
+            backup_generation: Arc::new(AtomicU64::new(0)),
+            picking: None,
+            restoring: None,
         }
     }
 
@@ -323,6 +334,7 @@ impl EditorScreen {
         self.poll_save(ctx, cx);
         self.poll_reload(cx);
         self.poll_debug(ctx, cx);
+        self.poll_compare_and_restore(ctx, cx);
         if let Some(doc) = self.document_mut() {
             doc.set_depth(cx.prefs.undo_history_depth as usize);
         }
@@ -434,6 +446,67 @@ impl EditorScreen {
         self.debug = Debug::Working { on, files, task };
     }
 
+    fn poll_compare_and_restore(&mut self, ctx: &egui::Context, cx: &mut Cx<'_>) {
+        if let Some(task) = &mut self.picking {
+            let result = task.poll().result;
+            if result.is_some() || task.is_finished() {
+                self.picking = None;
+            }
+            if let Some(Some(path)) = result {
+                let label = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |n| n.to_string_lossy().into(),
+                );
+                self.compare_with(ctx, path, label, cx);
+            }
+        }
+        let Some((task, _)) = &mut self.restoring else {
+            return;
+        };
+        let result = match task.poll().result {
+            Some(r) => r,
+            None if task.is_finished() => Err("restoring stopped unexpectedly".into()),
+            None => return,
+        };
+        let Some((_, when)) = self.restoring.take() else {
+            return;
+        };
+        self.backup_generation.fetch_add(1, Ordering::Relaxed);
+        self.refresh = Some(list_saves(ctx, &self.plugin, &self.game_dir));
+        match result {
+            Ok(loaded) => {
+                self.open_document(loaded, cx);
+                cx.clear_drafts = true;
+                cx.notify.flash(
+                    format!("Restored the backup from {when}. The file it replaced was backed up."),
+                    FlashKind::Success,
+                );
+            }
+            Err(e) => cx
+                .notify
+                .error(format!("Couldn't restore the backup from {when}: {e}.")),
+        }
+    }
+
+    fn compare_with(&mut self, ctx: &egui::Context, path: PathBuf, label: String, cx: &mut Cx<'_>) {
+        let Some(doc) = self.document() else {
+            return;
+        };
+        let this = self.selected_save_name().unwrap_or("the save").to_string();
+        let dialog = crate::dialogs::compare::CompareDialog::new(
+            ctx,
+            Arc::clone(&self.plugin),
+            &self.game_dir,
+            path,
+            doc.data().clone(),
+            this,
+            label,
+            doc.pending_count(),
+            cx.prefs.show_unchanged_default,
+        );
+        cx.open_dialog(Box::new(dialog), None);
+    }
+
     fn open_document(&mut self, loaded: Loaded, cx: &mut Cx<'_>) {
         let sync = Sync {
             plugin: Arc::clone(&self.plugin),
@@ -471,6 +544,7 @@ impl EditorScreen {
                     doc.mark_saved(job.snapshot);
                 }
                 self.last_saved = Some(clock_now());
+                self.backup_generation.fetch_add(1, Ordering::Relaxed);
                 cx.notify
                     .flash("Saved. Backup kept in save_backups.", FlashKind::Success);
                 self.refresh = Some(list_saves(ctx, &self.plugin, &self.game_dir));
@@ -598,12 +672,54 @@ impl EditorScreen {
                     self.batch = !self.batch;
                 }
             }
+            EditorAction::Backups => {
+                let Some(save) = self.selected_save().map(|s| PathBuf::from(&s.path)) else {
+                    return;
+                };
+                let name = self.selected_save_name().unwrap_or("the save").to_string();
+                let dialog = crate::dialogs::backups::BackupsDialog::new(
+                    ctx,
+                    save,
+                    name,
+                    self.unsaved_count(),
+                    Arc::clone(&self.backup_generation),
+                );
+                cx.open_dialog(Box::new(dialog), None);
+            }
+            EditorAction::Compare => {
+                if self.picking.is_some() || self.document().is_none() {
+                    return;
+                }
+                let dir = self
+                    .selected_save()
+                    .and_then(|s| Path::new(&s.path).parent().map(Path::to_path_buf))
+                    .unwrap_or_else(|| self.game_dir.clone());
+                self.picking = Some(tasks::spawn(ctx, "pick-compare", move |_| {
+                    rfd::FileDialog::new()
+                        .set_title("Compare with another save")
+                        .set_directory(dir)
+                        .pick_file()
+                }));
+            }
+            EditorAction::CompareWith { path, label } => self.compare_with(ctx, path, label, cx),
+            EditorAction::RestoreBackup { path, when } => {
+                let Some(save) = self.selected_save().map(|s| PathBuf::from(&s.path)) else {
+                    return;
+                };
+                let plugin = Arc::clone(&self.plugin);
+                let dir = self.game_dir.clone();
+                let task = tasks::spawn(ctx, "restore-backup", move |_| {
+                    prismatic_core::backup::BackupManager::restore_backup(&path, &save)
+                        .map_err(|e| e.to_string())?;
+                    let data = plugin.parse_save(&save, &dir).map_err(|e| e.to_string())?;
+                    let names = plugin.resolve_names(&dir).unwrap_or_default();
+                    Ok(Loaded { data, names })
+                });
+                self.reloading = None;
+                self.restoring = Some((task, when));
+            }
             // Later in this phase.
-            EditorAction::Compare
-            | EditorAction::Backups
-            | EditorAction::CompareWith { .. }
-            | EditorAction::RestoreBackup { .. }
-            | EditorAction::DeleteRows { .. } => {}
+            EditorAction::DeleteRows { .. } => {}
         }
     }
 

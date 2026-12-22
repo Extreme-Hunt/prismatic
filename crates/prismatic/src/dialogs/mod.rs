@@ -10,6 +10,8 @@
 //! Phase 3 and 4 add dialogs (Settings, Backups, Compare, confirmations) by
 //! implementing [`Dialog`] and calling [`DialogStack::push`].
 
+pub mod backups;
+pub mod compare;
 pub mod confirm;
 pub mod disk_changes;
 pub mod folder_browser;
