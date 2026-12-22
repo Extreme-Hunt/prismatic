@@ -1,8 +1,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use twofish::Twofish;
-use twofish::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
-use twofish::cipher::generic_array::GenericArray;
+use twofish::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 
 /// Fixed IV for all PGMMV encryption
 const PGMM_IV: [u8; 16] = [
@@ -91,7 +90,7 @@ impl CipherMode {
         match self {
             CipherMode::Weakfish => weakfish_decrypt(block),
             CipherMode::TwofishCipher(cipher) => {
-                let mut buf = GenericArray::clone_from_slice(block);
+                let mut buf = Array::from(*block);
                 cipher.decrypt_block(&mut buf);
                 let mut out = [0u8; 16];
                 out.copy_from_slice(&buf);
@@ -104,7 +103,7 @@ impl CipherMode {
         match self {
             CipherMode::Weakfish => weakfish_encrypt(block),
             CipherMode::TwofishCipher(cipher) => {
-                let mut buf = GenericArray::clone_from_slice(block);
+                let mut buf = Array::from(*block);
                 cipher.encrypt_block(&mut buf);
                 let mut out = [0u8; 16];
                 out.copy_from_slice(&buf);

@@ -484,8 +484,8 @@ impl<'a> PickleVM<'a> {
                 DICT => {
                     let items = self.pop_mark()?;
                     let mut pairs = Vec::new();
-                    for chunk in items.chunks_exact(2) {
-                        pairs.push((chunk[0].clone(), chunk[1].clone()));
+                    for [key, value] in items.as_chunks::<2>().0 {
+                        pairs.push((key.clone(), value.clone()));
                     }
                     self.stack.push(PVal::Dict(pairs));
                 }
@@ -557,8 +557,10 @@ impl<'a> PickleVM<'a> {
                     let items = self.pop_mark()?;
                     let dict = self.top_mut()?;
                     let pairs_to_add: Vec<(PVal, PVal)> = items
-                        .chunks_exact(2)
-                        .map(|c| (c[0].clone(), c[1].clone()))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|[key, value]| (key.clone(), value.clone()))
                         .collect();
                     match dict {
                         PVal::Dict(pairs) => pairs.extend(pairs_to_add),

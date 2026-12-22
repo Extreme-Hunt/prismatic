@@ -346,7 +346,10 @@ impl EnginePlugin for RenpyPlugin {
             for i in 0..archive.len() {
                 let mut entry = archive.by_index(i)
                     .map_err(|e| format!("Failed to read ZIP entry: {e}"))?;
-                let name = entry.name().to_string();
+                let name = entry
+                    .name()
+                    .map_err(|e| format!("Invalid ZIP entry name: {e}"))?
+                    .into_owned();
 
                 if name == "json" {
                     // Write updated metadata
