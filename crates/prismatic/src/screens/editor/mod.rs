@@ -27,6 +27,7 @@
 //! - **Debug patch:** the game card leaves room under Change folder
 //!   ([`EditorScreen::debug_controls`]).
 
+pub mod batch_bar;
 pub mod cells;
 pub mod changes;
 pub mod inventory;
@@ -156,6 +157,9 @@ pub struct EditorScreen {
     tab: Tab,
     queries: HashMap<Tab, String>,
     focus_search: bool,
+    /// Batch mode (Ctrl+B): row checkboxes and the batch bar.
+    batch: bool,
+    party: party::State,
     inventory: inventory::State,
     variables: variables::State,
     switches: switches::State,
@@ -186,6 +190,8 @@ impl EditorScreen {
             tab: Tab::Party,
             queries: HashMap::new(),
             focus_search: false,
+            batch: false,
+            party: party::State::default(),
             inventory: inventory::State::default(),
             variables: variables::State::default(),
             switches: switches::State::default(),
@@ -453,8 +459,13 @@ impl EditorScreen {
             }
             EditorAction::FocusSearch => self.focus_search = true,
             EditorAction::ToggleChanges => self.changes_open = !self.changes_open,
+            EditorAction::ToggleBatch => {
+                if self.tab != Tab::Raw && self.document().is_some_and(|d| d.scope().sections) {
+                    self.batch = !self.batch;
+                }
+            }
             // Phase 3b.
-            EditorAction::ToggleBatch | EditorAction::Compare | EditorAction::Backups => {}
+            EditorAction::Compare | EditorAction::Backups => {}
         }
     }
 
@@ -672,15 +683,18 @@ impl EditorScreen {
                 });
         }
 
-        let mut out = CentreOut::default();
+        let mut out = Out::default();
         let debounce = f64::from(cx.prefs.search_debounce) / 1000.0;
+        let batch_keys = cx.keymap.text(Command::ToggleBatch);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(p.canvas)
                     .inner_margin(Margin::symmetric(24, 18)),
             )
-            .show(ui, |ui| self.centre(ui, &p, debounce, &mut out));
+            .show(ui, |ui| {
+                self.centre(ui, &p, debounce, &batch_keys, &mut out)
+            });
 
         if !wide && self.changes_open {
             let close = changes::overlay(
@@ -833,8 +847,7 @@ impl EditorScreen {
     /// `supports_debug`), with the in-game hotkeys under it.
     pub fn debug_controls(&mut self, _ui: &mut Ui, _cx: &mut Cx<'_>) {}
 
-    fn centre(&mut self, ui: &mut Ui, p: &Palette, debounce: f64, out: &mut CentreOut) {
-        let edits = &mut out.edits;
+    fn centre(&mut self, ui: &mut Ui, p: &Palette, debounce: f64, batch_keys: &str, out: &mut Out) {
         let Some(name) = self.selected_save_name().map(str::to_string) else {
             empty_state(
                 ui,
@@ -899,6 +912,28 @@ impl EditorScreen {
                     search.request_focus();
                     self.focus_search = false;
                 }
+                if tab != Tab::Raw && doc.scope().sections {
+                    let tip = if batch_keys.is_empty() {
+                        "Select several entries and change them at once".to_string()
+                    } else {
+                        format!("Select several entries and change them at once ({batch_keys})")
+                    };
+                    let r = ui
+                        .add(egui::Button::selectable(
+                            self.batch,
+                            (
+                                RichText::new(icon::CHECK_SQUARE)
+                                    .family(crate::fonts::icons())
+                                    .size(15.0),
+                                "Batch edit",
+                            ),
+                        ))
+                        .accessible_name("Batch edit")
+                        .on_hover_text(tip);
+                    if r.clicked() {
+                        self.batch = !self.batch;
+                    }
+                }
             });
         });
         ui.add_space(8.0);
@@ -926,33 +961,12 @@ impl EditorScreen {
         widgets::divider(ui);
         ui.add_space(12.0);
 
-        let mut clear_search = false;
+        let batch = self.batch;
         match self.tab {
-            Tab::Party => party::ui(ui, doc, &query, edits, &mut clear_search),
-            Tab::Inventory => inventory::ui(
-                ui,
-                doc,
-                &mut self.inventory,
-                &query,
-                edits,
-                &mut clear_search,
-            ),
-            Tab::Variables => variables::ui(
-                ui,
-                doc,
-                &mut self.variables,
-                &query,
-                edits,
-                &mut clear_search,
-            ),
-            Tab::Switches => switches::ui(
-                ui,
-                doc,
-                &mut self.switches,
-                &query,
-                edits,
-                &mut clear_search,
-            ),
+            Tab::Party => party::ui(ui, doc, &mut self.party, &query, batch, out),
+            Tab::Inventory => inventory::ui(ui, doc, &mut self.inventory, &query, batch, out),
+            Tab::Variables => variables::ui(ui, doc, &mut self.variables, &query, batch, out),
+            Tab::Switches => switches::ui(ui, doc, &mut self.switches, &query, batch, out),
             Tab::Raw => {
                 let mut raw_out = raw::Output::default();
                 let renpy = self.engine.id == "renpy";
@@ -965,23 +979,26 @@ impl EditorScreen {
                     renpy,
                     &mut raw_out,
                 );
-                edits.extend(raw_out.edits);
+                out.edits.extend(raw_out.edits);
                 out.flash.extend(raw_out.flash);
             }
         }
-        if clear_search {
+        if std::mem::take(&mut out.clear_search) {
             self.queries.remove(&self.tab);
         }
     }
 }
 
-/// What the centre hands back after drawing.
+/// What the sections hand back after drawing; applied after the frame.
 #[derive(Default)]
-struct CentreOut {
-    edits: Vec<EditCommand>,
+pub struct Out {
+    pub edits: Vec<EditCommand>,
     /// Batch edits, each one undo step.
-    groups: Vec<(String, Vec<EditCommand>)>,
-    flash: Vec<String>,
+    pub groups: Vec<(String, Vec<EditCommand>)>,
+    /// Short confirmations for the status line.
+    pub flash: Vec<String>,
+    /// The section's "Clear search" button was pressed.
+    pub clear_search: bool,
 }
 
 /// How many entries a tab holds, shown next to its name.

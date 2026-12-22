@@ -2,26 +2,37 @@
 //! EXP, stats, equipment (a list of names from the game's data when it has
 //! them, else the item number) and a collapsible list of skills.
 
+use super::batch_bar::{self, BarState, BatchAction};
 use super::cells::{self, CellStyle};
+use super::Out;
+use crate::editor::batch::{self, PartyAction};
 use crate::editor::model::{Address, Document, EditCommand};
 use crate::fonts::role;
-use crate::theme::{palette, Palette};
+use crate::theme::palette;
 use crate::widgets;
 use egui::{Id, Margin, RichText, Ui};
 use prismatic_core::engines::types::{Character, NameMap};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const CARD_MIN: f32 = 340.0;
 const GAP: f32 = 16.0;
 
-pub fn ui(
-    ui: &mut Ui,
-    doc: &Document,
-    query: &str,
-    edits: &mut Vec<EditCommand>,
-    clear_search: &mut bool,
-) {
+#[derive(Default)]
+pub struct State {
+    /// Batch selection by character id.
+    selected: HashSet<u32>,
+    bar: BarState,
+}
+
+const ACTIONS: [BatchAction; 4] = [
+    BatchAction::with_value("Set all stats", "Value"),
+    BatchAction::plain("Max all stats"),
+    BatchAction::with_value("Set level", "Level"),
+    BatchAction::with_value("Set EXP", "EXP"),
+];
+
+pub fn ui(ui: &mut Ui, doc: &Document, state: &mut State, query: &str, batch: bool, out: &mut Out) {
     let p = palette(ui.ctx());
     let data = doc.data();
     let editable = doc.scope().sections;
@@ -59,7 +70,7 @@ pub fn ui(
                             ui.horizontal(|ui| {
                                 ui.label(widgets::section(&p, label));
                                 ui.add_space(8.0);
-                                let out = cells::cell(
+                                let cell = cells::cell(
                                     ui,
                                     Id::unique("gold"),
                                     &currency.amount.to_string(),
@@ -67,11 +78,11 @@ pub fn ui(
                                     label,
                                     &|t| cells::parse_int(t, 0, 999_999_999_999),
                                 );
-                                if let Some(e) = &out.error {
+                                if let Some(e) = &cell.error {
                                     ui.label(RichText::new(e).color(p.danger));
                                 }
-                                if let Some(v) = out.committed {
-                                    edits.extend(doc.command(&ptr, v, label));
+                                if let Some(v) = cell.committed {
+                                    out.edits.extend(doc.command(&ptr, v, label));
                                 }
                             });
                         });
@@ -101,8 +112,59 @@ pub fn ui(
                 });
                 ui.add_space(6.0);
                 if shown.is_empty() {
-                    *clear_search = cells::no_matches(ui, "characters", query.trim());
+                    out.clear_search = cells::no_matches(ui, "characters", query.trim());
                     return;
+                }
+                let batch = batch && editable;
+                if batch {
+                    let shown_ids: HashSet<u32> = shown.iter().map(|c| c.id).collect();
+                    let hidden = state
+                        .selected
+                        .iter()
+                        .filter(|id| !shown_ids.contains(id))
+                        .count();
+                    let r = batch_bar::bar(
+                        ui,
+                        "party",
+                        &mut state.bar,
+                        batch_bar::Counts {
+                            selected: state.selected.len(),
+                            hidden,
+                            shown: shown.len(),
+                        },
+                        &ACTIONS,
+                        ("character", "characters"),
+                    );
+                    if r.select_shown {
+                        state.selected.extend(shown_ids.iter().copied());
+                    }
+                    if r.clear {
+                        state.selected.clear();
+                    }
+                    if let Some((action, value)) = r.apply {
+                        let mut ids: Vec<u32> = state.selected.iter().copied().collect();
+                        ids.sort_unstable();
+                        let number = |min: i64, max: i64| {
+                            cells::parse_int(&value, min, max).map(|v| v.as_i64().unwrap_or(0))
+                        };
+                        let action = match action {
+                            0 => cells::parse_float(&value)
+                                .map(|v| PartyAction::SetStats(v.as_f64().unwrap_or(0.0))),
+                            1 => Ok(PartyAction::MaxStats),
+                            2 => number(1, 9999).map(|n| PartyAction::SetLevel(n as u32)),
+                            _ => number(0, 999_999_999_999).map(|n| PartyAction::SetExp(n as u64)),
+                        };
+                        match action {
+                            Err(e) => state.bar.set_error(e),
+                            Ok(a) => match batch::party(doc, &ids, a) {
+                                Some(step) => out.groups.push(step),
+                                None => out.flash.push(
+                                    "Nothing to change: the selected characters already have that value."
+                                        .into(),
+                                ),
+                            },
+                        }
+                    }
                 }
                 let avail = ui.available_width();
                 let cols = (((avail + GAP) / (CARD_MIN + GAP)).floor() as usize).max(1);
@@ -111,7 +173,8 @@ pub fn ui(
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = GAP;
                         for c in chunk {
-                            card(ui, &p, doc, names, c, card_w, edits);
+                            let pick = batch.then_some(&mut state.selected);
+                            card(ui, doc, names, c, card_w, pick, &mut out.edits);
                         }
                     });
                     ui.add_space(GAP);
@@ -122,13 +185,14 @@ pub fn ui(
 
 fn card(
     ui: &mut Ui,
-    p: &Palette,
     doc: &Document,
     names: &NameMap,
     c: &Character,
     width: f32,
+    selected: Option<&mut HashSet<u32>>,
     edits: &mut Vec<EditCommand>,
 ) {
+    let p = &*palette(ui.ctx());
     let Some(base) = doc.pointer_for(Address::Character(c.id)) else {
         return;
     };
@@ -182,6 +246,13 @@ fn card(
 
                 // Name, then class and id.
                 ui.horizontal(|ui| {
+                    if let Some(selected) = selected {
+                        if batch_bar::checkbox(ui, selected.contains(&c.id), &who)
+                            && !selected.remove(&c.id)
+                        {
+                            selected.insert(c.id);
+                        }
+                    }
                     let name_w = (ui.available_width() - 110.0).clamp(120.0, 260.0);
                     errors.extend(field(
                         ui,

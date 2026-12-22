@@ -280,3 +280,38 @@ fn raw_search_finds_and_expands_matches() {
     h.get_by_label("1, 11 keys, collapsed");
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn batch_set_quantity_is_one_undo_step() {
+    let (mut h, root, _save) = open("batch", (1280.0, 800.0));
+    h.get_by_label_contains("Inventory").click();
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    h.run_steps(3);
+    h.get_by_label("No items selected");
+    h.get_by_label("Select Potion").click();
+    h.run_steps(2);
+    // The selection survives a search that hides it.
+    type_into(&mut h, Role::TextInput, "Search by name or ID", "ether");
+    h.get_by_label("Select Ether").click();
+    h.run_steps(2);
+    h.get_by_label("2 selected, 1 hidden by the search");
+    type_into(&mut h, Role::TextInput, "Set quantity value", "99");
+    h.get_by_role_and_label(Role::Button, "Apply to 2 items")
+        .click();
+    h.run_steps(3);
+    assert_eq!(unsaved(&h), 2);
+    let doc = h.state().editor().unwrap().document().unwrap();
+    assert_eq!(doc.undo_len(), 1);
+    assert_eq!(doc.undo_label(), Some("Set quantity to 99 for 2 items"));
+    let items = &doc.data().inventory.as_ref().unwrap().items;
+    let qty = |name: &str| items.iter().find(|i| i.name == name).unwrap().quantity;
+    assert_eq!((qty("Potion"), qty("Ether"), qty("Hi-Potion")), (99, 99, 4));
+    // One Ctrl+Z undoes both.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(unsaved(&h), 0);
+    std::fs::remove_dir_all(&root).ok();
+}

@@ -4,6 +4,7 @@
 //! ([`batch`]), save comparison ([`compare`], [`linediff`]) and SQLite
 //! cell edits ([`sqlite`]). The editor screen is in `screens::editor`.
 
+pub mod batch;
 pub mod humanize;
 pub mod linediff;
 pub mod model;

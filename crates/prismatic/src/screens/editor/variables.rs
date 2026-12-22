@@ -1,20 +1,27 @@
 //! Variables: search, a group filter, "Show unnamed", an "x of y" count,
 //! and values edited as JSON (see [`cells::parse_variable`]).
 
+use super::batch_bar::{self, BarState, BatchAction};
 use super::cells::{self, CellStyle};
-use crate::editor::model::{Address, Document, EditCommand};
+use super::Out;
+use crate::editor::batch;
+use crate::editor::model::{Address, Document};
 use crate::fonts::role;
 use crate::theme::palette;
 use crate::widgets;
 use egui::{Align, Id, Layout, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 use prismatic_core::engines::types::Variable;
+use std::collections::HashSet;
 
 pub struct State {
     group: Option<String>,
     show_unnamed: bool,
     /// The last invalid value typed, shown above the table.
     error: Option<(String, String)>,
+    /// Batch selection by variable id.
+    selected: HashSet<u32>,
+    bar: BarState,
 }
 
 impl Default for State {
@@ -23,9 +30,16 @@ impl Default for State {
             group: None,
             show_unnamed: true,
             error: None,
+            selected: HashSet::new(),
+            bar: BarState::default(),
         }
     }
 }
+
+const ACTIONS: [BatchAction; 2] = [
+    BatchAction::with_value("Set value", "Value"),
+    BatchAction::plain("Reset to 0"),
+];
 
 /// The name a variable goes by in labels.
 pub fn display_name(v: &Variable) -> String {
@@ -55,14 +69,7 @@ pub fn matches(v: &Variable, show_unnamed: bool, group: Option<&str>, query: &st
         || v.value.to_string().to_lowercase().contains(&q)
 }
 
-pub fn ui(
-    ui: &mut Ui,
-    doc: &Document,
-    state: &mut State,
-    query: &str,
-    edits: &mut Vec<EditCommand>,
-    clear_search: &mut bool,
-) {
+pub fn ui(ui: &mut Ui, doc: &Document, state: &mut State, query: &str, batch: bool, out: &mut Out) {
     let p = palette(ui.ctx());
     let Some(vars) = doc.data().variables.as_ref() else {
         return;
@@ -108,6 +115,49 @@ pub fn ui(
     }
     ui.add_space(8.0);
 
+    let batch = batch && editable && !vars.is_empty();
+    if batch {
+        let shown_ids: HashSet<u32> = shown.iter().map(|v| v.id).collect();
+        let hidden = state
+            .selected
+            .iter()
+            .filter(|id| !shown_ids.contains(id))
+            .count();
+        let r = batch_bar::bar(
+            ui,
+            "variables",
+            &mut state.bar,
+            batch_bar::Counts {
+                selected: state.selected.len(),
+                hidden,
+                shown: shown.len(),
+            },
+            &ACTIONS,
+            ("variable", "variables"),
+        );
+        if r.select_shown {
+            state.selected.extend(shown_ids.iter().copied());
+        }
+        if r.clear {
+            state.selected.clear();
+        }
+        if let Some((action, value)) = r.apply {
+            let mut ids: Vec<u32> = state.selected.iter().copied().collect();
+            ids.sort_unstable();
+            // Like 1.x: a number if it reads as one, else JSON, else text.
+            let value = match action {
+                0 => crate::editor::rawtree::parse_edit(&value),
+                _ => serde_json::json!(0),
+            };
+            match batch::set_variables(doc, &ids, value) {
+                Some(step) => out.groups.push(step),
+                None => out.flash.push(
+                    "Nothing to change: the selected variables already have that value.".into(),
+                ),
+            }
+        }
+    }
+
     if vars.is_empty() {
         ui.label(RichText::new("No variables in this save.").color(p.text_secondary));
         return;
@@ -116,21 +166,30 @@ pub fn ui(
         if query.trim().is_empty() {
             ui.label(RichText::new("No variables match these filters.").color(p.text_secondary));
         } else {
-            *clear_search = cells::no_matches(ui, "variables", query.trim());
+            out.clear_search = cells::no_matches(ui, "variables", query.trim());
         }
         return;
     }
 
     let mut error = None;
+    let selected = &mut state.selected;
+    let edits = &mut out.edits;
     ui.add_enabled_ui(editable, |ui| {
         let value_w = (ui.available_width() * 0.42).clamp(160.0, 420.0);
-        TableBuilder::new(ui)
+        let mut table = TableBuilder::new(ui)
             .id_salt("variables")
-            .cell_layout(Layout::left_to_right(Align::Center))
+            .cell_layout(Layout::left_to_right(Align::Center));
+        if batch {
+            table = table.column(Column::exact(32.0));
+        }
+        table
             .column(Column::exact(64.0))
             .column(Column::remainder().at_least(120.0).clip(true))
             .column(Column::exact(value_w))
             .header(28.0, |mut h| {
+                if batch {
+                    h.col(|_| {});
+                }
                 h.col(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(8.0);
@@ -153,8 +212,21 @@ pub fn ui(
                         .pointer_for(Address::Variable(v.id))
                         .map(|ptr| format!("{ptr}/value"));
                     let modified = pointer.as_deref().is_some_and(|ptr| doc.differs(ptr));
+                    if batch {
+                        row.col(|ui| {
+                            if modified {
+                                cells::modified_bar(ui, ui.max_rect());
+                            }
+                            ui.add_space(8.0);
+                            if batch_bar::checkbox(ui, selected.contains(&v.id), &display_name(v))
+                                && !selected.remove(&v.id)
+                            {
+                                selected.insert(v.id);
+                            }
+                        });
+                    }
                     row.col(|ui| {
-                        if modified {
+                        if modified && !batch {
                             cells::modified_bar(ui, ui.max_rect());
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

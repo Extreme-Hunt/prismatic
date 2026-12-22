@@ -1,8 +1,11 @@
 //! Switches: search, an All / ON / OFF filter, and toggles that say ON or
 //! OFF in words.
 
+use super::batch_bar::{self, BarState, BatchAction};
 use super::cells;
-use crate::editor::model::{Address, Document, EditCommand};
+use super::Out;
+use crate::editor::batch::{self, SwitchAction};
+use crate::editor::model::{Address, Document};
 use crate::fonts::role;
 use crate::theme::{palette, Palette};
 use crate::widgets;
@@ -10,6 +13,7 @@ use egui::{Align, Layout, Response, RichText, Sense, Ui, WidgetInfo};
 use egui_extras::{Column, TableBuilder};
 use prismatic_core::engines::types::Switch;
 use serde_json::Value;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Filter {
@@ -22,7 +26,16 @@ pub enum Filter {
 #[derive(Default)]
 pub struct State {
     filter: Filter,
+    /// Batch selection by switch id.
+    selected: HashSet<u32>,
+    bar: BarState,
 }
+
+const ACTIONS: [BatchAction; 3] = [
+    BatchAction::plain("Turn all ON"),
+    BatchAction::plain("Turn all OFF"),
+    BatchAction::plain("Toggle selected"),
+];
 
 pub fn display_name(s: &Switch) -> String {
     match s.name.as_deref().filter(|n| !n.is_empty()) {
@@ -46,14 +59,7 @@ pub fn matches(s: &Switch, filter: Filter, query: &str) -> bool {
                 .is_some_and(|n| n.to_lowercase().contains(&q)))
 }
 
-pub fn ui(
-    ui: &mut Ui,
-    doc: &Document,
-    state: &mut State,
-    query: &str,
-    edits: &mut Vec<EditCommand>,
-    clear_search: &mut bool,
-) {
+pub fn ui(ui: &mut Ui, doc: &Document, state: &mut State, query: &str, batch: bool, out: &mut Out) {
     let p = palette(ui.ctx());
     let Some(switches) = doc.data().switches.as_ref() else {
         return;
@@ -100,6 +106,49 @@ pub fn ui(
     }
     ui.add_space(8.0);
 
+    let batch = batch && editable && !switches.is_empty();
+    if batch {
+        let shown_ids: HashSet<u32> = shown.iter().map(|s| s.id).collect();
+        let hidden = state
+            .selected
+            .iter()
+            .filter(|id| !shown_ids.contains(id))
+            .count();
+        let r = batch_bar::bar(
+            ui,
+            "switches",
+            &mut state.bar,
+            batch_bar::Counts {
+                selected: state.selected.len(),
+                hidden,
+                shown: shown.len(),
+            },
+            &ACTIONS,
+            ("switch", "switches"),
+        );
+        if r.select_shown {
+            state.selected.extend(shown_ids.iter().copied());
+        }
+        if r.clear {
+            state.selected.clear();
+        }
+        if let Some((action, _)) = r.apply {
+            let mut ids: Vec<u32> = state.selected.iter().copied().collect();
+            ids.sort_unstable();
+            let action = match action {
+                0 => SwitchAction::On,
+                1 => SwitchAction::Off,
+                _ => SwitchAction::Toggle,
+            };
+            match batch::switches(doc, &ids, action) {
+                Some(step) => out.groups.push(step),
+                None => out
+                    .flash
+                    .push("Nothing to change: the selected switches are already set.".into()),
+            }
+        }
+    }
+
     if switches.is_empty() {
         ui.label(RichText::new("No switches in this save.").color(p.text_secondary));
         return;
@@ -108,19 +157,28 @@ pub fn ui(
         if query.trim().is_empty() {
             ui.label(RichText::new("No switches match this filter.").color(p.text_secondary));
         } else {
-            *clear_search = cells::no_matches(ui, "switches", query.trim());
+            out.clear_search = cells::no_matches(ui, "switches", query.trim());
         }
         return;
     }
 
+    let selected = &mut state.selected;
+    let edits = &mut out.edits;
     ui.add_enabled_ui(editable, |ui| {
-        TableBuilder::new(ui)
+        let mut table = TableBuilder::new(ui)
             .id_salt("switches")
-            .cell_layout(Layout::left_to_right(Align::Center))
+            .cell_layout(Layout::left_to_right(Align::Center));
+        if batch {
+            table = table.column(Column::exact(32.0));
+        }
+        table
             .column(Column::exact(64.0))
             .column(Column::remainder().at_least(120.0).clip(true))
             .column(Column::exact(110.0))
             .header(28.0, |mut h| {
+                if batch {
+                    h.col(|_| {});
+                }
                 h.col(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(8.0);
@@ -143,8 +201,21 @@ pub fn ui(
                         .pointer_for(Address::Switch(s.id))
                         .map(|ptr| format!("{ptr}/value"));
                     let modified = pointer.as_deref().is_some_and(|ptr| doc.differs(ptr));
+                    if batch {
+                        row.col(|ui| {
+                            if modified {
+                                cells::modified_bar(ui, ui.max_rect());
+                            }
+                            ui.add_space(8.0);
+                            if batch_bar::checkbox(ui, selected.contains(&s.id), &display_name(s))
+                                && !selected.remove(&s.id)
+                            {
+                                selected.insert(s.id);
+                            }
+                        });
+                    }
                     row.col(|ui| {
-                        if modified {
+                        if modified && !batch {
                             cells::modified_bar(ui, ui.max_rect());
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
