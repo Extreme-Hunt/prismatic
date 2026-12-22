@@ -45,3 +45,21 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm test
+
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --all --check
+      # The Tauri crate needs the WebKit system packages; the lint job above
+      # installs them and runs clippy on it.
+      - run: cargo clippy --workspace --all-targets --exclude prismatic -- -D warnings
+      - run: cargo test --workspace --exclude prismatic
