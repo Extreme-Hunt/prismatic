@@ -476,3 +476,168 @@ fn render_sqlite() {
         std::fs::remove_dir_all(&root).ok();
     }
 }
+
+fn settings_harness(
+    theme: ThemeMode,
+    size: (f32, f32),
+    checker: prismatic::updater::flow::CheckFn,
+) -> Harness<'static, App> {
+    let prefs = Prefs {
+        theme,
+        ..Prefs::default()
+    };
+    let mut app = App::with_prefs(prefs);
+    app.set_update_checker(checker);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(size.0, size.1))
+        .with_render_cursor(false)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.frame(ui), app);
+    settle(&mut h, 100);
+    h
+}
+
+fn open_page(h: &mut Harness<'static, App>, page: &str) {
+    if h.state().dialog_count() == 0 {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+        settle(h, 60);
+    }
+    h.get_by_role_and_label(Role::Button, page).click();
+    settle(h, 80);
+}
+
+fn update_available() -> prismatic::updater::UpdateInfo {
+    prismatic::updater::UpdateInfo {
+        version: "2.1.0".parse().unwrap(),
+        notes: String::new(),
+        pub_date: None,
+        url: "https://example.invalid/update".into(),
+        signature: String::new(),
+        kind: prismatic::updater::InstallKind::Portable,
+    }
+}
+
+/// Phase 4: every Settings page, the shortcut capture, a blocked combo, a
+/// conflict, the update states and the shortcuts overlay.
+#[test]
+fn render_settings() {
+    use prismatic::updater::UpdateError;
+    use std::sync::Arc;
+    for (theme, size, tag) in sizes_and_themes() {
+        let failing: prismatic::updater::flow::CheckFn = Arc::new(|| {
+            Err(UpdateError::Network(
+                "connection refused (os error 10061)".into(),
+            ))
+        });
+        let mut h = settings_harness(theme, size, failing);
+        save(&mut h, &format!("logo-start-{tag}"));
+        for page in ["General", "Appearance", "Editor", "Shortcuts", "About"] {
+            open_page(&mut h, page);
+            save(&mut h, &format!("settings-{}-{tag}", page.to_lowercase()));
+        }
+
+        // About with the Rust licences opened.
+        h.get_by_label_contains("MIT License ·").click();
+        settle(&mut h, 80);
+        save(&mut h, &format!("settings-about-licences-{tag}"));
+
+        open_page(&mut h, "Shortcuts");
+        h.get_by_role_and_label(Role::Button, "Change the shortcut for Save")
+            .click();
+        settle(&mut h, 60);
+        save(&mut h, &format!("settings-capture-{tag}"));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::V);
+        settle(&mut h, 60);
+        save(&mut h, &format!("settings-blocked-{tag}"));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::B);
+        settle(&mut h, 60);
+        save(&mut h, &format!("settings-conflict-{tag}"));
+        h.key_press(Key::Escape);
+        settle(&mut h, 40);
+
+        // Update states.
+        open_page(&mut h, "General");
+        h.get_by_role_and_label(Role::Button, "Check for updates")
+            .click();
+        wait_for(&mut h, |h| {
+            h.query_by_label_contains("Couldn't check").is_some()
+        });
+        settle(&mut h, 40);
+        save(&mut h, &format!("update-failed-{tag}"));
+        h.key_press(Key::Escape);
+        settle(&mut h, 40);
+
+        h.state_mut().set_update_checker(Arc::new(|| {
+            std::thread::sleep(Duration::from_secs(30));
+            Ok(None)
+        }));
+        open_page(&mut h, "General");
+        h.get_by_role_and_label(Role::Button, "Check for updates")
+            .click();
+        settle(&mut h, 60);
+        save(&mut h, &format!("update-checking-{tag}"));
+        h.key_press(Key::Escape);
+        settle(&mut h, 40);
+
+        h.state_mut().set_update_checker(Arc::new(|| Ok(None)));
+        open_page(&mut h, "General");
+        h.get_by_role_and_label(Role::Button, "Check for updates")
+            .click();
+        wait_for(&mut h, |h| {
+            h.query_by_label_contains("latest version").is_some()
+        });
+        settle(&mut h, 40);
+        save(&mut h, &format!("update-latest-{tag}"));
+        h.key_press(Key::Escape);
+        settle(&mut h, 40);
+
+        h.state_mut()
+            .set_update_checker(Arc::new(|| Ok(Some(update_available()))));
+        open_page(&mut h, "General");
+        h.get_by_role_and_label(Role::Button, "Check for updates")
+            .click();
+        wait_for(&mut h, |h| {
+            h.query_by_label_contains("is available").is_some()
+        });
+        settle(&mut h, 40);
+        save(&mut h, &format!("update-available-{tag}"));
+        h.key_press(Key::Escape);
+        settle(&mut h, 40);
+
+        h.key_press(Key::F1);
+        settle(&mut h, 80);
+        save(&mut h, &format!("shortcuts-overlay-{tag}"));
+    }
+}
+
+/// The top-bar mark at 1× and 2× (crispness), and Settings at 150% zoom.
+#[test]
+fn render_logo_and_zoom() {
+    for (theme, name) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+        let prefs = Prefs {
+            theme,
+            ..Prefs::default()
+        };
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(900.0, 600.0))
+            .with_pixels_per_point(2.0)
+            .with_render_cursor(false)
+            .wgpu()
+            .build_ui_state(|ui, app: &mut App| app.frame(ui), App::with_prefs(prefs));
+        settle(&mut h, 100);
+        save(&mut h, &format!("logo-2x-{name}"));
+
+        let prefs = Prefs {
+            theme,
+            zoom: 1.5,
+            ..Prefs::default()
+        };
+        let mut h = harness(prefs, (1600.0, 900.0));
+        settle(&mut h, 100);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+        settle(&mut h, 80);
+        h.get_by_role_and_label(Role::Button, "Appearance").click();
+        settle(&mut h, 80);
+        save(&mut h, &format!("settings-appearance-zoom150-{name}"));
+    }
+}
