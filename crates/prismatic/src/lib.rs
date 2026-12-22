@@ -19,6 +19,10 @@
 //!   and builds egui's `Style`; [`fonts`] defines the bundled fonts and the
 //!   named type roles; [`widgets`] has the shared widgets and the focus ring.
 //!
+//! - Updates: [`updater`] is the UI-free core (check, download and verify,
+//!   install); [`updater::flow::UpdateFlow`] runs it in the background from
+//!   `App` and reports through the notifications.
+//!
 //! The editor (Phase 3) extends `screens::editor::EditorScreen` and `Cx`;
 //! Settings and shortcuts (Phase 4) add a dialog and read `prefs`.
 
@@ -36,6 +40,7 @@ pub mod prefs;
 pub mod screens;
 pub mod tasks;
 pub mod theme;
+pub mod updater;
 pub mod widgets;
 
 pub use app::App;

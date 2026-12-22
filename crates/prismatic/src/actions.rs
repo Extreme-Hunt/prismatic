@@ -40,6 +40,11 @@ pub enum AppAction {
     Proceed(Box<AppAction>),
     /// Close the window.
     Quit,
+    /// "Check for updates": check now and report the result.
+    CheckForUpdates,
+    /// Install the available update (downloading it first if needed). The
+    /// app exits when the installer starts.
+    InstallUpdate,
 }
 
 /// What the editor screen is asked to do. Actions that would throw away
