@@ -18,6 +18,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Show the output of WiX, NSIS and linuxdeploy when bundling fails.
+  XTASK_LOG: debug
 
 jobs:
   build:

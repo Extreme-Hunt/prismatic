@@ -12,6 +12,9 @@
 //! verify <file> <sig>
 //!     Check a signature against packaging/updater.pub.
 //! ```
+//!
+//! `XTASK_LOG=debug` also prints the output of the tools the bundler runs
+//! (WiX, NSIS, linuxdeploy).
 
 mod bundle;
 mod latest_json;
@@ -21,8 +24,12 @@ use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
 
 fn main() {
+    let level = match std::env::var("XTASK_LOG").as_deref() {
+        Ok("debug") => log::LevelFilter::Debug,
+        _ => log::LevelFilter::Info,
+    };
     log::set_logger(&LOGGER).ok();
-    log::set_max_level(log::LevelFilter::Info);
+    log::set_max_level(level);
     if let Err(e) = run(std::env::args().skip(1).collect()) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
@@ -141,7 +148,7 @@ static LOGGER: Logger = Logger;
 
 impl log::Log for Logger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Info
+        metadata.level() <= log::max_level()
     }
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {

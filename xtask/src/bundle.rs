@@ -66,7 +66,8 @@ pub fn command(args: &Args) -> Result<()> {
         })
         .bundle_settings(bundle_settings(&root.join("packaging"), &manifest)?)
         .binaries(vec![BundleBinary::new(BINARY.into(), true)])
-        .log_level(log::Level::Info)
+        // Debug makes the bundler log the output of WiX, NSIS and linuxdeploy.
+        .log_level(log::max_level().to_level().unwrap_or(log::Level::Info))
         .build()
         .context("invalid bundler settings")?;
 
