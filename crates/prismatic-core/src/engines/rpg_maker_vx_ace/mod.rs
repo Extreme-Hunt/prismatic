@@ -1201,365 +1201,195 @@ mod tests {
         assert_eq!(dumps[1], &[0x04, 0x08, 0x30]);
     }
 
+    fn object(class: &str, ivars: Vec<(&str, Value)>) -> Value {
+        let mut obj = marshal_rs::Object::new();
+        for (k, v) in ivars {
+            obj.insert(k.to_string(), v);
+        }
+        let mut value = Value::object(obj);
+        value.set_class(class.to_string());
+        value
+    }
+
+    fn int_hash(pairs: &[(i32, i32)]) -> Value {
+        Value::hash(
+            pairs
+                .iter()
+                .map(|&(k, v)| (Value::int(k), Value::int(v)))
+                .collect(),
+        )
+    }
+
+    /// A synthetic VX Ace save: a header dump followed by a contents dump,
+    /// built with marshal-rs the way the game's Marshal.dump would.
+    fn sample_save() -> Vec<u8> {
+        let header = Value::hash(
+            [(Value::symbol("playtime_s"), Value::string("00:12:34"))]
+                .into_iter()
+                .collect(),
+        );
+
+        let equip = |id: i32, weapon: bool| {
+            object(
+                "Game_BaseItem",
+                vec![
+                    (
+                        "@class",
+                        Value::string(if weapon { "RPG::Weapon" } else { "RPG::Armor" }),
+                    ),
+                    ("@item_id", Value::int(id)),
+                    ("@is_weapon", Value::bool(weapon)),
+                ],
+            )
+        };
+        let actor = object(
+            "Game_Actor",
+            vec![
+                ("@actor_id", Value::int(1)),
+                ("@name", Value::string("Hero")),
+                ("@class_id", Value::int(1)),
+                ("@level", Value::int(5)),
+                ("@exp", int_hash(&[(1, 420)])),
+                ("@hp", Value::int(120)),
+                ("@mp", Value::int(30)),
+                ("@tp", Value::int(0)),
+                (
+                    "@param_plus",
+                    Value::array([0, 0, 0, 0, 0, 0, 0, 0].map(Value::int)),
+                ),
+                ("@equips", Value::array([equip(2, true), equip(0, false)])),
+                ("@skills", Value::array([Value::int(3)])),
+            ],
+        );
+        let contents = Value::hash(
+            [
+                (
+                    Value::symbol("actors"),
+                    object(
+                        "Game_Actors",
+                        vec![("@data", Value::array([Value::null(), actor]))],
+                    ),
+                ),
+                (
+                    Value::symbol("party"),
+                    object(
+                        "Game_Party",
+                        vec![
+                            ("@gold", Value::int(1500)),
+                            ("@items", int_hash(&[(1, 3), (2, 1)])),
+                            ("@weapons", int_hash(&[])),
+                            ("@armors", int_hash(&[(4, 1)])),
+                        ],
+                    ),
+                ),
+                (
+                    Value::symbol("variables"),
+                    object(
+                        "Game_Variables",
+                        vec![(
+                            "@data",
+                            Value::array([
+                                Value::null(),
+                                Value::int(7),
+                                Value::int(0),
+                                Value::string("note"),
+                            ]),
+                        )],
+                    ),
+                ),
+                (
+                    Value::symbol("switches"),
+                    object(
+                        "Game_Switches",
+                        vec![(
+                            "@data",
+                            Value::array([Value::null(), Value::bool(true), Value::bool(false)]),
+                        )],
+                    ),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+
+        let mut out = marshal_rs::dump(header, None);
+        out.extend(marshal_rs::dump(contents, None));
+        out
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("prismatic_vxa_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
-    #[ignore]
-    fn test_real_save() {
-        use marshal_rs::{load, Get, Value};
+    fn synthetic_save_splits_into_header_and_contents() {
+        let bytes = sample_save();
+        let dumps = split_marshal_dumps(&bytes).unwrap();
+        assert_eq!(dumps.len(), 2);
+        assert_eq!(dumps[0].len() + dumps[1].len(), bytes.len());
+    }
 
-        let path = r"../test-data/vx-ace/Save01.rvdata2";
-        let buf = std::fs::read(path).expect("Failed to read save file");
-        println!("File size: {} bytes", buf.len());
+    #[test]
+    fn parse_synthetic_save() {
+        let dir = temp_dir("parse");
+        let path = dir.join("Save01.rvdata2");
+        fs::write(&path, sample_save()).unwrap();
+        fs::write(dir.join("Volume.rvdata2"), b"x").unwrap();
 
-        let dumps = split_marshal_dumps(&buf).expect("Failed to split dumps");
-        println!("Number of dumps: {}", dumps.len());
-        for (i, d) in dumps.iter().enumerate() {
-            println!("  dump[{}]: {} bytes", i, d.len());
-        }
+        let plugin = RpgMakerVxaPlugin;
+        let saves = plugin.list_saves(&dir).unwrap();
+        assert_eq!(saves.len(), 1, "only Save*.rvdata2 files are saves");
 
-        // Parse the second dump (contents / game data)
-        let contents = load(dumps[1], None).expect("Failed to parse dump[1]");
+        let data = plugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(data.currency.unwrap().amount, 1500);
+        let party = data.party.unwrap();
+        assert_eq!(party[0].name, "Hero");
+        assert_eq!(party[0].level, 5);
+        assert_eq!(party[0].exp, 420);
+        assert_eq!(party[0].equipment[0].item_id, Some(2));
+        let vars = data.variables.unwrap();
+        assert_eq!(vars.len(), 2, "zero variables are skipped");
+        assert_eq!(vars[0].value, serde_json::json!(7));
+        assert_eq!(vars[1].value, serde_json::json!("note"));
+        let switches = data.switches.unwrap();
+        assert!(switches[0].value && !switches[1].value);
+        let inventory = data.inventory.unwrap();
+        assert_eq!(inventory.items.len(), 2);
+        assert_eq!(inventory.armors[0].id, 4);
+        fs::remove_dir_all(&dir).ok();
+    }
 
-        // What type is the top-level?
-        println!("\n=== TOP-LEVEL TYPE ===");
-        println!("class_name: {:?}", contents.class_name());
-        println!("is_object: {}", contents.is_object());
-        println!("is_hash_map: {}", contents.is_hash_map());
-        println!("is_array: {}", contents.is_array());
+    #[test]
+    fn write_synthetic_save_round_trip() {
+        let dir = temp_dir("write");
+        let path = dir.join("Save01.rvdata2");
+        fs::write(&path, sample_save()).unwrap();
+        let plugin = RpgMakerVxaPlugin;
 
-        // If it's a HashMap, list all keys
-        if let Some(map) = contents.as_hashmap() {
-            println!("\n=== TOP-LEVEL HASHMAP KEYS ({} entries) ===", map.len());
-            for (k, v) in map.iter() {
-                let key_str = if let Some(s) = k.as_str() {
-                    s.to_string()
-                } else {
-                    format!("{:?}", k)
-                };
-                let val_summary = if v.is_object() {
-                    format!("Object(class={})", v.class_name())
-                } else if v.is_array() {
-                    format!("Array(len={})", v.as_array().unwrap().len())
-                } else if v.is_hash_map() {
-                    format!("HashMap(len={})", v.as_hashmap().unwrap().len())
-                } else if v.is_null() {
-                    "Null".to_string()
-                } else if v.is_integer() {
-                    format!("Int({})", v.as_int().unwrap())
-                } else if v.is_bool() {
-                    format!("Bool({})", v.as_bool().unwrap())
-                } else if v.is_string() {
-                    format!("String({:?})", v.as_str().unwrap())
-                } else {
-                    format!("Other(class={})", v.class_name())
-                };
-                println!("  {} => {}", key_str, val_summary);
-            }
-        }
+        let mut data = plugin.parse_save(&path, &dir).unwrap();
+        data.currency.as_mut().unwrap().amount = 99999;
+        data.variables.as_mut().unwrap()[0].value = serde_json::json!(8);
+        data.switches.as_mut().unwrap()[1].value = true;
+        data.inventory.as_mut().unwrap().items[0].quantity = 9;
+        data.party.as_mut().unwrap()[0].level = 6;
+        plugin.write_save(&path, &data).unwrap();
 
-        // If it's an Object, list all ivars
-        if let Some(obj) = contents.as_object() {
-            println!(
-                "\n=== TOP-LEVEL OBJECT IVARS ({} entries, class={}) ===",
-                obj.len(),
-                contents.class_name()
-            );
-            for (k, v) in obj.iter() {
-                let val_summary = if v.is_object() {
-                    format!("Object(class={})", v.class_name())
-                } else if v.is_array() {
-                    format!("Array(len={})", v.as_array().unwrap().len())
-                } else if v.is_hash_map() {
-                    format!("HashMap(len={})", v.as_hashmap().unwrap().len())
-                } else if v.is_null() {
-                    "Null".to_string()
-                } else if v.is_integer() {
-                    format!("Int({})", v.as_int().unwrap())
-                } else if v.is_bool() {
-                    format!("Bool({})", v.as_bool().unwrap())
-                } else if v.is_string() {
-                    format!("String({:?})", v.as_str().unwrap())
-                } else {
-                    format!("Other(class={}, type={})", v.class_name(), v.value_type())
-                };
-                println!("  {} => {}", k, val_summary);
-            }
-        }
+        let reloaded = plugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(reloaded.currency.unwrap().amount, 99999);
+        assert_eq!(reloaded.variables.unwrap()[0].value, serde_json::json!(8));
+        assert!(reloaded.switches.unwrap()[1].value);
+        let items = reloaded.inventory.unwrap().items;
+        assert_eq!(items.iter().find(|i| i.id == 1).unwrap().quantity, 9);
+        assert_eq!(reloaded.party.unwrap()[0].level, 6);
 
-        // Helper to explore an object's ivars
-        let explore_object = |label: &str, val: &Value, max_depth: usize| {
-            println!("\n=== {} (class={}) ===", label, val.class_name());
-            if let Some(obj) = val.as_object() {
-                for (k, v) in obj.iter() {
-                    let val_summary = if v.is_object() {
-                        format!("Object(class={})", v.class_name())
-                    } else if v.is_array() {
-                        let arr = v.as_array().unwrap();
-                        let preview: Vec<String> = arr
-                            .iter()
-                            .take(5)
-                            .map(|e| {
-                                if e.is_integer() {
-                                    format!("{}", e.as_int().unwrap())
-                                } else if e.is_null() {
-                                    "nil".into()
-                                } else if e.is_string() {
-                                    format!("{:?}", e.as_str().unwrap())
-                                } else if e.is_object() {
-                                    format!("Obj({})", e.class_name())
-                                } else if e.is_bool() {
-                                    format!("{}", e.as_bool().unwrap())
-                                } else {
-                                    format!("?(type={})", e.value_type())
-                                }
-                            })
-                            .collect();
-                        format!("Array(len={}, first_5={:?})", arr.len(), preview)
-                    } else if v.is_hash_map() {
-                        let hm = v.as_hashmap().unwrap();
-                        let preview: Vec<String> = hm
-                            .iter()
-                            .take(3)
-                            .map(|(hk, hv)| {
-                                let ks = if let Some(s) = hk.as_str() {
-                                    s.to_string()
-                                } else if hk.is_integer() {
-                                    format!("{}", hk.as_int().unwrap())
-                                } else {
-                                    format!("{:?}", hk)
-                                };
-                                let vs = if hv.is_integer() {
-                                    format!("{}", hv.as_int().unwrap())
-                                } else if hv.is_null() {
-                                    "nil".into()
-                                } else if hv.is_string() {
-                                    format!("{:?}", hv.as_str().unwrap())
-                                } else {
-                                    format!("?(type={})", hv.value_type())
-                                };
-                                format!("{}=>{}", ks, vs)
-                            })
-                            .collect();
-                        format!("HashMap(len={}, sample={:?})", hm.len(), preview)
-                    } else if v.is_null() {
-                        "Null".to_string()
-                    } else if v.is_integer() {
-                        format!("Int({})", v.as_int().unwrap())
-                    } else if v.is_float() {
-                        format!("Float({})", v.as_str().unwrap_or("?"))
-                    } else if v.is_bool() {
-                        format!("Bool({})", v.as_bool().unwrap())
-                    } else if v.is_string() {
-                        format!("String({:?})", v.as_str().unwrap())
-                    } else if v.is_bytes() {
-                        format!("Bytes(len={})", v.as_byte_vec().unwrap().len())
-                    } else {
-                        format!("Other(class={}, type={})", v.class_name(), v.value_type())
-                    };
-                    println!("  {} => {}", k, val_summary);
-
-                    // Go one level deeper for nested objects if max_depth > 0
-                    if max_depth > 0 && v.is_object() {
-                        if let Some(inner) = v.as_object() {
-                            for (ik, iv) in inner.iter().take(10) {
-                                let is = if iv.is_integer() {
-                                    format!("Int({})", iv.as_int().unwrap())
-                                } else if iv.is_string() {
-                                    format!("String({:?})", iv.as_str().unwrap())
-                                } else if iv.is_null() {
-                                    "Null".into()
-                                } else if iv.is_array() {
-                                    format!("Array(len={})", iv.as_array().unwrap().len())
-                                } else if iv.is_hash_map() {
-                                    format!("HashMap(len={})", iv.as_hashmap().unwrap().len())
-                                } else if iv.is_object() {
-                                    format!("Object(class={})", iv.class_name())
-                                } else if iv.is_bool() {
-                                    format!("Bool({})", iv.as_bool().unwrap())
-                                } else {
-                                    format!("?(type={})", iv.value_type())
-                                };
-                                println!("    {}.{} => {}", k, ik, is);
-                            }
-                        }
-                    }
-                }
-            } else if let Some(hm) = val.as_hashmap() {
-                println!("  (HashMap with {} entries)", hm.len());
-                for (k, v) in hm.iter().take(10) {
-                    let ks = if let Some(s) = k.as_str() {
-                        s.to_string()
-                    } else if k.is_integer() {
-                        format!("{}", k.as_int().unwrap())
-                    } else {
-                        format!("{:?}", k)
-                    };
-                    let vs = if v.is_integer() {
-                        format!("Int({})", v.as_int().unwrap())
-                    } else if v.is_null() {
-                        "nil".into()
-                    } else if v.is_object() {
-                        format!("Object(class={})", v.class_name())
-                    } else if v.is_string() {
-                        format!("String({:?})", v.as_str().unwrap())
-                    } else {
-                        format!("?(type={})", v.value_type())
-                    };
-                    println!("  {}=>{}", ks, vs);
-                }
-            } else if let Some(arr) = val.as_array() {
-                println!("  (Array with {} entries)", arr.len());
-                for (i, v) in arr.iter().take(5).enumerate() {
-                    let vs = if v.is_integer() {
-                        format!("Int({})", v.as_int().unwrap())
-                    } else if v.is_null() {
-                        "nil".into()
-                    } else if v.is_object() {
-                        format!("Object(class={})", v.class_name())
-                    } else if v.is_string() {
-                        format!("String({:?})", v.as_str().unwrap())
-                    } else if v.is_bool() {
-                        format!("Bool({})", v.as_bool().unwrap())
-                    } else {
-                        format!("?(type={})", v.value_type())
-                    };
-                    println!("  [{}] => {}", i, vs);
-                }
-            }
-        };
-
-        // Try to find key game data objects
-        // Attempt HashMap access with symbol keys
-        let sym_actors = Value::symbol("actors");
-        let sym_party = Value::symbol("party");
-        let sym_variables = Value::symbol("variables");
-        let sym_switches = Value::symbol("switches");
-        let sym_system = Value::symbol("system");
-
-        let try_hash_key = |sym: &Value, name: &str| -> Option<&Value> {
-            let result: Option<&Value> = Get::<&Value>::get(&contents, sym);
-            if result.is_some() {
-                println!("\nFound :{} via HashMap symbol key", name);
-            }
-            result
-        };
-
-        if let Some(actors) = try_hash_key(&sym_actors, "actors") {
-            explore_object("ACTORS", actors, 0);
-            // Dive into the first non-nil actor - show ALL ivars deeply
-            if let Some(data) = actors.as_object() {
-                if let Some(data_val) = data.get("@data") {
-                    if let Some(arr) = data_val.as_array() {
-                        println!("\n=== ACTORS @data array (len={}) ===", arr.len());
-                        for (i, actor) in arr.iter().enumerate() {
-                            if !actor.is_null() {
-                                explore_object(&format!("ACTOR @data[{}]", i), actor, 1);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Some(party) = try_hash_key(&sym_party, "party") {
-            explore_object("PARTY", party, 1);
-        }
-
-        if let Some(variables) = try_hash_key(&sym_variables, "variables") {
-            explore_object("VARIABLES", variables, 0);
-            // Show @data contents
-            if let Some(obj) = variables.as_object() {
-                if let Some(data) = obj.get("@data") {
-                    if let Some(arr) = data.as_array() {
-                        println!("\n  VARIABLES @data (len={}):", arr.len());
-                        for (i, v) in arr.iter().enumerate() {
-                            if !v.is_null() && !(v.is_integer() && v.as_int() == Some(0)) {
-                                let vs = if v.is_integer() {
-                                    format!("{}", v.as_int().unwrap())
-                                } else if v.is_string() {
-                                    format!("{:?}", v.as_str().unwrap())
-                                } else if v.is_bool() {
-                                    format!("{}", v.as_bool().unwrap())
-                                } else {
-                                    format!("?(type={})", v.value_type())
-                                };
-                                println!("    [{}] = {}", i, vs);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Some(switches) = try_hash_key(&sym_switches, "switches") {
-            explore_object("SWITCHES", switches, 0);
-            // Show @data contents
-            if let Some(obj) = switches.as_object() {
-                if let Some(data) = obj.get("@data") {
-                    if let Some(arr) = data.as_array() {
-                        println!("\n  SWITCHES @data (len={}):", arr.len());
-                        for (i, v) in arr.iter().enumerate() {
-                            if !v.is_null() {
-                                let vs = if v.is_bool() {
-                                    format!("{}", v.as_bool().unwrap())
-                                } else if v.is_integer() {
-                                    format!("{}", v.as_int().unwrap())
-                                } else {
-                                    format!("?(type={})", v.value_type())
-                                };
-                                println!("    [{}] = {}", i, vs);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Some(system) = try_hash_key(&sym_system, "system") {
-            explore_object("SYSTEM", system, 0);
-        }
-
-        // Also try Object ivar access with @-prefix
-        let try_ivar = |key: &str| -> Option<&Value> {
-            let result: Option<&Value> = Get::<&str>::get(&contents, key);
-            if result.is_some() {
-                println!("\nFound {} via Object ivar", key);
-            }
-            result
-        };
-
-        if let Some(actors) = try_ivar("@actors") {
-            explore_object("@actors", actors, 0);
-            if let Some(arr) = actors.as_array() {
-                for (i, actor) in arr.iter().enumerate() {
-                    if !actor.is_null() {
-                        explore_object(&format!("@actors[{}]", i), actor, 1);
-                        break;
-                    }
-                }
-            }
-        }
-
-        if let Some(party) = try_ivar("@party") {
-            explore_object("@party", party, 1);
-        }
-
-        if let Some(variables) = try_ivar("@variables") {
-            explore_object("@variables", variables, 0);
-        }
-
-        if let Some(switches) = try_ivar("@switches") {
-            explore_object("@switches", switches, 0);
-        }
-
-        // Also parse dump[0] (header) to see what it contains
-        println!("\n\n========================================");
-        println!("=== DUMP[0] (HEADER) ===");
-        let header = load(dumps[0], None).expect("Failed to parse dump[0]");
-        println!("class_name: {:?}", header.class_name());
-        println!("is_object: {}", header.is_object());
-        println!("is_hash_map: {}", header.is_hash_map());
-        explore_object("HEADER", &header, 1);
-
-        println!("\nTest complete - check output above for structure details");
+        // The header dump is written back unchanged.
+        let written = fs::read(&path).unwrap();
+        let original = sample_save();
+        let header_len = split_marshal_dumps(&original).unwrap()[0].len();
+        assert_eq!(written[..header_len], original[..header_len]);
+        fs::remove_dir_all(&dir).ok();
     }
 }
