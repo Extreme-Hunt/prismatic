@@ -25,6 +25,12 @@ pub struct ColumnMeta {
 
 pub struct SqlitePlugin;
 
+/// Quote an SQLite identifier (table or column name): wrap it in double
+/// quotes and double any double quote inside it.
+pub fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
 impl SqlitePlugin {
     fn is_sqlite_file(path: &Path) -> bool {
         let Ok(mut file) = fs::File::open(path) else {
@@ -50,7 +56,7 @@ impl SqlitePlugin {
 
     fn get_columns(conn: &Connection, table_name: &str) -> Result<Vec<ColumnMeta>> {
         let mut stmt = conn
-            .prepare(&format!("PRAGMA table_info(\"{}\")", table_name))
+            .prepare(&format!("PRAGMA table_info({})", quote_ident(table_name)))
             .map_err(|e| format!("PRAGMA table_info failed for {table_name}: {e}"))?;
 
         let cols = stmt
@@ -85,9 +91,11 @@ impl SqlitePlugin {
             let columns = Self::get_columns(conn, &name)?;
 
             let row_count: i64 = conn
-                .query_row(&format!("SELECT COUNT(*) FROM \"{}\"", name), [], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {}", quote_ident(&name)),
+                    [],
+                    |row| row.get(0),
+                )
                 .map_err(|e| format!("failed to count rows in {name}: {e}"))?;
 
             tables.push(TableMeta {

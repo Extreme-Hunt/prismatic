@@ -1,9 +1,11 @@
 //! Row-level reading and editing of SQLite save databases.
 
 use crate::backup::BackupManager;
-use crate::error::Result;
+use crate::engines::sqlite::quote_ident;
+use crate::error::{CoreError, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,13 +44,38 @@ fn sqlite_value_to_json(row: &rusqlite::Row, idx: usize) -> serde_json::Value {
     }
 }
 
+/// Columns of `table`, after checking it is a table in `sqlite_master`.
 fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info(\"{}\")", table))?;
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Err(CoreError::UnknownTable(table.to_string()));
+    }
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", quote_ident(table)))?;
     let columns = stmt
         .query_map([], |row| row.get::<_, String>(1))?
-        .filter_map(|r| r.ok())
-        .collect();
+        .collect::<rusqlite::Result<Vec<String>>>()?;
     Ok(columns)
+}
+
+/// Check that every change names an existing table and column.
+fn check_changes(conn: &Connection, changes: &[CellChange]) -> Result<()> {
+    let mut known: HashMap<&str, Vec<String>> = HashMap::new();
+    for change in changes {
+        if !known.contains_key(change.table.as_str()) {
+            known.insert(&change.table, table_columns(conn, &change.table)?);
+        }
+        if !known[change.table.as_str()].contains(&change.column) {
+            return Err(CoreError::UnknownColumn {
+                table: change.table.clone(),
+                column: change.column.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Read `limit` rows of `table` starting at `offset`.
@@ -60,23 +87,16 @@ pub fn query_table(
 ) -> Result<TableQueryResult> {
     let conn = Connection::open(db)?;
     let columns = table_columns(&conn, table)?;
-    if columns.is_empty() {
-        return Err(format!("Table '{table}' not found or has no columns").into());
-    }
+    let quoted = quote_ident(table);
 
-    let total_rows: i64 =
-        conn.query_row(&format!("SELECT COUNT(*) FROM \"{}\"", table), [], |row| {
-            row.get(0)
-        })?;
+    let total_rows: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {quoted}"), [], |row| {
+        row.get(0)
+    })?;
 
-    let sql = format!(
-        "SELECT rowid, * FROM \"{}\" LIMIT {} OFFSET {}",
-        table, limit, offset
-    );
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare(&format!("SELECT rowid, * FROM {quoted} LIMIT ?1 OFFSET ?2"))?;
     let col_count = columns.len();
     let rows: Vec<TableRow> = stmt
-        .query_map([], |row| {
+        .query_map(params![limit as i64, offset as i64], |row| {
             let values = (0..=col_count)
                 .map(|i| sqlite_value_to_json(row, i))
                 .collect();
@@ -95,17 +115,20 @@ pub fn query_table(
 }
 
 /// Apply cell changes in one transaction, after backing up the database.
-/// Returns the number of rows changed.
+/// Every table and column is checked before anything is written. Returns
+/// the number of rows changed.
 pub fn update_rows(db: &Path, changes: &[CellChange]) -> Result<usize> {
-    BackupManager::create_backup(db)?;
     let mut conn = Connection::open(db)?;
+    check_changes(&conn, changes)?;
+    BackupManager::create_backup(db)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     let mut affected = 0usize;
     for change in changes {
         let sql = format!(
-            "UPDATE \"{}\" SET \"{}\" = ?1 WHERE rowid = ?2",
-            change.table, change.column
+            "UPDATE {} SET {} = ?1 WHERE rowid = ?2",
+            quote_ident(&change.table),
+            quote_ident(&change.column)
         );
         let rows = match &change.value {
             serde_json::Value::Null => {
@@ -133,23 +156,154 @@ pub fn update_rows(db: &Path, changes: &[CellChange]) -> Result<usize> {
 /// Insert a row of default values into `table` and return its rowid.
 pub fn insert_row(db: &Path, table: &str) -> Result<i64> {
     let conn = Connection::open(db)?;
-    conn.execute(&format!("INSERT INTO \"{}\" DEFAULT VALUES", table), [])?;
+    table_columns(&conn, table)?;
+    conn.execute(
+        &format!("INSERT INTO {} DEFAULT VALUES", quote_ident(table)),
+        [],
+    )?;
     Ok(conn.last_insert_rowid())
 }
 
 /// Delete rows by rowid in one transaction, after backing up the database.
 /// Returns the number of rows deleted.
 pub fn delete_rows(db: &Path, table: &str, rowids: &[i64]) -> Result<usize> {
-    BackupManager::create_backup(db)?;
     let mut conn = Connection::open(db)?;
+    table_columns(&conn, table)?;
+    BackupManager::create_backup(db)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let sql = format!("DELETE FROM {} WHERE rowid = ?1", quote_ident(table));
     let mut deleted = 0usize;
     for rowid in rowids {
-        deleted += tx.execute(
-            &format!("DELETE FROM \"{}\" WHERE rowid = ?1", table),
-            params![rowid],
-        )?;
+        deleted += tx.execute(&sql, params![rowid])?;
     }
     tx.commit()?;
     Ok(deleted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    /// Names that break naive `"{}"` interpolation.
+    const TRICKY_TABLE: &str = r#"inv"en tory; DROP TABLE x"#;
+    const TRICKY_COLUMN: &str = r#"qty"" ]`"#;
+
+    fn sample_db(name: &str) -> (PathBuf, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("prismatic_sqlite_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("sample.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE x (id INTEGER);
+             CREATE TABLE {t} (name TEXT DEFAULT 'Potion', {c} INTEGER DEFAULT 1);
+             INSERT INTO {t} (name, {c}) VALUES ('Hero', 3), ('Ether', 5);",
+            t = quote_ident(TRICKY_TABLE),
+            c = quote_ident(TRICKY_COLUMN),
+        ))
+        .unwrap();
+        (dir, db)
+    }
+
+    fn table_exists(db: &Path, table: &str) -> bool {
+        Connection::open(db)
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn quote_ident_doubles_quotes() {
+        assert_eq!(quote_ident("plain"), r#""plain""#);
+        assert_eq!(quote_ident(r#"a"b"#), r#""a""b""#);
+    }
+
+    #[test]
+    fn tricky_names_query_update_insert_delete() {
+        let (dir, db) = sample_db("tricky");
+
+        let page = query_table(&db, TRICKY_TABLE, 0, 10).unwrap();
+        assert_eq!(page.columns, ["rowid", "name", TRICKY_COLUMN]);
+        assert_eq!(page.total_rows, 2);
+        assert_eq!(page.rows[0].values[1], json!("Hero"));
+
+        let changed = update_rows(
+            &db,
+            &[CellChange {
+                table: TRICKY_TABLE.into(),
+                rowid: 1,
+                column: TRICKY_COLUMN.into(),
+                value: json!(99),
+            }],
+        )
+        .unwrap();
+        assert_eq!(changed, 1);
+        let page = query_table(&db, TRICKY_TABLE, 0, 1).unwrap();
+        assert_eq!(page.rows.len(), 1, "limit is applied");
+        assert_eq!(page.rows[0].values[2], json!(99));
+
+        let rowid = insert_row(&db, TRICKY_TABLE).unwrap();
+        assert_eq!(query_table(&db, TRICKY_TABLE, 0, 10).unwrap().total_rows, 3);
+        assert_eq!(delete_rows(&db, TRICKY_TABLE, &[rowid]).unwrap(), 1);
+        assert_eq!(query_table(&db, TRICKY_TABLE, 0, 10).unwrap().total_rows, 2);
+
+        // The engine's table overview handles the same names.
+        use crate::engines::EnginePlugin;
+        let overview = crate::engines::sqlite::SqlitePlugin
+            .parse_save(&db, &dir)
+            .unwrap();
+        let tricky = overview
+            .raw
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == TRICKY_TABLE)
+            .expect("tricky table listed");
+        assert_eq!(tricky["row_count"], json!(2));
+
+        assert!(
+            table_exists(&db, "x"),
+            "injection must not drop other tables"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unknown_table_and_column_are_rejected() {
+        let (dir, db) = sample_db("unknown");
+        let injected = r#"x" ; DROP TABLE x; --"#;
+        assert!(matches!(
+            query_table(&db, injected, 0, 10),
+            Err(CoreError::UnknownTable(_))
+        ));
+        assert!(matches!(
+            insert_row(&db, "sqlite_master"),
+            Err(CoreError::UnknownTable(_))
+        ));
+        assert!(matches!(
+            delete_rows(&db, injected, &[1]),
+            Err(CoreError::UnknownTable(_))
+        ));
+        let bad_column = update_rows(
+            &db,
+            &[CellChange {
+                table: TRICKY_TABLE.into(),
+                rowid: 1,
+                column: r#"name" = 'x', "qty"#.into(),
+                value: json!(1),
+            }],
+        );
+        assert!(matches!(bad_column, Err(CoreError::UnknownColumn { .. })));
+        assert!(table_exists(&db, "x"));
+        // Rejected edits take no backup.
+        assert!(!dir.join("save_backups").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
