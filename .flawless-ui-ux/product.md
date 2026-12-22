@@ -43,6 +43,6 @@ RPG Maker MV/MZ, RPG Maker VX Ace, Ren'Py, Wolf RPG Editor, Unity (JSON/XML/ES3)
 - The UI is English only; there is no i18n today. *(repository observation)*
 - No user's personal data, real save files or game titles may be committed; tests use synthetic fixtures. *(confirmed by the owner's privacy instruction)*
 
-## Open questions
+## Decisions
 
-- Whether to migrate settings from the old WebView localStorage or start fresh (the plan proposes starting fresh).
+- 2.0.0 starts with fresh settings; nothing is migrated from the 1.0.0 WebView storage. *(confirmed 2026-12-22)*
