@@ -2,5 +2,5 @@
 services:
   devcontainer:
     volumes:
-      - ${USERPROFILE}/.claude:/home/node/.claude:cached
-      - ${USERPROFILE}/.config:/home/node/.config:cached
+      - ${USERPROFILE}/.claude:/home/vscode/.claude:cached
+      - ${USERPROFILE}/.config:/home/vscode/.config:cached

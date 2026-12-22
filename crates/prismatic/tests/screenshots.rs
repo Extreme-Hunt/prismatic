@@ -641,3 +641,29 @@ fn render_logo_and_zoom() {
         save(&mut h, &format!("settings-appearance-zoom150-{name}"));
     }
 }
+
+/// The README screenshot (`.github/assets/screenshot.png`): the synthetic
+/// game with a few pending edits. The game card shows the game's folder, so
+/// put the game somewhere neutral first:
+///
+/// ```text
+/// PRISMATIC_README_GAME_ROOT=C:/Games PRISMATIC_SHOTS_DIR=out cargo test -p prismatic --features screenshots --test screenshots render_readme
+/// ```
+#[test]
+fn render_readme() {
+    let root = std::env::var_os("PRISMATIC_README_GAME_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| common::temp_dir("shots_readme"));
+    let game = common::mv_game(&root);
+    let save_path = game.join("www").join("save").join("file1.rpgsave");
+    common::write_save(&save_path, common::save_raw(1500));
+    let mut h = open_mv(ThemeMode::Dark, (1280.0, 800.0), &game);
+    type_into(&mut h, "Gold", "99999");
+    type_into(&mut h, "Arden, Level", "15");
+    h.get_by_label_contains("Inventory").click();
+    settle(&mut h, 100);
+    type_into(&mut h, "Ether quantity", "9");
+    settle(&mut h, 150);
+    save(&mut h, "readme");
+    std::fs::remove_dir_all(&game).ok();
+}

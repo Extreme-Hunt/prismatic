@@ -5,9 +5,9 @@ name: Build
 
 on:
   push:
-    branches: [main, master, "egui-*"]
+    branches: [main, master]
   pull_request:
-    branches: [main, master, "egui-*"]
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:

@@ -1,5 +1,10 @@
 name: Dependabot Auto-Merge
 
+# Approves Dependabot PRs and turns on auto-merge. GitHub merges only once
+# the required status checks of the branch ruleset have passed (CI: "Rust
+# (fmt, clippy, test)" and "Test (Windows)"; Build: "Build (Windows)" and
+# "Build (Linux)"), so a failing update is never merged.
+
 on:
   pull_request:
 

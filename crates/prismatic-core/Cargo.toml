@@ -1,6 +1,6 @@
 [package]
 name = "prismatic-core"
-version = "1.0.0"
+version = "2.0.0"
 description = "Save-file engines and editing logic for Prismatic, with no UI dependencies"
 edition.workspace = true
 license.workspace = true

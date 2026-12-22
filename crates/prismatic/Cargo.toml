@@ -1,6 +1,6 @@
 [package]
 name = "prismatic"
-version = "2.0.0-dev"
+version = "2.0.0"
 description = "A save editor for single-player games"
 edition.workspace = true
 license.workspace = true

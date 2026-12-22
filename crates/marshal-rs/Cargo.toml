@@ -30,7 +30,7 @@ keywords = [
     "serialize",
     "deserialize",
 ]
-license-file = "LICENSE.md"
+license = "WTFPL"
 repository = "https://github.com/savannstm/marshal-rs"
 
 [lib]
