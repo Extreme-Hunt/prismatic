@@ -159,32 +159,16 @@ mod tests {
     }
 
     #[test]
-    #[ignore] // requires real save file on disk
-    fn real_save_file_roundtrip() {
-        let path = r"../test-data/wolf/Save/SaveData01.sav";
-        let original = std::fs::read(path).expect("Failed to read save file");
+    fn synthetic_save_decrypts_to_marker_and_checksum() {
+        use crate::engines::wolf_rpg_editor::test_support;
+        let original = test_support::sample_save();
         let mut buf = original.clone();
 
-        // Decrypt
         decrypt(&mut buf);
+        assert_eq!(buf[DATA_OFFSET], 0x19, "0x19 marker after decryption");
+        assert_eq!(checksum(&buf), buf[0x02], "stored checksum matches");
 
-        // After decryption, byte at DATA_OFFSET should be the 0x19 marker
-        assert_eq!(
-            buf[DATA_OFFSET], 0x19,
-            "Expected 0x19 marker at offset 0x14 after decryption, got 0x{:02X}",
-            buf[DATA_OFFSET]
-        );
-
-        // Checksum of decrypted data should match byte[2]
-        let cs = checksum(&buf);
-        assert_eq!(
-            cs, buf[0x02],
-            "Checksum mismatch: computed 0x{:02X}, stored 0x{:02X}",
-            cs, buf[0x02]
-        );
-
-        // Re-encrypt should give back the original
         encrypt(&mut buf);
-        assert_eq!(buf, original, "Re-encrypted data doesn't match original");
+        assert_eq!(buf, original, "re-encrypting restores the file");
     }
 }

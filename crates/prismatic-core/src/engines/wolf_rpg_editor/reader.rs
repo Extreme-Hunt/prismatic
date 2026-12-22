@@ -908,77 +908,32 @@ mod tests {
     }
 
     #[test]
-    #[ignore] // requires real save file on disk
-    fn real_save_skip_all_parts() {
-        use crate::engines::wolf_rpg_editor::crypto;
+    fn synthetic_save_skip_all_parts() {
+        use crate::engines::wolf_rpg_editor::{crypto, test_support, HEADER_SIZE, SAVE_MARKER};
 
-        let path = r"../test-data/wolf/Save/SaveData01.sav";
-        let mut buf = std::fs::read(path).expect("Failed to read save file");
-
-        // Decrypt
+        let mut buf = test_support::sample_save();
         crypto::decrypt(&mut buf);
-
         let mut w = FileWalker::new(&buf);
-
-        // Skip file header
-        w.skip(crate::engines::wolf_rpg_editor::HEADER_SIZE)
-            .unwrap();
-        println!("After header: pos=0x{:X}", w.pos());
-
-        // Marker byte
-        let marker = w.read_u8().unwrap();
-        assert_eq!(
-            marker,
-            crate::engines::wolf_rpg_editor::SAVE_MARKER,
-            "Expected 0x{:02X} marker, got 0x{:02X}",
-            crate::engines::wolf_rpg_editor::SAVE_MARKER,
-            marker
-        );
-        println!("After marker: pos=0x{:X}", w.pos());
-
-        // Game name: MemData<WORD>
+        w.skip(HEADER_SIZE).unwrap();
+        assert_eq!(w.read_u8().unwrap(), SAVE_MARKER);
         w.skip_memdata_u16().unwrap();
-        println!("After game name: pos=0x{:X}", w.pos());
-
-        // File version: u16
         let version = w.read_u16_le().unwrap();
+        assert_eq!(version, test_support::FILE_VERSION);
         w.set_file_version(version);
-        println!(
-            "File version: 0x{:X}, after version: pos=0x{:X}",
-            version,
-            w.pos()
-        );
 
-        // Skip all SaveParts
         skip_save_part_1(&mut w).unwrap();
-        println!("After SavePart1: pos=0x{:X}", w.pos());
-
         skip_save_part_2(&mut w).unwrap();
-        println!("After SavePart2: pos=0x{:X}", w.pos());
-
         skip_save_part_3(&mut w).unwrap();
-        println!("After SavePart3: pos=0x{:X}", w.pos());
-
         skip_save_part_4(&mut w).unwrap();
-        println!("After SavePart4: pos=0x{:X}", w.pos());
-
         skip_save_part_5(&mut w).unwrap();
-        println!("After SavePart5: pos=0x{:X}", w.pos());
+        assert_eq!(w.pos(), test_support::vardb_offset());
+    }
 
-        // VariableDatabase would go here — skip for now, just report position
-        println!(
-            "VariableDB start: pos=0x{:X}, remaining={}",
-            w.pos(),
-            w.remaining()
-        );
-
-        // We cannot skip the VarDB yet (Task 3), so just verify we're
-        // well past the halfway point of the file and didn't error out.
-        assert!(
-            w.pos() > buf.len() / 4,
-            "Expected to be past 25% of file after 5 SaveParts, pos=0x{:X}, len=0x{:X}",
-            w.pos(),
-            buf.len()
-        );
+    #[test]
+    fn skip_parts_need_a_file_version() {
+        let data = vec![0u8; 64];
+        let mut w = FileWalker::new(&data);
+        assert!(skip_save_part_1(&mut w).is_err());
+        assert!(skip_save_part_2(&mut w).is_err());
     }
 }

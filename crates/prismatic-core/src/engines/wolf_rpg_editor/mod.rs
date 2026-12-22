@@ -438,122 +438,177 @@ mod tests {
     }
 
     #[test]
-    #[ignore] // requires real save file on disk
-    fn real_save_parse_save() {
-        let save_path = std::path::Path::new(r"../test-data/wolf/Save/SaveData01.sav");
-        let game_dir = std::path::Path::new(r"../test-data/wolf");
+    fn synthetic_save_parse() {
+        let dir = temp_game("parse");
+        let save_dir = dir.join("Save");
+        fs::create_dir_all(&save_dir).unwrap();
+        let path = save_dir.join("SaveData01.sav");
+        fs::write(&path, test_support::sample_save()).unwrap();
+        fs::write(save_dir.join("System.sav"), b"x").unwrap();
 
         let plugin = WolfRpgEditorPlugin;
-        let save_data = plugin.parse_save(save_path, game_dir).unwrap();
+        let saves = plugin.list_saves(&dir).unwrap();
+        assert_eq!(saves.len(), 1, "only SaveData*.sav files are saves");
 
-        println!(
-            "Raw: {}",
-            serde_json::to_string_pretty(&save_data.raw).unwrap()
-        );
-
-        let vars = save_data.variables.as_ref().unwrap();
-        println!("Total non-default variables: {}", vars.len());
-
-        // Print first 10 variables as samples
-        for v in vars.iter().take(10) {
-            println!(
-                "  id={}, group={:?}, name={:?}, value={}",
-                v.id, v.group, v.name, v.value
-            );
-        }
-
-        assert!(
-            !vars.is_empty(),
-            "Expected at least some non-default variables"
-        );
+        let data = plugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(data.raw["file_version"], test_support::FILE_VERSION);
+        assert_eq!(data.raw["vardb_types"], 3);
+        let vars = data.variables.unwrap();
+        let value = |id: u32| vars.iter().find(|v| v.id == id).map(|v| v.value.clone());
+        // id = type * 100000 + entry * 100 + field; zero and empty are skipped.
+        assert_eq!(value(0), Some(serde_json::json!(10)));
+        assert_eq!(value(1), Some(serde_json::json!("Hero")));
+        assert_eq!(value(2), None);
+        assert_eq!(value(100), Some(serde_json::json!(-3)));
+        assert_eq!(value(100_000), Some(serde_json::json!(500)));
+        assert_eq!(value(200_001), Some(serde_json::json!(2)));
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    #[ignore] // requires real save file on disk
-    fn real_save_write_roundtrip() {
-        let save_path = std::path::Path::new(r"../test-data/wolf/Save/SaveData01.sav");
-        let game_dir = std::path::Path::new(r"../test-data/wolf");
-
-        // Copy the save to a temp file so we don't modify the original
-        let tmp_path = std::env::temp_dir().join("wolf_write_test.sav");
-        std::fs::copy(save_path, &tmp_path).expect("Failed to copy save to temp");
-
+    fn synthetic_save_write_roundtrip() {
+        let dir = temp_game("write");
+        let path = dir.join("SaveData01.sav");
+        fs::write(&path, test_support::sample_save()).unwrap();
         let plugin = WolfRpgEditorPlugin;
 
-        // 1. Parse original
-        let original_data = plugin.parse_save(&tmp_path, game_dir).unwrap();
-        let original_vars = original_data.variables.as_ref().unwrap();
-        assert!(
-            !original_vars.is_empty(),
-            "Need at least one variable to test"
-        );
-
-        // Pick the first variable and modify its value
-        let target = &original_vars[0];
-        let target_id = target.id;
-        let original_value = target.value.clone();
-
-        println!(
-            "Target variable: id={}, value={}",
-            target_id, original_value
-        );
-
-        // Use a distinctive non-zero/non-empty value so it survives the
-        // default-value filter on re-parse
-        let new_value = match original_value {
-            serde_json::Value::Number(_) => serde_json::json!(12345),
-            serde_json::Value::String(_) => serde_json::json!("TEST_WRITE"),
-            _ => serde_json::json!(12345),
+        let original = plugin.parse_save(&path, &dir).unwrap();
+        let edits = vec![
+            Variable {
+                id: 0,
+                name: None,
+                value: serde_json::json!(12345),
+                group: None,
+            },
+            Variable {
+                id: 1,
+                name: None,
+                value: serde_json::json!("Player"),
+                group: None,
+            },
+        ];
+        let modified = SaveData {
+            variables: Some(edits),
+            ..original
         };
+        plugin.write_save(&path, &modified).unwrap();
 
-        // 2. Build modified SaveData with just the one changed variable
-        let modified_vars = vec![Variable {
-            id: target_id,
-            name: None,
-            value: new_value.clone(),
-            group: None,
-        }];
-        let modified_data = SaveData {
-            raw: original_data.raw.clone(),
-            party: None,
-            inventory: None,
-            currency: None,
-            variables: Some(modified_vars),
-            switches: None,
-            custom_sections: Vec::new(),
-        };
-
-        // 3. Write
-        plugin.write_save(&tmp_path, &modified_data).unwrap();
-
-        // 4. Re-parse and verify the change persisted
-        let reloaded = plugin.parse_save(&tmp_path, game_dir).unwrap();
-        let reloaded_vars = reloaded.variables.as_ref().unwrap();
-        let found = reloaded_vars.iter().find(|v| v.id == target_id);
-        assert!(
-            found.is_some(),
-            "Modified variable id={} not found after reload",
-            target_id
-        );
+        let reloaded = plugin.parse_save(&path, &dir).unwrap();
+        let vars = reloaded.variables.unwrap();
+        let value = |id: u32| vars.iter().find(|v| v.id == id).map(|v| v.value.clone());
+        assert_eq!(value(0), Some(serde_json::json!(12345)));
+        assert_eq!(value(1), Some(serde_json::json!("Player")));
         assert_eq!(
-            found.unwrap().value,
-            new_value,
-            "Variable id={} value mismatch after write+reload",
-            target_id
+            value(100_000),
+            Some(serde_json::json!(500)),
+            "other values kept"
         );
 
-        // 5. Also verify the decrypted file has correct checksum
-        let mut raw = std::fs::read(&tmp_path).unwrap();
-        super::crypto::decrypt(&mut raw);
-        let cs = super::crypto::checksum(&raw);
-        assert_eq!(cs, raw[0x02], "Checksum mismatch after write");
-
-        // 6. Cleanup
-        let _ = std::fs::remove_file(&tmp_path);
-
-        println!(
-            "write_roundtrip OK: id={}, original={}, new={}",
-            target_id, original_value, new_value
+        let mut raw = fs::read(&path).unwrap();
+        crypto::decrypt(&mut raw);
+        assert_eq!(crypto::checksum(&raw), raw[0x02], "checksum updated");
+        assert!(
+            raw.ends_with(test_support::TRAILER),
+            "data after the VarDB kept"
         );
+        fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// Builds synthetic Wolf RPG Editor saves for tests.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::{crypto, vardb, HEADER_SIZE, SAVE_MARKER};
+
+    /// File version 0x64: the oldest layout the reader handles, so every
+    /// SavePart is a fixed run of fields with all counts zero.
+    pub const FILE_VERSION: u16 = 0x64;
+    /// Bytes after the VarDB, which writes must leave untouched.
+    pub const TRAILER: &[u8] = b"\x01\x02 trailing data \xFE";
+    const GAME_NAME: &[u8] = b"Sample";
+
+    /// Zero bytes taken by SaveParts 1-5 at FILE_VERSION (see reader.rs):
+    /// part 1 = 56, part 2 = 211, part 3 = 24, part 4 = 82, part 5 = 2.
+    const SAVE_PARTS_LEN: usize = 56 + 211 + 24 + 82 + 2;
+
+    pub fn vardb_offset() -> usize {
+        HEADER_SIZE + 1 + 2 + GAME_NAME.len() + 2 + SAVE_PARTS_LEN
+    }
+
+    pub fn sample_vardb() -> vardb::VariableDatabase {
+        use vardb::{VarEntry, VarField, VarType};
+        let s = |text: &str| {
+            let mut bytes = text.as_bytes().to_vec();
+            bytes.push(0);
+            VarField::Str(bytes)
+        };
+        vardb::VariableDatabase {
+            unknown_flag: 0,
+            types: vec![
+                // Explicit field configs: int, string, int.
+                VarType {
+                    type_unknown: -1,
+                    dis: None,
+                    field_configs: vec![0, 2000, 0],
+                    entries: vec![
+                        VarEntry {
+                            fields: vec![VarField::Int(10), s("Hero"), VarField::Int(0)],
+                        },
+                        VarEntry {
+                            fields: vec![
+                                VarField::Int(-3),
+                                VarField::Str(vec![0]),
+                                VarField::Int(0),
+                            ],
+                        },
+                    ],
+                },
+                // type_unknown <= -2 carries an extra value.
+                VarType {
+                    type_unknown: -2,
+                    dis: Some(7),
+                    field_configs: vec![0],
+                    entries: vec![VarEntry {
+                        fields: vec![VarField::Int(500)],
+                    }],
+                },
+                // type_unknown >= 0 means that many int fields.
+                VarType {
+                    type_unknown: 2,
+                    dis: None,
+                    field_configs: vec![0, 0],
+                    entries: vec![VarEntry {
+                        fields: vec![VarField::Int(0), VarField::Int(2)],
+                    }],
+                },
+            ],
+        }
+    }
+
+    /// The decrypted file: header, marker, game name, version, SaveParts,
+    /// VarDB, trailer, with the checksum filled in.
+    pub fn sample_save_decrypted() -> Vec<u8> {
+        let mut buf = vec![0u8; HEADER_SIZE];
+        // Encryption seeds live in the header.
+        buf[0x00] = 0x5A;
+        buf[0x03] = 0x21;
+        buf[0x09] = 0xC3;
+        buf.push(SAVE_MARKER);
+        buf.extend_from_slice(&(GAME_NAME.len() as u16).to_le_bytes());
+        buf.extend_from_slice(GAME_NAME);
+        buf.extend_from_slice(&FILE_VERSION.to_le_bytes());
+        buf.resize(buf.len() + SAVE_PARTS_LEN, 0);
+        assert_eq!(buf.len(), vardb_offset());
+        buf.extend(sample_vardb().to_bytes());
+        buf.extend_from_slice(TRAILER);
+        buf[0x02] = crypto::checksum(&buf);
+        buf
+    }
+
+    /// The file as stored on disk.
+    pub fn sample_save() -> Vec<u8> {
+        let mut buf = sample_save_decrypted();
+        crypto::encrypt(&mut buf);
+        buf
     }
 }

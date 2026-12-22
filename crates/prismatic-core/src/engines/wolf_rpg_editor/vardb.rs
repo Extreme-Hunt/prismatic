@@ -259,68 +259,25 @@ mod tests {
     }
 
     #[test]
-    #[ignore] // requires real save file on disk
-    fn real_save_vardb_roundtrip() {
-        use crate::engines::wolf_rpg_editor::crypto;
+    fn synthetic_save_vardb_roundtrip() {
+        use crate::engines::wolf_rpg_editor::{crypto, test_support};
 
-        let path = r"../test-data/wolf/Save/SaveData01.sav";
-        let mut buf = std::fs::read(path).expect("Failed to read save file");
-
+        let mut buf = test_support::sample_save();
         crypto::decrypt(&mut buf);
-
+        let start = test_support::vardb_offset();
         let mut walker = FileWalker::new(&buf);
-
-        // Header
-        walker.skip(20).unwrap();
-        let marker = walker.read_u8().unwrap();
-        assert_eq!(marker, 0x19);
-        walker.skip_memdata_u16().unwrap();
-        let version = walker.read_u16_le().unwrap();
-        walker.set_file_version(version);
-
-        // Skip SaveParts 1-5
-        super::super::reader::skip_save_part_1(&mut walker).unwrap();
-        super::super::reader::skip_save_part_2(&mut walker).unwrap();
-        super::super::reader::skip_save_part_3(&mut walker).unwrap();
-        super::super::reader::skip_save_part_4(&mut walker).unwrap();
-        super::super::reader::skip_save_part_5(&mut walker).unwrap();
-
-        let vardb_start = walker.pos();
-        println!("VarDB start: 0x{:X}", vardb_start);
+        walker.seek(start).unwrap();
+        walker.set_file_version(test_support::FILE_VERSION);
 
         let vardb = VariableDatabase::parse(&mut walker).unwrap();
-        let vardb_end = walker.pos();
-
-        println!(
-            "VarDB parsed: {} types, end at 0x{:X}",
-            vardb.types.len(),
-            vardb_end
-        );
-        for (i, vtype) in vardb.types.iter().enumerate() {
-            println!(
-                "  Type {}: {} fields, {} entries, type_unknown={}, dis={:?}",
-                i,
-                vtype.field_configs.len(),
-                vtype.entries.len(),
-                vtype.type_unknown,
-                vtype.dis
-            );
-        }
-
-        // Serialize back and compare bytes
-        let serialized = vardb.to_bytes();
-        let original_slice = &buf[vardb_start..vardb_end];
+        assert_eq!(vardb.types.len(), 3);
+        assert_eq!(vardb.types[1].dis, Some(7));
+        let end = walker.pos();
+        assert_eq!(vardb.to_bytes(), &buf[start..end], "serialised bytes match");
         assert_eq!(
-            serialized.len(),
-            original_slice.len(),
-            "Serialized length {} != original length {}",
-            serialized.len(),
-            original_slice.len()
+            &buf[end..],
+            test_support::TRAILER,
+            "data after the VarDB is untouched"
         );
-        assert_eq!(
-            serialized, original_slice,
-            "Serialized bytes don't match original"
-        );
-        println!("Roundtrip OK: {} bytes match", serialized.len());
     }
 }
