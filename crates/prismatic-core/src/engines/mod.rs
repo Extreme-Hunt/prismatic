@@ -33,6 +33,11 @@ pub trait EnginePlugin: Send + Sync {
     fn revert_debug_patch(&self, _game_dir: &Path, _patch: &PatchInfo) -> Result<()> {
         Err(CoreError::DebugPatchUnsupported)
     }
+    /// The debug patch currently applied to `game_dir`, worked out from the
+    /// files on disk. `None` when no patch is applied or the engine has none.
+    fn debug_patch_status(&self, _game_dir: &Path) -> Option<PatchInfo> {
+        None
+    }
 }
 
 pub struct EngineRegistry {

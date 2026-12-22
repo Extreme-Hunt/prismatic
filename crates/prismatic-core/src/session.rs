@@ -136,9 +136,19 @@ impl Session {
         engine.apply_debug_patch(dir)
     }
 
-    pub fn revert_debug_patch(&self, patch: &PatchInfo) -> Result<()> {
+    /// The debug patch applied to the open game, read from disk.
+    pub fn debug_patch_status(&self) -> Result<Option<PatchInfo>> {
         let (engine, dir) = self.engine_and_dir()?;
-        engine.revert_debug_patch(dir, patch)
+        Ok(engine.debug_patch_status(dir))
+    }
+
+    /// Revert the debug patch found on disk. Does nothing if none is applied.
+    pub fn revert_debug_patch(&self) -> Result<()> {
+        let (engine, dir) = self.engine_and_dir()?;
+        match engine.debug_patch_status(dir) {
+            Some(patch) => engine.revert_debug_patch(dir, &patch),
+            None => Ok(()),
+        }
     }
 }
 

@@ -1,13 +1,15 @@
-use crate::error::Result;
 mod pickle;
 
 use crate::engines::types::*;
 use crate::engines::utils::has_extension;
 use crate::engines::EnginePlugin;
+use crate::error::{CoreError, Result};
 use chrono::Local;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+
+const DEBUG_PATCH_FILE: &str = "01-debug-patch.rpy";
 
 pub struct RenpyPlugin;
 
@@ -425,7 +427,7 @@ impl EnginePlugin for RenpyPlugin {
 
     fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo> {
         let game_sub = Self::find_game_subdir(game_dir);
-        let patch_path = game_sub.join("01-debug-patch.rpy");
+        let patch_path = game_sub.join(DEBUG_PATCH_FILE);
 
         let content = r#"# Prismatic - Debug Mode Patch
 # Enables developer console (Shift+O), reload (Shift+R), and debug menu
@@ -449,13 +451,25 @@ init +1:
         })
     }
 
+    fn debug_patch_status(&self, game_dir: &Path) -> Option<PatchInfo> {
+        let patch = Self::find_game_subdir(game_dir).join(DEBUG_PATCH_FILE);
+        // Ren'Py compiles the script to .rpyc on launch, and the compiled
+        // file alone keeps the patch active.
+        let compiled = patch.with_extension("rpyc");
+        PatchInfo::from_created_files("renpy", game_dir, &[patch, compiled])
+    }
+
     fn revert_debug_patch(&self, _game_dir: &Path, patch: &PatchInfo) -> Result<()> {
         for entry in &patch.patches {
             if let PatchAction::Created = &entry.action {
                 let path = Path::new(&entry.file_path);
-                if path.exists() {
-                    fs::remove_file(path)
-                        .map_err(|e| format!("Failed to remove {}: {e}", entry.file_path))?;
+                let mut targets = vec![path.to_path_buf()];
+                if has_extension(path, "rpy") {
+                    targets.push(path.with_extension("rpyc"));
+                }
+                for target in targets.iter().filter(|t| t.exists()) {
+                    fs::remove_file(target)
+                        .map_err(|e| CoreError::io("Failed to remove", target, e))?;
                 }
             }
         }
@@ -488,5 +502,42 @@ impl RenpyPlugin {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_patch_state_comes_from_disk_and_revert_removes_compiled_file() {
+        let game =
+            std::env::temp_dir().join(format!("prismatic_renpy_patch_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&game);
+        fs::create_dir_all(game.join("game")).unwrap();
+        fs::create_dir_all(game.join("renpy")).unwrap();
+
+        let plugin = RenpyPlugin;
+        assert!(plugin.debug_patch_status(&game).is_none());
+        let applied = plugin.apply_debug_patch(&game).unwrap();
+        assert!(RenpyPlugin.debug_patch_status(&game).is_some());
+
+        // Simulate the game having been launched: Ren'Py compiled the patch.
+        let compiled = game.join("game").join("01-debug-patch.rpyc");
+        fs::write(&compiled, b"compiled").unwrap();
+        // Reverting with the PatchInfo returned by apply (which only lists
+        // the .rpy) must remove the compiled file too.
+        plugin.revert_debug_patch(&game, &applied).unwrap();
+        assert!(!compiled.exists());
+        assert!(plugin.debug_patch_status(&game).is_none());
+
+        // A leftover .rpyc alone still counts as applied.
+        fs::write(&compiled, b"compiled").unwrap();
+        let status = plugin
+            .debug_patch_status(&game)
+            .expect("compiled patch is active");
+        plugin.revert_debug_patch(&game, &status).unwrap();
+        assert!(!compiled.exists());
+        fs::remove_dir_all(&game).ok();
     }
 }

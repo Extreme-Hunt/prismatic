@@ -134,7 +134,9 @@ pub fn apply_debug_patch(state: State<AppState>) -> CmdResult<PatchInfo> {
 
 #[tauri::command]
 pub fn revert_debug_patch(state: State<AppState>, patch: PatchInfo) -> CmdResult<()> {
-    session(&state)?.revert_debug_patch(&patch).map_err(err)
+    // The patch state on disk is authoritative; the frontend's copy is ignored.
+    let _ = patch;
+    session(&state)?.revert_debug_patch().map_err(err)
 }
 
 fn loaded_db(state: &State<'_, AppState>) -> CmdResult<PathBuf> {

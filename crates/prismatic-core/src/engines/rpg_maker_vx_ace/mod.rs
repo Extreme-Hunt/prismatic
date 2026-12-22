@@ -1086,6 +1086,19 @@ impl EnginePlugin for RpgMakerVxaPlugin {
         }
     }
 
+    fn debug_patch_status(&self, game_dir: &Path) -> Option<PatchInfo> {
+        // apply_debug_patch creates one launcher: a shortcut on Windows, a
+        // shell script elsewhere.
+        PatchInfo::from_created_files(
+            "rpg-maker-vx-ace",
+            game_dir,
+            &[
+                game_dir.join("Debug Mode.lnk"),
+                game_dir.join("debug-mode.sh"),
+            ],
+        )
+    }
+
     fn revert_debug_patch(&self, _game_dir: &Path, patch: &PatchInfo) -> Result<()> {
         for entry in &patch.patches {
             if let PatchAction::Created = &entry.action {
@@ -1103,6 +1116,23 @@ impl EnginePlugin for RpgMakerVxaPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_patch_status_finds_launcher_on_disk() {
+        let game = std::env::temp_dir().join(format!("prismatic_vxa_patch_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&game);
+        fs::create_dir_all(&game).unwrap();
+        let plugin = RpgMakerVxaPlugin;
+        assert!(plugin.debug_patch_status(&game).is_none());
+
+        // Either launcher counts, whichever platform created it.
+        fs::write(game.join("debug-mode.sh"), "#!/bin/bash\n").unwrap();
+        let status = plugin.debug_patch_status(&game).expect("launcher present");
+        assert_eq!(status.engine, "rpg-maker-vx-ace");
+        plugin.revert_debug_patch(&game, &status).unwrap();
+        assert!(plugin.debug_patch_status(&game).is_none());
+        fs::remove_dir_all(&game).ok();
+    }
 
     #[test]
     fn test_read_fixnum_zero() {

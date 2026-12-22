@@ -298,6 +298,19 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         }
     }
 
+    fn debug_patch_status(&self, game_dir: &Path) -> Option<PatchInfo> {
+        // apply_debug_patch creates one launcher: a shortcut on Windows, a
+        // shell script elsewhere.
+        PatchInfo::from_created_files(
+            "wolf-rpg-editor",
+            game_dir,
+            &[
+                game_dir.join("Debug Mode.lnk"),
+                game_dir.join("debug-mode.sh"),
+            ],
+        )
+    }
+
     fn revert_debug_patch(&self, _game_dir: &Path, patch: &PatchInfo) -> Result<()> {
         for entry in &patch.patches {
             if let PatchAction::Created = &entry.action {

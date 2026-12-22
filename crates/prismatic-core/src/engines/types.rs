@@ -165,3 +165,33 @@ pub struct EngineInfo {
 fn default_pick_mode() -> String {
     "folder".to_string()
 }
+
+impl PatchInfo {
+    /// Describe a debug patch made of files the editor created, using each
+    /// file's modification time as the time it was applied.
+    pub fn from_created_files(
+        engine: &str,
+        game_dir: &std::path::Path,
+        files: &[std::path::PathBuf],
+    ) -> Option<Self> {
+        let existing: Vec<&std::path::PathBuf> = files.iter().filter(|p| p.is_file()).collect();
+        let first = existing.first()?;
+        let applied_at = std::fs::metadata(first)
+            .and_then(|m| m.modified())
+            .map(crate::engines::utils::format_modified_time)
+            .unwrap_or_default();
+        Some(PatchInfo {
+            engine: engine.to_string(),
+            game_dir: game_dir.to_string_lossy().to_string(),
+            patches: existing
+                .iter()
+                .map(|p| PatchEntry {
+                    file_path: p.to_string_lossy().to_string(),
+                    action: PatchAction::Created,
+                    original_hash: None,
+                })
+                .collect(),
+            applied_at,
+        })
+    }
+}

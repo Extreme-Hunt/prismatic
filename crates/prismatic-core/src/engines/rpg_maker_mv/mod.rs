@@ -20,6 +20,9 @@ const WEAPON_CLASS: &str = "weapon";
 const ARMOR_CLASS: &str = "armor";
 /// Non-slot save files (settings and the save index), for MV and MZ alike.
 const NON_SLOT_SAVES: &[&str] = &["config", "global"];
+const DEBUG_PLUGIN_NAME: &str = "SaveEditorDebug";
+const DEBUG_PLUGIN_FILE: &str = "SaveEditorDebug.js";
+const DEBUG_PLUGIN_ENTRY: &str = r#"{"name":"SaveEditorDebug","status":true,"description":"Debug mode for Prismatic","parameters":{}}"#;
 const EQUIP_SLOT_NAMES: &[&str] = &["Weapon", "Shield", "Head", "Body", "Accessory"];
 
 pub struct RpgMakerMvPlugin;
@@ -41,6 +44,23 @@ fn unwrap_array_mut(val: &mut serde_json::Value) -> Option<&mut Vec<serde_json::
 }
 
 impl RpgMakerMvPlugin {
+    /// `www/js/plugins` (MV) or `js/plugins` (MZ), if present.
+    fn plugins_dir(game_dir: &Path) -> Option<PathBuf> {
+        [
+            game_dir.join("www").join("js").join("plugins"),
+            game_dir.join("js").join("plugins"),
+        ]
+        .into_iter()
+        .find(|d| d.is_dir())
+    }
+
+    fn plugins_js_path(game_dir: &Path) -> PathBuf {
+        match Self::plugins_dir(game_dir) {
+            Some(dir) => dir.with_file_name("plugins.js"),
+            None => game_dir.join("js").join("plugins.js"),
+        }
+    }
+
     /// Find the save directory (www/save/ for MV, save/ for MZ)
     fn find_save_dir(game_dir: &Path) -> Result<PathBuf> {
         let candidates = [game_dir.join("www").join("save"), game_dir.join("save")];
@@ -694,16 +714,8 @@ impl EnginePlugin for RpgMakerMvPlugin {
     }
 
     fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo> {
-        // Find the js/plugins directory
-        let plugins_dir = if game_dir.join("www").join("js").join("plugins").is_dir() {
-            game_dir.join("www").join("js").join("plugins")
-        } else if game_dir.join("js").join("plugins").is_dir() {
-            game_dir.join("js").join("plugins")
-        } else {
-            return Err("Could not find plugins directory".into());
-        };
-
-        let plugin_path = plugins_dir.join("SaveEditorDebug.js");
+        let plugins_dir = Self::plugins_dir(game_dir).ok_or("Could not find plugins directory")?;
+        let plugin_path = plugins_dir.join(DEBUG_PLUGIN_FILE);
 
         // Write the debug plugin
         let plugin_content = r#"/*:
@@ -745,16 +757,17 @@ impl EnginePlugin for RpgMakerMvPlugin {
             let content = fs::read_to_string(&plugins_js_path)
                 .map_err(|e| format!("Failed to read plugins.js: {e}"))?;
 
-            if !content.contains("SaveEditorDebug") {
+            if !content.contains(DEBUG_PLUGIN_NAME) {
                 // Insert before the closing bracket
-                let new_entry = r#"{"name":"SaveEditorDebug","status":true,"description":"Debug mode for Prismatic","parameters":{}}"#;
+                let new_entry = DEBUG_PLUGIN_ENTRY;
                 let new_content = if content.trim().ends_with("];") {
                     let trimmed = content.trim_end();
                     let without_end = &trimmed[..trimmed.len() - 2];
-                    if without_end.trim_end().ends_with('}') {
-                        format!("{},\n{}\n];", without_end, new_entry)
+                    let without_end = without_end.trim_end();
+                    if without_end.ends_with('}') {
+                        format!("{without_end},\n{new_entry}\n];\n")
                     } else {
-                        format!("{}\n{}\n];", without_end, new_entry)
+                        format!("{without_end}\n{new_entry}\n];\n")
                     }
                 } else {
                     content
@@ -776,6 +789,23 @@ impl EnginePlugin for RpgMakerMvPlugin {
         })
     }
 
+    fn debug_patch_status(&self, game_dir: &Path) -> Option<PatchInfo> {
+        let plugin = Self::plugins_dir(game_dir)?.join(DEBUG_PLUGIN_FILE);
+        if let Some(info) = PatchInfo::from_created_files("rpg-maker-mv", game_dir, &[plugin]) {
+            return Some(info);
+        }
+        // The plugin file is gone but plugins.js still loads it: reverting
+        // cleans that up.
+        let registered = fs::read_to_string(Self::plugins_js_path(game_dir))
+            .is_ok_and(|c| c.contains(DEBUG_PLUGIN_NAME));
+        registered.then(|| PatchInfo {
+            engine: "rpg-maker-mv".into(),
+            game_dir: game_dir.to_string_lossy().to_string(),
+            patches: Vec::new(),
+            applied_at: String::new(),
+        })
+    }
+
     fn revert_debug_patch(&self, game_dir: &Path, patch: &PatchInfo) -> Result<()> {
         for entry in &patch.patches {
             match &entry.action {
@@ -794,21 +824,17 @@ impl EnginePlugin for RpgMakerMvPlugin {
         }
 
         // Remove from plugins.js
-        let plugins_dir = if game_dir.join("www").join("js").join("plugins").is_dir() {
-            game_dir.join("www").join("js")
-        } else {
-            game_dir.join("js")
-        };
-
-        let plugins_js_path = plugins_dir.join("plugins.js");
+        let plugins_js_path = Self::plugins_js_path(game_dir);
         if plugins_js_path.exists() {
             let content = fs::read_to_string(&plugins_js_path)
                 .map_err(|e| format!("Failed to read plugins.js: {e}"))?;
-            if content.contains("SaveEditorDebug") {
+            if content.contains(DEBUG_PLUGIN_NAME) {
+                // apply_debug_patch writes ",\n{entry}"; also handle hand-edited forms.
                 let new_content = content
-                    .replace(r#",{"name":"SaveEditorDebug","status":true,"description":"Debug mode for Prismatic","parameters":{}}"#, "")
-                    .replace(r#"{"name":"SaveEditorDebug","status":true,"description":"Debug mode for Prismatic","parameters":{}},"#, "")
-                    .replace(r#"{"name":"SaveEditorDebug","status":true,"description":"Debug mode for Prismatic","parameters":{}}"#, "");
+                    .replace(&format!(",\n{DEBUG_PLUGIN_ENTRY}"), "")
+                    .replace(&format!(",{DEBUG_PLUGIN_ENTRY}"), "")
+                    .replace(&format!("{DEBUG_PLUGIN_ENTRY},"), "")
+                    .replace(DEBUG_PLUGIN_ENTRY, "");
                 fs::write(&plugins_js_path, new_content)
                     .map_err(|e| format!("Failed to update plugins.js: {e}"))?;
             }
@@ -908,6 +934,33 @@ mod tests {
             assert_eq!(written[key], sample_save()[key], "{key}");
         }
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn debug_patch_state_comes_from_disk() {
+        let game = temp_dir("debug_patch");
+        let js = game.join("www").join("js");
+        fs::create_dir_all(js.join("plugins")).unwrap();
+        fs::write(js.join("rpg_managers.js"), "").unwrap();
+        let original = "var $plugins =\n[\n{\"name\":\"Other\",\"status\":true}\n];\n";
+        fs::write(js.join("plugins.js"), original).unwrap();
+
+        let plugin = RpgMakerMvPlugin;
+        assert!(plugin.debug_patch_status(&game).is_none());
+
+        plugin.apply_debug_patch(&game).unwrap();
+        // A fresh plugin instance (as after a restart) sees the patch.
+        let status = RpgMakerMvPlugin
+            .debug_patch_status(&game)
+            .expect("patch applied");
+        assert_eq!(status.patches.len(), 1);
+        assert!(!status.applied_at.is_empty());
+
+        plugin.revert_debug_patch(&game, &status).unwrap();
+        assert!(plugin.debug_patch_status(&game).is_none());
+        let restored = fs::read_to_string(js.join("plugins.js")).unwrap();
+        assert_eq!(restored, original);
+        fs::remove_dir_all(&game).ok();
     }
 
     #[test]
