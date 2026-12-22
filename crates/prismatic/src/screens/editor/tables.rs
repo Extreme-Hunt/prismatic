@@ -3,6 +3,10 @@
 //!
 //! - Click a cell (or focus it and press Enter) to edit it; Enter keeps the
 //!   value, Esc cancels. Edited cells are tinted and marked until saved.
+//! - The keyboard moves a cell cursor: arrow keys move it, Tab / Shift+Tab
+//!   go to the next / previous cell (wrapping to the next row), and while
+//!   editing Tab keeps the value and moves on. Focus returns to the cell
+//!   after Enter or Esc.
 //! - Edits wait in [`Pending`] across tables and pages and count as unsaved
 //!   changes: the top bar's Save and Ctrl+S write them with `update_rows`,
 //!   and the app asks before anything would discard them. The grid's own
@@ -92,6 +96,65 @@ pub struct State {
     job: Option<Job>,
     /// After adding a row: show the last page.
     to_last_page: bool,
+    /// Give this cell (rowid, column) keyboard focus when it is drawn.
+    focus_cell: Option<(i64, String)>,
+    /// Scroll this row of the page into view (with `focus_cell`).
+    scroll_to: Option<usize>,
+}
+
+/// Where a cell sits in the page, for moving the cell cursor.
+struct Nav<'a> {
+    rowids: &'a [i64],
+    /// The editable columns (the rowid column is not one).
+    columns: &'a [String],
+    row: usize,
+    col: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Move {
+    Up,
+    Down,
+    Left,
+    Right,
+    Next,
+    Prev,
+}
+
+impl Nav<'_> {
+    /// The (row, column) index after `m`, or `None` at the edge.
+    fn target(&self, m: Move) -> Option<(usize, usize)> {
+        let (rows, cols) = (self.rowids.len(), self.columns.len());
+        let (r, c) = (self.row, self.col);
+        match m {
+            Move::Up => r.checked_sub(1).map(|r| (r, c)),
+            Move::Down => (r + 1 < rows).then_some((r + 1, c)),
+            Move::Left => c.checked_sub(1).map(|c| (r, c)),
+            Move::Right => (c + 1 < cols).then_some((r, c + 1)),
+            Move::Next if c + 1 < cols => Some((r, c + 1)),
+            Move::Next => (r + 1 < rows).then_some((r + 1, 0)),
+            Move::Prev if c > 0 => Some((r, c - 1)),
+            Move::Prev => r.checked_sub(1).map(|r| (r, cols - 1)),
+        }
+    }
+
+    fn is_first(&self) -> bool {
+        self.row == 0 && self.col == 0
+    }
+
+    fn is_last(&self) -> bool {
+        self.row + 1 == self.rowids.len() && self.col + 1 == self.columns.len()
+    }
+}
+
+impl State {
+    /// Move the cell cursor to the target of `m`, if there is one.
+    fn go(&mut self, nav: &Nav<'_>, m: Move) {
+        if let Some((r, c)) = nav.target(m) {
+            self.focus_cell = Some((nav.rowids[r], nav.columns[c].clone()));
+            self.scroll_to = Some(r);
+        }
+    }
 }
 
 impl State {
@@ -605,6 +668,8 @@ fn rows(ui: &mut Ui, p: &Palette, state: &mut State, table: &str, page: &TableQu
         .iter()
         .filter_map(|r| r.values.first().and_then(Value::as_i64))
         .collect();
+    let edit_columns: Vec<String> = columns.iter().skip(1).cloned().collect();
+    let scroll_to = state.scroll_to.take();
     egui::ScrollArea::horizontal()
         .id_salt(("sqlite_grid_h", table))
         .auto_shrink([false, true])
@@ -615,6 +680,9 @@ fn rows(ui: &mut Ui, p: &Palette, state: &mut State, table: &str, page: &TableQu
                 .cell_layout(Layout::left_to_right(Align::Center))
                 .column(Column::exact(36.0))
                 .column(Column::exact(72.0));
+            if let Some(row) = scroll_to {
+                builder = builder.scroll_to_row(row, None);
+            }
             for _ in 1..columns.len() {
                 builder = builder.column(
                     Column::initial(160.0)
@@ -678,10 +746,17 @@ fn rows(ui: &mut Ui, p: &Palette, state: &mut State, table: &str, page: &TableQu
                                     .family(crate::fonts::tabular()),
                             );
                         });
+                        let row_pos = page_ids.iter().position(|&id| id == rowid).unwrap_or(0);
                         for (ci, column) in columns.iter().enumerate().skip(1) {
                             let original = r.values.get(ci).cloned().unwrap_or(Value::Null);
+                            let nav = Nav {
+                                rowids: &page_ids,
+                                columns: &edit_columns,
+                                row: row_pos,
+                                col: ci - 1,
+                            };
                             row.col(|ui| {
-                                cell(ui, p, state, table, rowid, column, &original);
+                                cell(ui, p, state, table, &nav, column, &original);
                             });
                         }
                     });
@@ -694,10 +769,11 @@ fn cell(
     p: &Palette,
     state: &mut State,
     table: &str,
-    rowid: i64,
+    nav: &Nav<'_>,
     column: &str,
     original: &Value,
 ) {
+    let rowid = nav.rowids[nav.row];
     let editing = state
         .editing
         .as_ref()
@@ -714,6 +790,14 @@ fn cell(
         let r = ui.add(
             egui::TextEdit::singleline(&mut e.text)
                 .id(id)
+                // Tab is handled here (keep the value, next cell), not by
+                // egui's focus order.
+                .event_filter(egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: false,
+                })
                 .desired_width(f32::INFINITY)
                 .margin(Margin::symmetric(6, 3)),
         );
@@ -721,13 +805,41 @@ fn cell(
         if e.focus {
             r.request_focus();
             e.focus = false;
-        } else if r.lost_focus() || !r.has_focus() {
-            let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
+        } else if r.lost_focus()
+            || !r.has_focus()
+            // egui moves focus on Tab only at the end of the frame.
+            || ui.input(|i| i.key_pressed(Key::Tab))
+        {
+            let (cancelled, enter, tab, shift) = ui.input(|i| {
+                (
+                    i.key_pressed(Key::Escape),
+                    i.key_pressed(Key::Enter),
+                    i.key_pressed(Key::Tab),
+                    i.modifiers.shift,
+                )
+            });
             let text = e.text.clone();
             state.editing = None;
             if !cancelled {
                 let new = parse_cell(&text, original);
                 state.pending.set(table, rowid, column, original, new);
+            }
+            // Keyboard endings keep the cell cursor; a click elsewhere
+            // leaves focus where it went.
+            if cancelled || enter {
+                state.focus_cell = Some((rowid, column.to_string()));
+            } else if tab {
+                // Used up here, so the next cell doesn't move on again.
+                ui.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, Key::Tab)
+                        || i.consume_key(egui::Modifiers::SHIFT, Key::Tab)
+                });
+                let m = if shift { Move::Prev } else { Move::Next };
+                if nav.target(m).is_some() {
+                    state.go(nav, m);
+                } else {
+                    state.focus_cell = Some((rowid, column.to_string()));
+                }
             }
         }
         return;
@@ -735,6 +847,52 @@ fn cell(
 
     let id = Id::unique(("sqlite_cell", table, rowid, column));
     let response = ui.interact(rect, id, Sense::click());
+    if state
+        .focus_cell
+        .as_ref()
+        .is_some_and(|(r, c)| *r == rowid && c == column)
+    {
+        state.focus_cell = None;
+        response.request_focus();
+    }
+    if response.has_focus() {
+        // The cell cursor: arrows always; Tab inside the grid, but the
+        // first and last cell let Tab leave it.
+        let leave = ui.input(|i| {
+            (i.modifiers.shift && nav.is_first()) || (!i.modifiers.shift && nav.is_last())
+        });
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    tab: !leave,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: false,
+                },
+            )
+        });
+        let moved = ui.input_mut(|i| {
+            let none = egui::Modifiers::NONE;
+            [
+                (none, Key::ArrowUp, Move::Up),
+                (none, Key::ArrowDown, Move::Down),
+                (none, Key::ArrowLeft, Move::Left),
+                (none, Key::ArrowRight, Move::Right),
+                (egui::Modifiers::SHIFT, Key::Tab, Move::Prev),
+                (none, Key::Tab, Move::Next),
+            ]
+            .into_iter()
+            .find(|&(m, k, mv)| {
+                let allowed = !matches!(mv, Move::Next | Move::Prev) || nav.target(mv).is_some();
+                allowed && i.consume_key(m, k)
+            })
+            .map(|(_, _, mv)| mv)
+        });
+        if let Some(m) = moved {
+            state.go(nav, m);
+        }
+    }
     let read_only = is_blob(original);
     let changed = pending.is_some();
     let text = cell_text(&value);

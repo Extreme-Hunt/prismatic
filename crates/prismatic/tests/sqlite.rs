@@ -5,7 +5,7 @@
 mod common;
 
 use egui::{Key, Modifiers, Role};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use prismatic::prefs::Prefs;
 use prismatic::App;
@@ -143,5 +143,68 @@ fn deleting_rows_asks_first() {
     });
     assert_eq!(count(), Value::Integer(2));
     assert_eq!(common::backups(&db).len(), 2);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+fn focused_label(h: &H) -> Option<String> {
+    h.query_all_by(|n| n.is_focused())
+        .next()
+        .and_then(|n| n.accesskit_node().label())
+}
+
+#[test]
+fn keyboard_moves_the_cell_cursor_and_edits() {
+    let (mut h, root, _db) = open("sqlite_keys");
+    h.get_by_label("name of row 1: Potion").focus();
+    h.run_steps(2);
+
+    h.key_press(Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(focused_label(&h).as_deref(), Some("qty of row 1: 12"));
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(focused_label(&h).as_deref(), Some("qty of row 2: 19"));
+    h.key_press(Key::ArrowLeft);
+    h.run_steps(3);
+    assert_eq!(focused_label(&h).as_deref(), Some("name of row 2: Ether"));
+    h.key_press(Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(focused_label(&h).as_deref(), Some("name of row 1: Potion"));
+
+    // Tab goes along the row, then wraps to the next one.
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    assert_eq!(focused_label(&h).as_deref(), Some("qty of row 1: 12"));
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    assert_eq!(focused_label(&h).as_deref(), Some("name of row 2: Ether"));
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(3);
+    assert_eq!(focused_label(&h).as_deref(), Some("qty of row 1: 12"));
+
+    // Enter edits; Esc cancels and the cursor stays on the cell.
+    h.key_press(Key::Enter);
+    step_until(&mut h, "the edit field", |h| {
+        h.query_by_label("Edit qty of row 1").is_some()
+    });
+    h.run_steps(1);
+    h.get_by_label("Edit qty of row 1").type_text("5");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(focused_label(&h).as_deref(), Some("qty of row 1: 12"));
+    assert_eq!(unsaved(&h), 0);
+
+    // Tab while editing keeps the value and moves on.
+    h.key_press(Key::Enter);
+    step_until(&mut h, "the edit field", |h| {
+        h.query_by_label("Edit qty of row 1").is_some()
+    });
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.get_by_label("Edit qty of row 1").type_text("40");
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    assert_eq!(unsaved(&h), 1);
+    assert_eq!(focused_label(&h).as_deref(), Some("name of row 2: Ether"));
     std::fs::remove_dir_all(&root).ok();
 }
