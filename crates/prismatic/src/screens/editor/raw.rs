@@ -385,6 +385,7 @@ pub fn ui(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
                 .add(widgets::icon_text_button(icon::COPY, "Copy raw"))
+                .accessible_name("Copy raw")
                 .on_hover_text("Copy the whole raw save as JSON")
                 .clicked()
             {
@@ -399,6 +400,7 @@ pub fn ui(
                     icon::ARROWS_IN_LINE_VERTICAL,
                     "Collapse all",
                 ))
+                .accessible_name("Collapse all")
                 .clicked()
             {
                 state.expanded.clear();
@@ -409,6 +411,7 @@ pub fn ui(
                     icon::ARROWS_OUT_LINE_VERTICAL,
                     "Expand all",
                 ))
+                .accessible_name("Expand all")
                 .on_hover_text(format!(
                     "Open every level, up to {} rows",
                     cells::group(EXPAND_ALL_MAX_ROWS as i64)

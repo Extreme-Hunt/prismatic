@@ -335,3 +335,144 @@ fn key(h: &mut Harness<'static, App>, key: Key) {
     h.key_press(key);
     h.run_steps(2);
 }
+
+/// Click the first node whose label contains `text`.
+fn click_first(h: &mut Harness<'static, App>, text: &str) {
+    h.query_all_by_label_contains(text)
+        .next()
+        .unwrap_or_else(|| panic!("no node labelled like {text:?}"))
+        .click();
+}
+
+/// Batch mode, debug mode, backups (empty and with items) and the
+/// comparison with a backup (structured and raw).
+#[test]
+fn render_batch_debug_backups_compare() {
+    for (theme, name) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+        for size in [(900.0, 600.0), (1280.0, 800.0), (1600.0, 900.0)] {
+            let tag = format!("{name}-{}x{}", size.0, size.1);
+            let all = size.0 != 1280.0;
+            let root = common::temp_dir(&format!("shots_3b_{tag}"));
+            let game = common::mv_game(&root);
+            let mut h = open_mv(theme, size, &game);
+
+            if all {
+                h.get_by_role_and_label(Role::Button, "Backups").click();
+                wait_for(&mut h, |h| {
+                    h.query_by_label("No backups yet. Prismatic makes one every time you save.")
+                        .is_some()
+                });
+                settle(&mut h, 150);
+                save(&mut h, &format!("backups-empty-{tag}"));
+                h.key_press(Key::Escape);
+                settle(&mut h, 100);
+
+                h.get_by_role_and_label(Role::CheckBox, "Debug mode")
+                    .click();
+                wait_for(&mut h, |h| {
+                    h.state()
+                        .editor()
+                        .is_some_and(|e| e.debug_on() == Some(true))
+                });
+                settle(&mut h, 100);
+                save(&mut h, &format!("debug-on-{tag}"));
+
+                h.get_by_label_contains("Inventory").click();
+                settle(&mut h, 60);
+                h.key_press_modifiers(Modifiers::COMMAND, Key::B);
+                settle(&mut h, 60);
+                for item in ["Potion", "Ether", "Elixir"] {
+                    h.get_by_label(&format!("Select {item}")).click();
+                    h.run_steps(2);
+                }
+                h.get_by_role_and_label(Role::TextInput, "Set quantity value")
+                    .focus();
+                h.step();
+                h.get_by_role_and_label(Role::TextInput, "Set quantity value")
+                    .type_text("99");
+                settle(&mut h, 100);
+                save(&mut h, &format!("batch-{tag}"));
+                h.get_by_role_and_label(Role::Button, "Apply to 3 items")
+                    .click();
+                settle(&mut h, 60);
+                h.key_press_modifiers(Modifiers::COMMAND, Key::B);
+                h.get_by_label_contains("Party").click();
+                settle(&mut h, 60);
+            }
+
+            // Two saves, so there are two backups to list.
+            for gold in ["4200", "5000"] {
+                type_into(&mut h, "Gold", gold);
+                h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+                wait_for(&mut h, |h| {
+                    h.state()
+                        .editor()
+                        .is_some_and(|e| e.unsaved_count() == 0 && !e.is_saving())
+                });
+                settle(&mut h, 1100);
+            }
+            h.get_by_role_and_label(Role::Button, "Backups").click();
+            wait_for(&mut h, |h| {
+                h.query_all_by_label_contains("Compare with the backup from")
+                    .count()
+                    == 2
+            });
+            settle(&mut h, 150);
+            if all {
+                save(&mut h, &format!("backups-{tag}"));
+            }
+            click_first(&mut h, "Compare with the backup from");
+            wait_for(&mut h, |h| h.query_by_label_contains("Raw, ").is_some());
+            settle(&mut h, 150);
+            save(&mut h, &format!("compare-{tag}"));
+            click_first(&mut h, "Raw, ");
+            settle(&mut h, 150);
+            save(&mut h, &format!("compare-raw-{tag}"));
+            drop(h);
+            std::fs::remove_dir_all(&root).ok();
+        }
+    }
+}
+
+/// The SQLite grid with pending edits and a selection.
+#[test]
+fn render_sqlite() {
+    for (theme, size, tag) in sizes_and_themes() {
+        let root = common::temp_dir(&format!("shots_sqlite_{tag}"));
+        let db = common::sqlite_save(&root, 120);
+        let mut p = Prefs {
+            theme,
+            ..Prefs::default()
+        };
+        p.add_recent("sqlite", &db.parent().unwrap().to_string_lossy(), 1);
+        let mut h = harness(p, size);
+        settle(&mut h, 200);
+        h.get_by_label_contains(&format!("{}, SQLite", common::DB_FOLDER))
+            .click();
+        wait_for(&mut h, |h| h.query_by_label_contains("progress,").is_some());
+        h.get_by_label_contains("progress,").click();
+        wait_for(&mut h, |h| {
+            h.query_by_label("name of row 1: Arden").is_some()
+        });
+        h.get_by_label("items, 120 rows").click();
+        wait_for(&mut h, |h| h.query_by_label("qty of row 1: 12").is_some());
+        for (cell, field, value) in [
+            ("qty of row 1: 12", "Edit qty of row 1", "99"),
+            ("name of row 3: Elixir", "Edit name of row 3", "Mega Elixir"),
+        ] {
+            h.get_by_label(cell).click();
+            wait_for(&mut h, |h| h.query_by_label(field).is_some());
+            h.run_steps(1);
+            h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            h.get_by_label(field).type_text(value);
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+        }
+        h.get_by_label("Select row 4").click();
+        h.get_by_label("Select row 5").click();
+        settle(&mut h, 150);
+        save(&mut h, &format!("sqlite-{tag}"));
+        drop(h);
+        std::fs::remove_dir_all(&root).ok();
+    }
+}

@@ -131,6 +131,7 @@ impl StartScreen {
                     }
                 } else if ui
                     .add(widgets::icon_text_button(icon::ARROWS_DOWN_UP, "Reorder"))
+                    .accessible_name("Reorder")
                     .clicked()
                 {
                     self.reorder = true;

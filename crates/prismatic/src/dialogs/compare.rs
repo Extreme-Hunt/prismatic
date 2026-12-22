@@ -31,8 +31,10 @@ enum State {
 pub struct CompareDialog {
     /// The open save's name ("file1").
     this: String,
-    /// The other file, as shown in headings ("backup from 2026-12-22 09:41").
+    /// The other file, as shown in headings ("the backup from 2026-12-22 09:41").
     other: String,
+    /// Its column heading ("Backup", or the file name).
+    column: String,
     unsaved: usize,
     state: State,
     section: Option<Section>,
@@ -51,6 +53,7 @@ impl CompareDialog {
         open: SaveData,
         this: impl Into<String>,
         other: impl Into<String>,
+        column: impl Into<String>,
         unsaved: usize,
         show_unchanged: bool,
     ) -> Self {
@@ -64,6 +67,7 @@ impl CompareDialog {
         Self {
             this: this.into(),
             other: other.into(),
+            column: column.into(),
             unsaved,
             state: State::Loading(task),
             section: None,
@@ -187,7 +191,7 @@ impl Dialog for CompareDialog {
                         c.rows(section),
                         self.show_unchanged,
                         max_h,
-                        &self.other,
+                        &self.column,
                     );
                 }
             }
@@ -263,7 +267,7 @@ fn table(ui: &mut Ui, p: &Palette, rows: &[Row], show_unchanged: bool, max_h: f3
             p.text_secondary,
         );
     };
-    header(sign_w, "Value");
+    header(sign_w, "Entry");
     header(sign_w + label_w, "Open save");
     let other_short = crate::editor::humanize::truncate(other, 28);
     header(sign_w + label_w + value_w, &other_short);

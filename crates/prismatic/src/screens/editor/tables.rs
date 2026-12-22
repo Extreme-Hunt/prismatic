@@ -534,30 +534,51 @@ fn grid(
         if n > 0 && ui.button("Clear selection").clicked() {
             state.selected.clear();
         }
-
-        let pending = state.pending.len();
-        if pending > 0 {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let saving = state.is_saving();
-                let save = ui.add_enabled(
-                    !busy,
-                    PrimaryButton::new(if saving { "Saving…" } else { "Save" }),
-                );
-                if save.clicked() {
-                    state.save(ui.ctx(), db, None);
-                }
-                if ui
-                    .add_enabled(!busy, egui::Button::new("Discard"))
-                    .clicked()
-                {
-                    state.discard();
-                }
-                let s = if pending == 1 { "" } else { "s" };
-                ui.label(RichText::new(format!("{pending} unsaved change{s}")).color(p.modified));
-                cells::modified_bar(ui, ui.min_rect());
-            });
-        }
     });
+
+    // Pending edits: a strip with the count, Discard and Save.
+    let pending = state.pending.len();
+    if pending > 0 {
+        ui.add_space(8.0);
+        let busy = state.job.is_some();
+        let frame = egui::Frame::new()
+            .fill(p.modified_tint)
+            .corner_radius(6)
+            .inner_margin(Margin {
+                left: 14,
+                right: 8,
+                top: 6,
+                bottom: 6,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let s = if pending == 1 { "" } else { "s" };
+                    ui.label(
+                        RichText::new(format!("{pending} unsaved change{s}")).color(p.modified),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let saving = state.is_saving();
+                        let save = ui
+                            .add_enabled(
+                                !busy,
+                                PrimaryButton::new(if saving { "Saving…" } else { "Save" }),
+                            )
+                            .on_hover_text("Write the edits, keeping a backup");
+                        if save.clicked() {
+                            state.save(ui.ctx(), db, None);
+                        }
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("Discard"))
+                            .clicked()
+                        {
+                            state.discard();
+                        }
+                    });
+                });
+            });
+        cells::modified_bar(ui, frame.response.rect);
+    }
     ui.add_space(8.0);
 
     if let Some(e) = &state.error {

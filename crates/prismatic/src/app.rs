@@ -471,11 +471,20 @@ impl App {
                                 FlashKind::Success => icon::CHECK_CIRCLE,
                                 FlashKind::Info => icon::INFO,
                             };
-                            ui.label(
-                                RichText::new(text)
-                                    .text_style(crate::fonts::role::meta())
-                                    .color(color),
-                            );
+                            // A long message is cut to the space left,
+                            // keeping room for the icon.
+                            let room = (ui.available_width() - 32.0).max(0.0);
+                            ui.scope(|ui| {
+                                ui.set_max_width(room);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(text)
+                                            .text_style(crate::fonts::role::meta())
+                                            .color(color),
+                                    )
+                                    .truncate(),
+                                );
+                            });
                             widgets::icon(ui, glyph, color, 13.0);
                         });
                     }

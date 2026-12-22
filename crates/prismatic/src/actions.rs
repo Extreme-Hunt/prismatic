@@ -66,10 +66,12 @@ pub enum EditorAction {
     ToggleBatch,
     /// Pick another save and compare the open one with it.
     Compare,
-    /// Compare the open save with this file (a backup).
+    /// Compare the open save with this file (a backup). `label` names it
+    /// in sentences ("the backup from 09:41"), `column` heads its column.
     CompareWith {
         path: PathBuf,
         label: String,
+        column: String,
     },
     /// The backups dialog.
     Backups,

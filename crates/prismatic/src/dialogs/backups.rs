@@ -88,13 +88,16 @@ impl Dialog for BackupsDialog {
 
         ui.label(widgets::title(&p, format!("Backups of {}", self.name)));
         ui.add_space(2.0);
-        ui.add(
-            egui::Label::new(widgets::meta(
-                &p,
-                "Prismatic copies the save to save_backups before every write and keeps the newest 10.",
-            ))
-            .wrap(),
-        );
+        // The empty state says it in its own words.
+        if !matches!(&self.list, List::Ready(e) if e.is_empty()) {
+            ui.add(
+                egui::Label::new(widgets::meta(
+                    &p,
+                    "Prismatic copies the save to save_backups before every write and keeps the newest 10.",
+                ))
+                .wrap(),
+            );
+        }
         ui.add_space(12.0);
 
         match &self.list {
@@ -158,6 +161,7 @@ impl Dialog for BackupsDialog {
                                             EditorAction::CompareWith {
                                                 path: PathBuf::from(&b.path),
                                                 label: format!("the backup from {when}"),
+                                                column: "Backup".into(),
                                             },
                                         ));
                                     }

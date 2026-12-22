@@ -400,17 +400,10 @@ impl EditorScreen {
                                 .as_ref()
                                 .map(|p| self.patch_files(p))
                                 .unwrap_or_default();
-                            let key = self
-                                .debug_info
-                                .and_then(|d| d.keys.first().copied())
-                                .map(|(k, what)| {
-                                    format!(" In the game, {k} opens the {}.", what.to_lowercase())
-                                })
-                                .unwrap_or_default();
                             if added.is_empty() {
-                                format!("Debug mode is on.{key}")
+                                "Debug mode is on.".to_string()
                             } else {
-                                format!("Debug mode is on: added {}.{key}", added.join(", "))
+                                format!("Debug mode is on: added {}.", added.join(", "))
                             }
                         } else if files.is_empty() {
                             "Debug mode is off.".to_string()
@@ -495,7 +488,7 @@ impl EditorScreen {
                     || path.display().to_string(),
                     |n| n.to_string_lossy().into(),
                 );
-                self.compare_with(ctx, path, label, cx);
+                self.compare_with(ctx, path, label.clone(), label, cx);
             }
         }
         let Some((task, _)) = &mut self.restoring else {
@@ -526,7 +519,14 @@ impl EditorScreen {
         }
     }
 
-    fn compare_with(&mut self, ctx: &egui::Context, path: PathBuf, label: String, cx: &mut Cx<'_>) {
+    fn compare_with(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        label: String,
+        column: String,
+        cx: &mut Cx<'_>,
+    ) {
         let Some(doc) = self.document() else {
             return;
         };
@@ -539,6 +539,7 @@ impl EditorScreen {
             doc.data().clone(),
             this,
             label,
+            column,
             doc.pending_count(),
             cx.prefs.show_unchanged_default,
         );
@@ -751,7 +752,11 @@ impl EditorScreen {
                         .pick_file()
                 }));
             }
-            EditorAction::CompareWith { path, label } => self.compare_with(ctx, path, label, cx),
+            EditorAction::CompareWith {
+                path,
+                label,
+                column,
+            } => self.compare_with(ctx, path, label, column, cx),
             EditorAction::RestoreBackup { path, when } => {
                 let Some(save) = self.selected_save().map(|s| PathBuf::from(&s.path)) else {
                     return;
