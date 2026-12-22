@@ -241,61 +241,110 @@ fn resolve_value(item: &serde_json::Value, values: &[serde_json::Value]) -> serd
 mod tests {
     use super::*;
     use crate::engines::EnginePlugin;
+    use serde_json::json;
 
-    #[test]
-    #[ignore] // requires real save file
-    fn parse_real_sugarcube_save() {
-        let plugin = SugarCubePlugin;
-        let save_dir = Path::new(r"../test-data/sugarcube");
-        let save_path = save_dir.join("sugarcube-sample.save");
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("prismatic_sugarcube_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
-        let data = plugin.parse_save(&save_path, save_dir).unwrap();
-        assert!(data.variables.is_some());
-        let vars = data.variables.unwrap();
-        assert!(!vars.is_empty(), "should have at least one variable");
-        println!("Parsed {} variables", vars.len());
-        for v in vars.iter().take(20) {
-            println!("  {} = {}", v.name.as_deref().unwrap_or("?"), v.value);
-        }
+    /// Older SugarCube saves keep variables directly in delta[0].
+    fn old_format_save() -> serde_json::Value {
+        json!({
+            "id": "sample",
+            "state": {
+                "delta": [{
+                    "title": "Start",
+                    "variables": {"name": "Player", "gold": 25, "flags": [true, false]}
+                }],
+                "index": 0
+            },
+            "date": 1700000000000u64
+        })
+    }
+
+    /// Newer saves store delta[0] as `data` indexes into a `values` table:
+    /// [1, k, v, ...] is an object, [0, v, ...] an array.
+    fn compressed_format_save() -> serde_json::Value {
+        json!({
+            "id": "sample",
+            "state": {
+                "delta": [{
+                    "values": ["name", "Hero", "gold", 40, "items", "Potion"],
+                    "data": [1, 0, 1, 2, 3, 4, [0, 5, 5]]
+                }],
+                "index": 0
+            }
+        })
+    }
+
+    fn write_save_file(dir: &Path, name: &str, value: &serde_json::Value) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, compress_save(&value.to_string()).unwrap()).unwrap();
+        path
     }
 
     #[test]
-    #[ignore] // requires real save file
     fn parse_old_format_save() {
+        let dir = temp_dir("old");
+        let path = write_save_file(&dir, "sample.save", &old_format_save());
         let plugin = SugarCubePlugin;
-        let save_dir = Path::new(r"../test-data/sugarcube");
-        let save_path = save_dir.join("sugarcube-sample-2.save");
-
-        let data = plugin.parse_save(&save_path, save_dir).unwrap();
-        assert!(data.variables.is_some());
-        let vars = data.variables.unwrap();
-        assert!(!vars.is_empty(), "should have at least one variable");
-        println!("Parsed {} variables from old format", vars.len());
-        for v in vars.iter().take(20) {
-            println!("  {} = {}", v.name.as_deref().unwrap_or("?"), v.value);
-        }
+        assert!(plugin.detect(&dir));
+        let vars = plugin.parse_save(&path, &dir).unwrap().variables.unwrap();
+        let names: Vec<&str> = vars.iter().map(|v| v.name.as_deref().unwrap()).collect();
+        assert_eq!(names, ["name", "gold", "flags"]);
+        assert_eq!(vars[1].value, json!(25));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    #[ignore] // requires real save file
+    fn parse_compressed_format_save() {
+        let dir = temp_dir("compressed");
+        let path = write_save_file(&dir, "sample.save", &compressed_format_save());
+        let vars = SugarCubePlugin
+            .parse_save(&path, &dir)
+            .unwrap()
+            .variables
+            .unwrap();
+        let find = |n: &str| vars.iter().find(|v| v.name.as_deref() == Some(n)).unwrap();
+        assert_eq!(find("name").value, json!("Hero"));
+        assert_eq!(find("gold").value, json!(40));
+        assert_eq!(find("items").value, json!(["Potion", "Potion"]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn roundtrip_sugarcube_save() {
+        let dir = temp_dir("roundtrip");
+        let path = write_save_file(&dir, "sample.save", &old_format_save());
         let plugin = SugarCubePlugin;
-        let save_dir = Path::new(r"../test-data/sugarcube");
-        let save_path = save_dir.join("sugarcube-sample.save");
 
-        let original = std::fs::read_to_string(&save_path).unwrap();
+        let mut data = plugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(data.raw, old_format_save());
+        data.raw["state"]["delta"][0]["variables"]["gold"] = json!(999);
+        plugin.write_save(&path, &data).unwrap();
 
-        let data = plugin.parse_save(&save_path, save_dir).unwrap();
+        let reloaded = plugin.parse_save(&path, &dir).unwrap();
+        let mut expected = old_format_save();
+        expected["state"]["delta"][0]["variables"]["gold"] = json!(999);
+        assert_eq!(reloaded.raw, expected);
+        // Key order is preserved through the round trip.
+        let written = decompress_save(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(
+            written.starts_with(r#"{"id":"sample","state":"#),
+            "{written}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
-        let json_str = serde_json::to_string(&data.raw).unwrap();
-        let recompressed = compress_save(&json_str).unwrap();
-
-        let original_json = decompress_save(original.trim()).unwrap();
-        let roundtrip_json = decompress_save(&recompressed).unwrap();
-
-        let orig_val: serde_json::Value = serde_json::from_str(&original_json).unwrap();
-        let rt_val: serde_json::Value = serde_json::from_str(&roundtrip_json).unwrap();
-
-        assert_eq!(orig_val, rt_val, "JSON roundtrip mismatch");
+    #[test]
+    fn detect_ignores_other_save_files() {
+        let dir = temp_dir("other");
+        std::fs::write(dir.join("other.save"), "not a sugarcube save at all").unwrap();
+        assert!(!SugarCubePlugin.detect(&dir));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

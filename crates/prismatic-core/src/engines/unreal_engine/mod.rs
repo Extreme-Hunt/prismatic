@@ -153,64 +153,102 @@ mod tests {
     use super::*;
     use crate::engines::EnginePlugin;
 
-    #[test]
-    #[ignore] // requires real save file
-    fn parse_real_unreal_save() {
-        let plugin = UnrealPlugin;
-        let save_dir = Path::new(r"../test-data/unreal");
-        let save_path = save_dir.join("1.sav");
+    fn fstring(out: &mut Vec<u8>, s: &str) {
+        out.extend_from_slice(&((s.len() + 1) as i32).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+        out.push(0);
+    }
 
-        let data = plugin.parse_save(&save_path, save_dir).unwrap();
-        assert!(data.variables.is_some());
-        let vars = data.variables.unwrap();
-        assert!(!vars.is_empty(), "should have at least one variable");
-        println!("Parsed {} variables from 1.sav", vars.len());
-        for v in &vars {
-            println!("  {} = {}", v.name.as_deref().unwrap_or("?"), v.value);
+    /// A minimal UE 4.27 GVAS save with an int, a string and a bool
+    /// property, built byte by byte.
+    fn sample_gvas() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"GVAS");
+        out.extend_from_slice(&2u32.to_le_bytes()); // save game version
+        out.extend_from_slice(&522u32.to_le_bytes()); // UE4 package version
+        for v in [4u16, 27, 2] {
+            out.extend_from_slice(&v.to_le_bytes()); // engine major/minor/patch
         }
+        out.extend_from_slice(&0u32.to_le_bytes()); // engine build
+        fstring(&mut out, "++UE4+Release-4.27");
+        out.extend_from_slice(&3u32.to_le_bytes()); // custom version format
+        out.extend_from_slice(&0u32.to_le_bytes()); // no custom versions
+        fstring(&mut out, "/Script/Sample.SampleSave");
+
+        fstring(&mut out, "Gold");
+        fstring(&mut out, "IntProperty");
+        out.extend_from_slice(&4u64.to_le_bytes());
+        out.push(0); // no property guid
+        out.extend_from_slice(&1234i32.to_le_bytes());
+
+        fstring(&mut out, "PlayerName");
+        fstring(&mut out, "StrProperty");
+        out.extend_from_slice(&9u64.to_le_bytes());
+        out.push(0);
+        fstring(&mut out, "Hero");
+
+        fstring(&mut out, "Visited");
+        fstring(&mut out, "BoolProperty");
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.push(1); // value
+        out.push(0); // no property guid
+
+        fstring(&mut out, "None");
+        out.extend_from_slice(&0u32.to_le_bytes()); // trailing bytes
+        out
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("prismatic_unreal_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[test]
-    #[ignore] // requires real save file
-    fn parse_real_unreal_preset() {
-        let plugin = UnrealPlugin;
-        let save_dir = Path::new(r"../test-data/unreal");
-        let save_path = save_dir.join("CP_Bovaur_Bull_Male_Minotaur.sav");
+    fn parse_synthetic_unreal_save() {
+        let dir = temp_dir("parse");
+        let path = dir.join("slot1.sav");
+        std::fs::write(&path, sample_gvas()).unwrap();
+        std::fs::write(dir.join("other.sav"), b"not gvas").unwrap();
 
-        let data = plugin.parse_save(&save_path, save_dir).unwrap();
-        assert!(data.variables.is_some());
-        let vars = data.variables.unwrap();
-        println!("Parsed {} variables from preset", vars.len());
-        for v in &vars {
-            println!("  {} = {}", v.name.as_deref().unwrap_or("?"), v.value);
+        let plugin = UnrealPlugin;
+        assert!(plugin.detect(&dir));
+        let saves = plugin.list_saves(&dir).unwrap();
+        assert_eq!(saves.len(), 1, "only GVAS files are listed");
+
+        let vars = plugin.parse_save(&path, &dir).unwrap().variables.unwrap();
+        let names: Vec<&str> = vars.iter().filter_map(|v| v.name.as_deref()).collect();
+        for expected in ["Gold", "PlayerName", "Visited"] {
+            assert!(
+                names.iter().any(|n| n.starts_with(expected)),
+                "{expected} missing from {names:?}"
+            );
         }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    #[ignore] // requires real save file
-    fn roundtrip_real_unreal_save() {
-        let save_dir = Path::new(r"../test-data/unreal");
-        let save_path = save_dir.join("1.sav");
-
-        let original_bytes = std::fs::read(&save_path).unwrap();
-
-        // Parse
-        let save = uesave::Save::read(&mut Cursor::new(&original_bytes)).unwrap();
-
-        // Roundtrip through JSON
+    fn roundtrip_unreal_save_is_byte_identical() {
+        let original = sample_gvas();
+        let save = uesave::Save::read(&mut Cursor::new(&original)).unwrap();
         let json = serde_json::to_value(&save).unwrap();
         let save2: uesave::Save = serde_json::from_value(json).unwrap();
-
-        // Write
         let mut buf = Cursor::new(Vec::new());
         save2.write(&mut buf).unwrap();
-        let written_bytes = buf.into_inner();
+        assert_eq!(buf.into_inner(), original);
+    }
 
-        assert_eq!(
-            original_bytes.len(),
-            written_bytes.len(),
-            "roundtrip size mismatch"
-        );
-        assert_eq!(original_bytes, written_bytes, "roundtrip bytes mismatch");
+    #[test]
+    fn plugin_write_round_trip() {
+        let dir = temp_dir("write");
+        let path = dir.join("slot1.sav");
+        std::fs::write(&path, sample_gvas()).unwrap();
+        let plugin = UnrealPlugin;
+        let data = plugin.parse_save(&path, &dir).unwrap();
+        plugin.write_save(&path, &data).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), sample_gvas());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
