@@ -447,7 +447,10 @@ mod tests {
         for _ in 0..MAX_BACKUPS + 2 {
             BackupManager::create_backup(&save_path).unwrap();
         }
-        assert_eq!(BackupManager::list_backups(&save_path).unwrap().len(), MAX_BACKUPS);
+        assert_eq!(
+            BackupManager::list_backups(&save_path).unwrap().len(),
+            MAX_BACKUPS
+        );
         assert_eq!(BackupManager::list_backups(&other).unwrap().len(), 2);
         assert!(backup_dir.join("save.dat_notes.txt").exists());
         fs::remove_dir_all(&dir).ok();

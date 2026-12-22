@@ -212,3 +212,71 @@ fn inventory_quantity_edits_the_item_found_by_search() {
     assert_eq!(doc.get("/raw/party/_items/3"), Some(&serde_json::json!(9)));
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn raw_edit_shows_in_changes_pane_and_saves() {
+    let (mut h, root, save) = open("raw_edit", (1280.0, 800.0));
+    h.get_by_role_and_label(Role::Button, "Raw").click();
+    h.run_steps(3);
+    h.get_by_label("party, 5 keys, collapsed").click();
+    h.run_steps(2);
+    // The tree has focus: Right opens "party", Down moves to "_gold".
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    h.get_by_label("_gold: 1500");
+    h.key_press(Key::ArrowDown);
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    type_into(&mut h, Role::TextInput, "Edit party._gold", "777");
+    assert_eq!(unsaved(&h), 1);
+    h.get_by_label("Unsaved changes (1)");
+    // Labelled in words, like a section edit; the section follows.
+    h.get_by_role_and_label(Role::Button, "Undo change to Gold");
+    h.get_by_label("_gold: 777");
+    let doc = h.state().editor().unwrap().document().unwrap();
+    assert_eq!(doc.data().currency.as_ref().unwrap().amount, 777);
+
+    let save_button = h
+        .query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Save"))
+        .next()
+        .unwrap();
+    save_button.click();
+    step_until(&mut h, "the save to finish", |h| unsaved(h) == 0);
+    assert_eq!(gold_on_disk(&save), 777);
+    assert_eq!(common::backups(&save).len(), 1);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn raw_search_finds_and_expands_matches() {
+    let (mut h, root, _save) = open("raw_search", (1280.0, 800.0));
+    h.get_by_role_and_label(Role::Button, "Raw").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Tobin").is_none(), "collapsed");
+    h.get_by_role_and_label(Role::TextInput, "Search keys and values")
+        .focus();
+    h.step();
+    h.get_by_role_and_label(Role::TextInput, "Search keys and values")
+        .type_text("tobin");
+    step_until(&mut h, "the search", |h| {
+        h.state()
+            .editor()
+            .is_some_and(|e| e.raw_state().matches() > 0 && !e.raw_state().is_searching())
+    });
+    h.run_steps(2);
+    h.get_by_label("1 match");
+    // The match is listed with its ancestors opened; other actors are not.
+    h.get_by_label("_name: \"Tobin\"");
+    h.get_by_label("actors, 1 key, expanded");
+    assert!(h.query_by_label_contains("Arden").is_none());
+    // Clearing the search shows the whole tree again, still expanded.
+    h.get_by_role_and_label(Role::TextInput, "Search keys and values")
+        .focus();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(3);
+    h.get_by_label("_name: \"Tobin\"");
+    h.get_by_label("1, 11 keys, collapsed");
+    std::fs::remove_dir_all(&root).ok();
+}

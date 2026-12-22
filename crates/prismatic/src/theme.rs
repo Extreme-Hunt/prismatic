@@ -54,6 +54,10 @@ pub struct Palette {
     pub modified_tint: Color32,
     pub danger: Color32,
     pub success: Color32,
+    /// Raw tree values by type (strings, numbers); the text itself says
+    /// the type too (quotes, digits), so colour is a help, not the meaning.
+    pub json_string: Color32,
+    pub json_number: Color32,
 }
 
 const fn hex(rgb: u32) -> Color32 {
@@ -83,6 +87,8 @@ impl Palette {
                 modified_tint: hex(0x2a2110),
                 danger: hex(0xf87171),
                 success: hex(0x10b981),
+                json_string: hex(0xd7a8e0),
+                json_number: hex(0x6cc6f0),
             },
             ThemeMode::Light => Self {
                 mode,
@@ -103,6 +109,8 @@ impl Palette {
                 danger: hex(0xc62828),
                 // design.md lists #047857 (4.42:1 on the hover fill).
                 success: hex(0x046c4e),
+                json_string: hex(0x8a2a9e),
+                json_number: hex(0x0b5f8f),
             },
         };
         let custom =
@@ -374,6 +382,8 @@ mod tests {
                 at_least(p.focus, bg, TEXT_CONTRAST);
                 at_least(p.danger, bg, TEXT_CONTRAST);
                 at_least(p.success, bg, TEXT_CONTRAST);
+                at_least(p.json_string, bg, TEXT_CONTRAST);
+                at_least(p.json_number, bg, TEXT_CONTRAST);
             }
             // Fields sit on these; on hover the outline changes colour.
             for bg in [p.canvas, p.panel, p.raised] {
@@ -381,6 +391,10 @@ mod tests {
             }
             at_least(p.on_accent, p.accent, TEXT_CONTRAST);
             at_least(p.modified, p.modified_tint, TEXT_CONTRAST);
+            // The amber is a marker (bars, signs) on these, never body text.
+            for bg in [p.canvas, p.panel, p.raised] {
+                at_least(p.modified, bg, 3.0);
+            }
             at_least(p.focus, p.selection_tint, TEXT_CONTRAST);
         }
     }

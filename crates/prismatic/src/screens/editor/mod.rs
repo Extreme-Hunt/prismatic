@@ -31,6 +31,7 @@ pub mod cells;
 pub mod changes;
 pub mod inventory;
 pub mod party;
+pub mod raw;
 pub mod switches;
 pub mod variables;
 
@@ -58,8 +59,8 @@ use std::sync::Arc;
 pub const CHANGES_PANE_MIN_WINDOW: f32 = 1100.0;
 /// Phase 3b: show the Compare and Backups buttons.
 pub const SHOW_COMPARE_AND_BACKUPS: bool = false;
-/// Phase 3b: show the Raw tab.
-pub const SHOW_RAW_TAB: bool = false;
+/// Show the Raw tab.
+pub const SHOW_RAW_TAB: bool = true;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -67,7 +68,6 @@ pub enum Tab {
     Inventory,
     Variables,
     Switches,
-    /// Phase 3b.
     Raw,
 }
 
@@ -159,6 +159,7 @@ pub struct EditorScreen {
     inventory: inventory::State,
     variables: variables::State,
     switches: switches::State,
+    raw: raw::State,
     changes_open: bool,
     saving: Option<SaveJob>,
     reloading: Option<ReloadJob>,
@@ -173,6 +174,7 @@ impl EditorScreen {
     pub fn new(ctx: &egui::Context, plugin: Arc<dyn EnginePlugin>, game_dir: PathBuf) -> Self {
         let engine = plugin.info();
         let saves = Saves::Loading(list_saves(ctx, &plugin, &game_dir));
+        let renpy = engine.id == "renpy";
         Self {
             engine,
             plugin,
@@ -187,6 +189,7 @@ impl EditorScreen {
             inventory: inventory::State::default(),
             variables: variables::State::default(),
             switches: switches::State::default(),
+            raw: raw::State::new(renpy),
             changes_open: false,
             saving: None,
             reloading: None,
@@ -224,6 +227,11 @@ impl EditorScreen {
             Some(Opened::Ready(doc)) => Some(doc),
             _ => None,
         }
+    }
+
+    /// The Raw tab's state (rows, search), for tests and measurements.
+    pub fn raw_state(&self) -> &raw::State {
+        &self.raw
     }
 
     /// Unsaved changes in the open save.
@@ -381,6 +389,9 @@ impl EditorScreen {
         let Some(save) = saves.get(index) else {
             return false;
         };
+        if self.selected != Some(index) {
+            self.raw = raw::State::new(self.engine.id == "renpy");
+        }
         self.selected = Some(index);
         let task = parse_task(ctx, &self.plugin, PathBuf::from(&save.path), &self.game_dir);
         self.opened = Some(Opened::Parsing(task));
@@ -661,14 +672,15 @@ impl EditorScreen {
                 });
         }
 
-        let mut edits: Vec<EditCommand> = Vec::new();
+        let mut out = CentreOut::default();
+        let debounce = f64::from(cx.prefs.search_debounce) / 1000.0;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(p.canvas)
                     .inner_margin(Margin::symmetric(24, 18)),
             )
-            .show(ui, |ui| self.centre(ui, &p, &mut edits));
+            .show(ui, |ui| self.centre(ui, &p, debounce, &mut out));
 
         if !wide && self.changes_open {
             let close = changes::overlay(
@@ -683,12 +695,18 @@ impl EditorScreen {
             }
         }
 
-        if !edits.is_empty() {
-            if let Some(doc) = self.document_mut() {
-                for edit in edits {
-                    if let Err(e) = doc.apply(edit) {
-                        cx.notify.error(format!("Couldn't make that change: {e}"));
-                    }
+        for text in out.flash {
+            cx.notify.flash(text, FlashKind::Info);
+        }
+        if let Some(doc) = self.document_mut() {
+            for edit in out.edits {
+                if let Err(e) = doc.apply(edit) {
+                    cx.notify.error(format!("Couldn't make that change: {e}"));
+                }
+            }
+            for (label, group) in out.groups {
+                if let Err(e) = doc.apply_group(label, group) {
+                    cx.notify.error(format!("Couldn't make that change: {e}"));
                 }
             }
         }
@@ -815,7 +833,8 @@ impl EditorScreen {
     /// `supports_debug`), with the in-game hotkeys under it.
     pub fn debug_controls(&mut self, _ui: &mut Ui, _cx: &mut Cx<'_>) {}
 
-    fn centre(&mut self, ui: &mut Ui, p: &Palette, edits: &mut Vec<EditCommand>) {
+    fn centre(&mut self, ui: &mut Ui, p: &Palette, debounce: f64, out: &mut CentreOut) {
+        let edits = &mut out.edits;
         let Some(name) = self.selected_save_name().map(str::to_string) else {
             empty_state(
                 ui,
@@ -889,7 +908,7 @@ impl EditorScreen {
                 ui,
                 p,
                 "Nothing to edit here yet",
-                "This save has no party, inventory, variables or switches that Prismatic can show. Editing the raw save comes in the next build.",
+                "This save has no party, inventory, variables or switches that Prismatic can show.",
             );
             return;
         }
@@ -934,12 +953,35 @@ impl EditorScreen {
                 edits,
                 &mut clear_search,
             ),
-            Tab::Raw => {}
+            Tab::Raw => {
+                let mut raw_out = raw::Output::default();
+                let renpy = self.engine.id == "renpy";
+                raw::ui(
+                    ui,
+                    doc,
+                    &mut self.raw,
+                    &query,
+                    debounce,
+                    renpy,
+                    &mut raw_out,
+                );
+                edits.extend(raw_out.edits);
+                out.flash.extend(raw_out.flash);
+            }
         }
         if clear_search {
             self.queries.remove(&self.tab);
         }
     }
+}
+
+/// What the centre hands back after drawing.
+#[derive(Default)]
+struct CentreOut {
+    edits: Vec<EditCommand>,
+    /// Batch edits, each one undo step.
+    groups: Vec<(String, Vec<EditCommand>)>,
+    flash: Vec<String>,
 }
 
 /// How many entries a tab holds, shown next to its name.

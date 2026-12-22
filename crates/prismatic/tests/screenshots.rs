@@ -252,3 +252,86 @@ fn render_editor() {
     }
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// Open the synthetic MV game and its first save in a rendering harness.
+fn open_mv(theme: ThemeMode, size: (f32, f32), game: &Path) -> Harness<'static, App> {
+    let mut p = Prefs {
+        theme,
+        ..Prefs::default()
+    };
+    p.search_debounce = 100;
+    p.add_recent("rpg-maker-mv", &game.to_string_lossy(), 1);
+    let mut h = harness(p, size);
+    settle(&mut h, 200);
+    h.get_by_label_contains(&format!("{}, RPG Maker MV", common::GAME_NAME))
+        .click();
+    wait_for(&mut h, |h| h.query_by_label_contains("file1,").is_some());
+    h.get_by_label_contains("file1,").click();
+    wait_for(&mut h, |h| {
+        h.state().editor().is_some_and(|e| e.document().is_some())
+    });
+    settle(&mut h, 150);
+    h
+}
+
+fn sizes_and_themes() -> Vec<(ThemeMode, (f32, f32), String)> {
+    let mut out = Vec::new();
+    for (theme, name) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+        for size in [(900.0, 600.0), (1600.0, 900.0)] {
+            out.push((theme, size, format!("{name}-{}x{}", size.0, size.1)));
+        }
+    }
+    out
+}
+
+/// Phase 3b: the Raw tab, collapsed, opened and searching.
+#[test]
+fn render_raw() {
+    let root = common::temp_dir("shots_raw");
+    let game = common::mv_game(&root);
+    for (theme, size, tag) in sizes_and_themes() {
+        let mut h = open_mv(theme, size, &game);
+        h.get_by_role_and_label(Role::Button, "Raw").click();
+        settle(&mut h, 100);
+        save(&mut h, &format!("raw-collapsed-{tag}"));
+
+        h.get_by_label("party, 5 keys, collapsed").click();
+        h.run_steps(2);
+        key(&mut h, Key::ArrowRight);
+        key(&mut h, Key::ArrowDown);
+        key(&mut h, Key::Enter);
+        settle(&mut h, 60);
+        // The field already has focus.
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.get_by_role_and_label(Role::TextInput, "Edit party._gold")
+            .type_text("4200");
+        key(&mut h, Key::Enter);
+        h.get_by_label("party, 5 keys, expanded").click();
+        h.run_steps(2);
+        key(&mut h, Key::ArrowDown);
+        key(&mut h, Key::ArrowDown);
+        key(&mut h, Key::ArrowDown);
+        key(&mut h, Key::ArrowRight);
+        settle(&mut h, 60);
+        save(&mut h, &format!("raw-edited-{tag}"));
+
+        h.get_by_role_and_label(Role::TextInput, "Search keys and values")
+            .focus();
+        h.step();
+        h.get_by_role_and_label(Role::TextInput, "Search keys and values")
+            .type_text("_level");
+        wait_for(&mut h, |h| {
+            h.state()
+                .editor()
+                .is_some_and(|e| e.raw_state().matches() > 0 && !e.raw_state().is_searching())
+        });
+        settle(&mut h, 100);
+        save(&mut h, &format!("raw-search-{tag}"));
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+fn key(h: &mut Harness<'static, App>, key: Key) {
+    h.key_press(key);
+    h.run_steps(2);
+}
