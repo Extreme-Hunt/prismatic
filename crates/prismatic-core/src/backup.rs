@@ -22,10 +22,22 @@ impl BackupManager {
             .ok_or("Invalid file name")?
             .to_string_lossy();
         let timestamp = Local::now().format("%Y%m%d_%H%M%S");
-        let backup_name = format!("{file_name}_{timestamp}");
-        let backup_path = backup_dir.join(&backup_name);
+        // Several backups in the same second must not overwrite each other.
+        let mut backup_path = backup_dir.join(format!("{file_name}_{timestamp}"));
+        let mut n = 1;
+        while backup_path.exists() {
+            backup_path = backup_dir.join(format!("{file_name}_{timestamp}_{n}"));
+            n += 1;
+        }
 
         fs::copy(save_path, &backup_path).map_err(|e| format!("Failed to create backup: {e}"))?;
+        // Some platforms copy the source's modification time; backups are
+        // listed and pruned by it, so stamp the backup with the time it was taken.
+        fs::File::options()
+            .write(true)
+            .open(&backup_path)
+            .and_then(|f| f.set_modified(std::time::SystemTime::now()))
+            .map_err(|e| format!("Failed to timestamp backup: {e}"))?;
 
         Self::prune_old_backups(&backup_dir, &file_name)?;
 
@@ -366,6 +378,22 @@ mod tests {
             MAX_BACKUPS
         );
 
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn test_backups_in_the_same_second_are_all_kept() {
+        let dir = make_test_dir("same_second");
+        let save_path = dir.join("save.dat");
+        let mut paths = Vec::new();
+        for i in 0..3 {
+            write_file(&save_path, format!("version {i}").as_bytes());
+            paths.push(BackupManager::create_backup(&save_path).unwrap());
+        }
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), 3, "each backup gets its own file");
+        assert_eq!(BackupManager::list_backups(&save_path).unwrap().len(), 3);
         fs::remove_dir_all(&dir).ok();
     }
 
