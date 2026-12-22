@@ -33,4 +33,39 @@ pub enum AppAction {
     GoToStart,
     SetEngineOrder(Vec<String>),
     ResetEngineOrder,
+    /// Something for the open editor.
+    Editor(EditorAction),
+    /// Do the action without asking about unsaved changes (the user has
+    /// already chosen to discard them).
+    Proceed(Box<AppAction>),
+    /// Close the window.
+    Quit,
+}
+
+/// What the editor screen is asked to do. Actions that would throw away
+/// unsaved changes (choosing another save, Reload, Discard all) are
+/// confirmed by the app first.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditorAction {
+    /// Open the save at this position in the save list.
+    SelectSave(usize),
+    Save,
+    /// Save, then do the action if the save worked.
+    SaveThen(Box<AppAction>),
+    /// Read the save from disk again and show what changed there.
+    Reload,
+    Undo,
+    Redo,
+    /// Put the value at this pointer back to its original.
+    UndoOne(String),
+    DiscardAll,
+    FocusSearch,
+    /// Open or close the changes overlay (narrow windows).
+    ToggleChanges,
+    /// Phase 3b: batch mode (Ctrl+B).
+    ToggleBatch,
+    /// Phase 3b: compare two saves.
+    Compare,
+    /// Phase 3b: the backups dialog.
+    Backups,
 }

@@ -4,11 +4,19 @@ use egui::ImageSource;
 
 pub const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
-/// The app mark without the icon's dark tile, for the top bar.
-pub fn app_mark() -> ImageSource<'static> {
-    ImageSource::Bytes {
-        uri: "bytes://prismatic/logo.svg".into(),
-        bytes: include_bytes!("../assets/logo.svg").as_slice().into(),
+/// The app mark without the icon's dark tile, for the top bar. On the
+/// dark theme the floppy is drawn lighter and outlined, so it doesn't sink
+/// into the dark bar.
+pub fn app_mark(mode: crate::prefs::ThemeMode) -> ImageSource<'static> {
+    match mode {
+        crate::prefs::ThemeMode::Light => ImageSource::Bytes {
+            uri: "bytes://prismatic/logo.svg".into(),
+            bytes: include_bytes!("../assets/logo.svg").as_slice().into(),
+        },
+        crate::prefs::ThemeMode::Dark => ImageSource::Bytes {
+            uri: "bytes://prismatic/logo-dark.svg".into(),
+            bytes: include_bytes!("../assets/logo-dark.svg").as_slice().into(),
+        },
     }
 }
 

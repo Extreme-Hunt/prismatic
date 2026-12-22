@@ -5,13 +5,16 @@
 //! 2. the top bar with the spectral line, the status line, then the current
 //!    [`Screen`] in the remaining space;
 //! 3. the dialog stack, toasts and the focus ring on top;
-//! 4. the [`AppAction`]s collected while drawing are applied;
+//! 4. the [`AppAction`]s collected while drawing are applied, asking first
+//!    when one would throw away unsaved edits (see [`App::guard`]);
 //! 5. preferences are written if anything in them changed.
 
-use crate::actions::AppAction;
+use crate::actions::{AppAction, EditorAction};
+use crate::dialogs::confirm::{ButtonKind, Confirm, ConfirmButton};
 use crate::dialogs::folder_browser::FolderBrowser;
-use crate::dialogs::DialogStack;
+use crate::dialogs::{Dialog, DialogStack};
 use crate::engine_meta;
+use crate::keymap::{Command, Keymap};
 use crate::notify::{FlashKind, Notifications};
 use crate::prefs::{Prefs, PrefsStore};
 use crate::screens::editor::{self, EditorScreen};
@@ -19,18 +22,17 @@ use crate::screens::start::{self, Notice, StartScreen, StartView};
 use crate::tasks::{self, Task};
 use crate::theme::{self, Palette};
 use crate::widgets::{self, FocusRing};
-use egui::{Align, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText, Ui};
+use egui::{Align, Id, Layout, Margin, RichText, Ui};
 use egui_phosphor::regular as icon;
 use prismatic_core::engines::types::EngineInfo;
 use prismatic_core::engines::{validate_folder, EngineRegistry};
 use prismatic_core::{CoreError, Session};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub const OPEN_FOLDER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
-
-const TOP_BAR_HEIGHT: f32 = 44.0;
-const STATUS_HEIGHT: f32 = 26.0;
+pub const TOP_BAR_HEIGHT: f32 = 44.0;
+pub const STATUS_HEIGHT: f32 = 26.0;
 
 /// Which main view is showing.
 pub enum Screen {
@@ -38,13 +40,26 @@ pub enum Screen {
     Editor(Box<EditorScreen>),
 }
 
-/// What screens and dialogs may use while drawing. Phase 3 adds the editor
-/// document (undo stack, loaded save) here.
+/// What screens and dialogs may use while drawing (and the editor while
+/// handling an action).
 pub struct Cx<'a> {
     pub prefs: &'a mut Prefs,
     pub session: &'a Session,
     pub notify: &'a mut Notifications,
     pub actions: &'a mut Vec<AppAction>,
+    pub keymap: &'a Keymap,
+    /// Dialogs to open once the frame is drawn.
+    pub dialogs: &'a mut Vec<(Box<dyn Dialog>, Option<Id>)>,
+    /// Set when the save shown changed under the text fields (undo,
+    /// reload, discard), so their unfinished drafts are dropped.
+    pub clear_drafts: bool,
+}
+
+impl Cx<'_> {
+    /// Open `dialog` after this frame; `opener` gets focus back on close.
+    pub fn open_dialog(&mut self, dialog: Box<dyn Dialog>, opener: Option<Id>) {
+        self.dialogs.push((dialog, opener));
+    }
 }
 
 /// Result of "Open a game folder…": the folder dialog plus detection.
@@ -71,6 +86,9 @@ pub struct App {
     notify: Notifications,
     detect: Option<Task<Detected>>,
     focus_ring: FocusRing,
+    keymap: Keymap,
+    /// Set by [`AppAction::Quit`]: the next close request goes through.
+    allow_close: bool,
     setup_done: bool,
 }
 
@@ -93,6 +111,7 @@ impl App {
         let session = Session::default();
         let engines = session.registry().list_engines();
         let palette = Arc::new(Palette::new(loaded.prefs.theme, &loaded.prefs.accent_color));
+        let loaded_keys = loaded.prefs.keybindings.clone();
         Self {
             saved_prefs: loaded.prefs.clone(),
             prefs: loaded.prefs,
@@ -106,6 +125,8 @@ impl App {
             notify,
             detect: None,
             focus_ring: FocusRing::default(),
+            keymap: Keymap::from_prefs(&loaded_keys),
+            allow_close: false,
             setup_done: false,
         }
     }
@@ -115,6 +136,7 @@ impl App {
         let mut app = Self::with_store(PrefsStore::in_memory());
         app.palette = Arc::new(Palette::new(prefs.theme, &prefs.accent_color));
         app.saved_prefs = prefs.clone();
+        app.keymap = Keymap::from_prefs(&prefs.keybindings);
         app.prefs = prefs;
         app
     }
@@ -133,6 +155,25 @@ impl App {
 
     pub fn dialog_count(&self) -> usize {
         self.dialogs.len()
+    }
+
+    /// The editor screen, if a game is open.
+    pub fn editor(&self) -> Option<&EditorScreen> {
+        match &self.screen {
+            Screen::Editor(editor) => Some(editor),
+            Screen::Start => None,
+        }
+    }
+
+    fn editor_mut(&mut self) -> Option<&mut EditorScreen> {
+        match &mut self.screen {
+            Screen::Editor(editor) => Some(editor),
+            Screen::Start => None,
+        }
+    }
+
+    fn unsaved(&self) -> usize {
+        self.editor().map_or(0, EditorScreen::unsaved_count)
     }
 
     /// Install fonts, theme and image loaders. Returns false if it was
@@ -179,21 +220,37 @@ impl App {
             self.prefs.set_zoom(zoom);
         }
 
+        let keymap = Keymap::from_prefs(&self.prefs.keybindings);
+        if keymap != self.keymap {
+            self.keymap = keymap;
+        }
+
         let mut actions = Vec::new();
-        if self.dialogs.is_empty() && ctx.input_mut(|i| i.consume_shortcut(&OPEN_FOLDER)) {
-            actions.push(AppAction::OpenGameFolder);
+        // Closing the window with unsaved edits asks first.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.unsaved() > 0
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            actions.push(AppAction::Quit);
+        }
+        if self.dialogs.is_empty() {
+            self.shortcuts(&ctx, &mut actions);
         }
         self.poll_detect(&ctx, &mut actions);
 
         self.top_bar(ui, &p, &mut actions);
         self.status_line(ui, &p);
 
+        let mut requests = Vec::new();
+        let mut clear_drafts = false;
         {
             let mut cx = Cx {
                 prefs: &mut self.prefs,
                 session: &self.session,
                 notify: &mut self.notify,
                 actions: &mut actions,
+                keymap: &self.keymap,
+                dialogs: &mut requests,
+                clear_drafts: false,
             };
             match &mut self.screen {
                 Screen::Start => {
@@ -210,6 +267,7 @@ impl App {
                 Screen::Editor(editor) => editor.ui(ui, &mut cx),
             }
             self.dialogs.show(&ctx, &mut cx);
+            clear_drafts |= cx.clear_drafts;
         }
 
         let duration = f64::from(self.prefs.notification_duration);
@@ -217,14 +275,57 @@ impl App {
             .show_toasts(&ctx, &p, duration, STATUS_HEIGHT, &mut actions);
         self.focus_ring.paint(&ctx, &p);
 
-        for action in actions {
-            self.apply(&ctx, action);
+        for (dialog, opener) in requests {
+            self.dialogs.push(&ctx, dialog, opener);
+        }
+        let mut queue: VecDeque<AppAction> = actions.into();
+        while let Some(action) = queue.pop_front() {
+            let (more, clear) = self.apply(&ctx, action);
+            clear_drafts |= clear;
+            queue.extend(more);
+        }
+        if clear_drafts {
+            crate::screens::editor::cells::clear_drafts(&ctx);
         }
         self.save_prefs_if_changed();
     }
 
+    /// Keyboard shortcuts from the keymap. Undo/redo yield to a focused
+    /// text field; Save and Reload wait one frame for it to commit.
+    fn shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<AppAction>) {
+        let text_focused = ctx.egui_wants_keyboard_input();
+        for command in self.keymap.consume(ctx, text_focused) {
+            let editor_action = match command {
+                Command::OpenFolder => {
+                    actions.push(AppAction::OpenGameFolder);
+                    continue;
+                }
+                Command::Save => EditorAction::Save,
+                Command::Undo => EditorAction::Undo,
+                Command::Redo | Command::RedoAlt => EditorAction::Redo,
+                Command::Reload => EditorAction::Reload,
+                Command::FocusSearch => EditorAction::FocusSearch,
+                Command::ToggleBatch => EditorAction::ToggleBatch,
+            };
+            let Some(editor) = self.editor_mut() else {
+                continue;
+            };
+            let commits_first = matches!(editor_action, EditorAction::Save | EditorAction::Reload);
+            if text_focused && commits_first {
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                editor.defer(editor_action);
+            } else {
+                actions.push(AppAction::Editor(editor_action));
+            }
+        }
+    }
+
     fn top_bar(&mut self, ui: &mut Ui, p: &Palette, actions: &mut Vec<AppAction>) {
-        egui::Panel::top("top_bar")
+        let panel = egui::Panel::top("top_bar")
             .exact_size(TOP_BAR_HEIGHT)
             .show_separator_line(false)
             .frame(
@@ -235,36 +336,67 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add(
-                        egui::Image::new(crate::assets::app_mark())
+                        egui::Image::new(crate::assets::app_mark(p.mode))
                             .fit_to_exact_size(egui::vec2(24.0, 24.0)),
                     );
                     let crumbs = self.breadcrumb();
                     if crumbs.is_empty() {
                         ui.label(widgets::section(p, "Prismatic"));
-                    } else {
-                        let home = ui
-                            .add(
-                                egui::Button::new(widgets::section(p, "Prismatic"))
-                                    .frame_when_inactive(false),
-                            )
-                            .on_hover_text("Close the game and go back to the start screen");
-                        if home.clicked() {
-                            actions.push(AppAction::GoToStart);
-                        }
-                        for crumb in crumbs {
-                            widgets::icon(ui, icon::CARET_RIGHT, p.text_secondary, 12.0);
-                            ui.label(RichText::new(crumb).color(p.text));
-                        }
+                        return;
                     }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Screen::Editor(editor) = &self.screen {
+                            editor.toolbar(ui, &self.keymap, actions);
+                        }
+                        ui.add_space(12.0);
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let home = ui
+                                .add(
+                                    egui::Button::new(widgets::section(p, "Prismatic"))
+                                        .frame_when_inactive(false),
+                                )
+                                .on_hover_text("Close the game and go back to the start screen");
+                            if home.clicked() {
+                                actions.push(AppAction::GoToStart);
+                            }
+                            let mut job = egui::text::LayoutJob::default();
+                            for (i, crumb) in crumbs.iter().enumerate() {
+                                let sep = egui::TextFormat {
+                                    font_id: egui::FontId::proportional(14.0),
+                                    color: p.text_secondary,
+                                    ..Default::default()
+                                };
+                                job.append("›", if i == 0 { 0.0 } else { 6.0 }, sep);
+                                let format = egui::TextFormat {
+                                    font_id: egui::FontId::proportional(14.0),
+                                    color: if i + 1 == crumbs.len() {
+                                        p.text
+                                    } else {
+                                        p.text_secondary
+                                    },
+                                    ..Default::default()
+                                };
+                                job.append(crumb, 6.0, format);
+                            }
+                            ui.add(egui::Label::new(job).truncate())
+                                .accessible_name(crumbs.join(" › "))
+                                .on_hover_text(crumbs.join(" › "));
+                        });
+                    });
                 });
-                let r = ui.max_rect();
-                let line = egui::Rect::from_min_max(
-                    egui::pos2(r.left() - 14.0, r.bottom() - 1.0),
-                    egui::pos2(r.right() + 14.0, r.bottom()),
-                );
-                ui.painter().rect_filled(line, 0, p.divider);
-                theme::paint_spectral_line(ui.painter(), line, p.mode);
             });
+        // The spectral line: under the top bar, above the panes' fills.
+        let r = panel.response.rect;
+        let line = egui::Rect::from_min_max(
+            egui::pos2(r.left(), r.bottom() - 1.0),
+            egui::pos2(r.right(), r.bottom()),
+        );
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            Id::unique("spectral_line"),
+        ));
+        painter.rect_filled(line, 0, p.divider);
+        theme::paint_spectral_line(&painter, line, p.mode);
     }
 
     fn breadcrumb(&self) -> Vec<String> {
@@ -295,7 +427,11 @@ impl App {
                     1 => "1 unsaved change".to_string(),
                     n => format!("{n} unsaved changes"),
                 };
-                format!("{} · {save} · {unsaved}", editor.engine.name)
+                let saved = editor
+                    .last_saved()
+                    .map(|t| format!(" · Last saved {t}"))
+                    .unwrap_or_default();
+                format!("{} · {save} · {unsaved}{saved}", editor.engine.name)
             }
         };
         let flash = self
@@ -381,8 +517,129 @@ impl App {
         ctx.request_repaint();
     }
 
-    fn apply(&mut self, ctx: &egui::Context, action: AppAction) {
+    /// Apply one action. Returns follow-up actions and whether text-field
+    /// drafts should be dropped.
+    fn apply(&mut self, ctx: &egui::Context, action: AppAction) -> (Vec<AppAction>, bool) {
+        if self.guard(ctx, &action) {
+            return (Vec::new(), false);
+        }
+        self.apply_now(ctx, action)
+    }
+
+    /// If `action` would throw away unsaved edits, ask first and return
+    /// true. The dialog's buttons send the action again wrapped in
+    /// [`AppAction::Proceed`], or save first with `SaveThen`.
+    fn guard(&mut self, ctx: &egui::Context, action: &AppAction) -> bool {
+        let Some(editor) = self.editor() else {
+            return false;
+        };
+        let n = editor.unsaved_count();
+        if n == 0 {
+            return false;
+        }
+        let changes = if n == 1 {
+            "1 unsaved change".to_string()
+        } else {
+            format!("{n} unsaved changes")
+        };
+        let save = editor
+            .selected_save_name()
+            .unwrap_or("this save")
+            .to_string();
+        let leaving = match action {
+            AppAction::GoToStart
+            | AppAction::OpenGame { .. }
+            | AppAction::OpenRecent { .. }
+            | AppAction::Quit => true,
+            AppAction::Editor(EditorAction::SelectSave(i)) => editor.selected_index() != Some(*i),
+            _ => false,
+        };
+        let dialog = if leaving {
+            Confirm::new(
+                format!("Save changes to {save}?"),
+                format!("You have {changes}. They are lost if you don't save them."),
+                vec![
+                    ConfirmButton::new(
+                        "Discard changes",
+                        ButtonKind::Danger,
+                        Some(AppAction::Proceed(Box::new(action.clone()))),
+                    ),
+                    ConfirmButton::cancel(),
+                    ConfirmButton::new(
+                        "Save",
+                        ButtonKind::Primary,
+                        Some(AppAction::Editor(EditorAction::SaveThen(Box::new(
+                            AppAction::Proceed(Box::new(action.clone())),
+                        )))),
+                    ),
+                ],
+                2,
+            )
+        } else {
+            match action {
+                AppAction::Editor(EditorAction::Reload) => Confirm::new(
+                    format!("Reload and discard {changes}?"),
+                    format!("{save} is read from disk again. Edits you haven't saved are lost."),
+                    vec![
+                        ConfirmButton::cancel(),
+                        ConfirmButton::new(
+                            "Reload and discard",
+                            ButtonKind::Danger,
+                            Some(AppAction::Proceed(Box::new(action.clone()))),
+                        ),
+                    ],
+                    0,
+                ),
+                AppAction::Editor(EditorAction::DiscardAll) => Confirm::new(
+                    format!("Discard {changes}?"),
+                    format!(
+                        "{save} goes back to how it was when you opened it. This can't be undone."
+                    ),
+                    vec![
+                        ConfirmButton::cancel(),
+                        ConfirmButton::new(
+                            "Discard all",
+                            ButtonKind::Danger,
+                            Some(AppAction::Proceed(Box::new(action.clone()))),
+                        ),
+                    ],
+                    0,
+                ),
+                _ => return false,
+            }
+        };
+        self.dialogs.push(ctx, Box::new(dialog), None);
+        true
+    }
+
+    fn apply_now(&mut self, ctx: &egui::Context, action: AppAction) -> (Vec<AppAction>, bool) {
+        let mut more = Vec::new();
         match action {
+            AppAction::Proceed(inner) => return self.apply_now(ctx, *inner),
+            AppAction::Quit => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            AppAction::Editor(editor_action) => {
+                let mut requests = Vec::new();
+                let mut cx = Cx {
+                    prefs: &mut self.prefs,
+                    session: &self.session,
+                    notify: &mut self.notify,
+                    actions: &mut more,
+                    keymap: &self.keymap,
+                    dialogs: &mut requests,
+                    clear_drafts: false,
+                };
+                if let Screen::Editor(editor) = &mut self.screen {
+                    editor.handle(ctx, editor_action, &mut cx);
+                }
+                let clear = cx.clear_drafts;
+                for (dialog, opener) in requests {
+                    self.dialogs.push(ctx, dialog, opener);
+                }
+                return (more, clear);
+            }
             AppAction::OpenGameFolder => {
                 if self.detect.is_none() {
                     self.detect = Some(tasks::spawn(ctx, "detect-engine", |_| {
@@ -410,7 +667,7 @@ impl App {
                 opener,
             } => {
                 let Some(engine) = self.session.registry().get_engine(&engine_id) else {
-                    return;
+                    return (more, false);
                 };
                 let last = self.prefs.last_dir_per_engine.get(&engine_id).cloned();
                 let dir = start_dir
@@ -460,13 +717,11 @@ impl App {
                     FlashKind::Info,
                 );
             }
-            AppAction::GoToStart => {
-                // Phase 3: ask before discarding unsaved changes.
-                self.screen = Screen::Start;
-            }
+            AppAction::GoToStart => self.screen = Screen::Start,
             AppAction::SetEngineOrder(order) => self.prefs.engine_order = order,
             AppAction::ResetEngineOrder => self.prefs.engine_order.clear(),
         }
+        (more, false)
     }
 
     fn open_game(&mut self, ctx: &egui::Context, engine_id: &str, game_dir: PathBuf) {

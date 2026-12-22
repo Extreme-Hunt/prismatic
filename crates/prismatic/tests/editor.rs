@@ -1,0 +1,214 @@
+//! Editor flows through the accessibility tree (egui_kittest, headless):
+//! edit, see the change, save with a backup, undo, reload, and the changes
+//! pane at narrow widths. Uses a synthetic RPG Maker MV game.
+
+mod common;
+
+use egui::{Key, Modifiers, Role};
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+use prismatic::app::Screen;
+use prismatic::prefs::Prefs;
+use prismatic::App;
+use prismatic_core::engines::rpg_maker_mv::RpgMakerMvPlugin;
+use prismatic_core::engines::EnginePlugin;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+type H = Harness<'static, App>;
+
+fn step_until(h: &mut H, what: &str, done: impl Fn(&H) -> bool) {
+    for _ in 0..400 {
+        h.step();
+        if done(h) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}; tree: {:#?}", h.root());
+}
+
+fn unsaved(h: &H) -> usize {
+    h.state().editor().map_or(0, |e| e.unsaved_count())
+}
+
+/// Open the synthetic game from Recent games and the first save in it.
+fn open(name: &str, size: (f32, f32)) -> (H, PathBuf, PathBuf) {
+    let root = common::temp_dir(name);
+    let game = common::mv_game(&root);
+    let mut prefs = Prefs::default();
+    prefs.add_recent("rpg-maker-mv", &game.to_string_lossy(), 1);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(size.0, size.1))
+        .build_ui_state(|ui, app: &mut App| app.frame(ui), App::with_prefs(prefs));
+    h.run_steps(3);
+    h.get_by_label_contains(&format!("{}, RPG Maker MV", common::GAME_NAME))
+        .click();
+    step_until(&mut h, "the editor", |h| {
+        matches!(h.state().screen(), Screen::Editor(_))
+    });
+    step_until(&mut h, "the save list", |h| {
+        h.query_by_label_contains("file1,").is_some()
+    });
+    h.get_by_label_contains("file1,").click();
+    step_until(&mut h, "the save to open", |h| {
+        h.state().editor().is_some_and(|e| e.document().is_some())
+    });
+    h.run_steps(3);
+    let save = game.join("www").join("save").join("file1.rpgsave");
+    (h, root, save)
+}
+
+fn type_into(h: &mut H, role: Role, label: &str, text: &str) {
+    h.get_by_role_and_label(role, label).focus();
+    h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.get_by_role_and_label(role, label).type_text(text);
+    h.step();
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+}
+
+fn gold_on_disk(save: &Path) -> i64 {
+    let dir = save.ancestors().nth(3).unwrap();
+    let data = RpgMakerMvPlugin.parse_save(save, dir).unwrap();
+    data.currency.unwrap().amount
+}
+
+#[test]
+fn edit_gold_shows_in_changes_and_save_writes_a_backup() {
+    let (mut h, root, save) = open("save_flow", (1280.0, 800.0));
+    assert!(common::backups(&save).is_empty());
+    h.get_by_label("No unsaved changes. Edits you make appear here before you save.");
+
+    type_into(&mut h, Role::TextInput, "Gold", "99999");
+    assert_eq!(unsaved(&h), 1);
+    h.get_by_label("Unsaved changes (1)");
+    h.get_by_role_and_label(Role::Button, "Undo change to Gold");
+
+    // Two Save buttons: the top bar's and the pane's. Use the top bar's.
+    let saves: Vec<_> = h
+        .query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Save"))
+        .collect();
+    assert_eq!(saves.len(), 2);
+    saves[0].click();
+    step_until(&mut h, "the save to finish", |h| {
+        h.state().editor().is_some_and(|e| !e.is_saving()) && unsaved(h) == 0
+    });
+    assert_eq!(gold_on_disk(&save), 99999);
+    assert_eq!(common::backups(&save).len(), 1, "a backup was kept");
+    h.get_by_label("Unsaved changes (0)");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn ctrl_z_undoes_and_ctrl_shift_z_redoes() {
+    let (mut h, root, _save) = open("undo", (1280.0, 800.0));
+    type_into(&mut h, Role::TextInput, "Gold", "42");
+    assert_eq!(unsaved(&h), 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(unsaved(&h), 0);
+    let doc = h.state().editor().unwrap().document().unwrap();
+    assert_eq!(doc.data().currency.as_ref().unwrap().amount, 1500);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    h.run_steps(3);
+    assert_eq!(unsaved(&h), 1);
+    // The per-change undo button does the same for one change.
+    h.get_by_role_and_label(Role::Button, "Undo change to Gold")
+        .click();
+    h.run_steps(3);
+    assert_eq!(unsaved(&h), 0);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn reload_with_unsaved_changes_asks_first() {
+    let (mut h, root, save) = open("reload", (1280.0, 800.0));
+    type_into(&mut h, Role::TextInput, "Gold", "7");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::R);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog_count(), 1);
+    h.get_by_label("Reload and discard 1 unsaved change?");
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert_eq!(h.state().dialog_count(), 0);
+    assert_eq!(unsaved(&h), 1, "Cancel keeps the edit");
+
+    // Meanwhile the file changes on disk.
+    common::write_save(&save, common::save_raw(321));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::R);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Reload and discard")
+        .click();
+    step_until(&mut h, "the reload", |h| {
+        h.query_by_label("Changed on disk").is_some()
+    });
+    assert_eq!(unsaved(&h), 0);
+    // The dialog lists the gold change with its old value.
+    h.get_by_label("1500");
+    let doc = h.state().editor().unwrap().document().unwrap();
+    assert_eq!(doc.data().currency.as_ref().unwrap().amount, 321);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog_count(), 0);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn switching_saves_with_unsaved_changes_offers_to_save() {
+    let (mut h, root, save) = open("switch", (1280.0, 800.0));
+    type_into(&mut h, Role::TextInput, "Gold", "555");
+    h.get_by_label_contains("file2,").click();
+    h.run_steps(3);
+    h.get_by_label("Save changes to file1?");
+    h.get_by_role_and_label(Role::Button, "Discard changes");
+    // Save, then switch.
+    let save_button = h
+        .query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Save"))
+        .last()
+        .expect("the dialog's Save");
+    save_button.click();
+    step_until(&mut h, "file2 to open", |h| {
+        h.state()
+            .editor()
+            .is_some_and(|e| e.selected_save_name() == Some("file2") && e.document().is_some())
+    });
+    assert_eq!(gold_on_disk(&save), 555);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn changes_pane_collapses_into_a_button_at_900px() {
+    let (mut h, root, _save) = open("narrow", (900.0, 600.0));
+    assert!(h.query_by_label_contains("Unsaved changes (").is_none());
+    type_into(&mut h, Role::TextInput, "Gold", "10");
+    h.get_by_label("1 change").click();
+    h.run_steps(3);
+    h.get_by_label("Unsaved changes (1)");
+    h.get_by_role_and_label(Role::Button, "Undo change to Gold");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Unsaved changes (").is_none());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn inventory_quantity_edits_the_item_found_by_search() {
+    let (mut h, root, _save) = open("inventory", (1280.0, 800.0));
+    h.get_by_label_contains("Inventory").click();
+    h.run_steps(3);
+    // Search narrows the list to Ether; editing it must not touch Potion.
+    type_into(&mut h, Role::TextInput, "Search by name or ID", "ether");
+    h.get_by_role_and_label(Role::TextInput, "Ether quantity");
+    assert!(h.query_by_label("Potion quantity").is_none());
+    type_into(&mut h, Role::TextInput, "Ether quantity", "9");
+    let doc = h.state().editor().unwrap().document().unwrap();
+    let items = &doc.data().inventory.as_ref().unwrap().items;
+    let qty = |name: &str| items.iter().find(|i| i.name == name).unwrap().quantity;
+    assert_eq!(qty("Ether"), 9);
+    assert_eq!(qty("Potion"), 12);
+    // The raw tree has it too.
+    assert_eq!(doc.get("/raw/party/_items/3"), Some(&serde_json::json!(9)));
+    std::fs::remove_dir_all(&root).ok();
+}
