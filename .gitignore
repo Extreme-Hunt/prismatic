@@ -1,0 +1,212 @@
+# Includes: claude, rust, vscode, windows, linux, macos, git
+
+### Universal ###
+# Common files that should be ignored in all projects
+
+# Logs
+*.log
+# Temporary files
+*.tmp
+*~
+
+*.bak
+# Environment files (containing secrets, API keys, credentials)
+.env
+*.env
+.env.*
+
+# Local configuration that shouldn't be shared
+*.local
+.devcontainer/docker-compose.override.yml
+
+### Claude ###
+.claude
+docs
+.superpowers/
+
+### Rust ###
+# rust specific files
+
+/target/
+**/*.rs.bk
+debug/
+target/debug/
+target/release/
+# Installers from `cargo xtask bundle --out-dir dist`
+dist/
+
+### Vscode ###
+# Visual Studio Code editor settings and workspace files
+
+# Visual Studio Code
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+
+!.vscode/extensions.json
+!.vscode/*.code-snippets
+.history/
+*.vsix
+.ionide
+
+.vs/
+*.code-workspace
+.vscode-test
+.vscodeignore
+.vscode/chrome
+
+.vscode-server/
+.vscode/sftp.json
+.vscode/tags
+
+
+### Windows ###
+# Windows operating system specific files
+
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+*.stackdump
+
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.cab
+*.msi
+*.msix
+
+*.msm
+*.msp
+*.lnk
+*.tmp
+*.bak
+
+System Volume Information/
+[Tt]emp/
+$Recycle.Bin/
+~$*
+*.log
+
+hiberfil.sys
+pagefile.sys
+*.db
+Desktop.ini
+ntuser.dat*
+
+### Linux ###
+# Linux operating system specific files
+
+*~
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*
+
+.swap
+.swp
+.swo
+.swn
+.bash_history
+
+.cache/
+.config/
+.local/
+lost+found/
+.gvfs/
+
+.dbus/
+.thumbnails/
+.Xauthority
+.ICEauthority
+.recently-used
+
+*.tmp
+.pid
+.lock
+core
+core.*
+
+.saves-*
+.*.kate-swp
+
+### Macos ###
+# macOS operating system specific files
+
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+
+Temporary Items
+.apdisk
+*.icloud
+.AppleDB/
+.AppleDesktop/
+
+*.AppleDouble
+*.AppleDB
+.Spotlight-V100/
+.Trashes/
+*.swp
+
+Network Trash Folder/
+.DS_Store?
+.Spotlight-V100
+.Trashes
+
+### Git ###
+# Git version control system files and directories
+
+# Git
+.git/
+.gitignore
+.gitattributes
+.gitmodules
+
+.git-rewrite/
+/.git-credentials
+.git-blame-ignore-revs
+*.git
+.gitkeep
+
+.git-old/
+.gitconfig
+.gitreview
+.gitk
+
+.gitstats
+.gitchangelog.rc
+.git-blame*
+.git-rewrite/
+.gitmessage
+
+.gitflow
+git.properties
+.git-blame-ignore
+.gitkeep
+.gitattributes.local
+
+.git/lfs/
+.git-crypt/
+.gitflow.default
+.gitlint
+.gitversion
+
+.gitsecret/
+.git/hooks/
+.git-credentials.local
+.worktrees

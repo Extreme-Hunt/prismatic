@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/prismatic", "crates/prismatic-core", "crates/marshal-rs", "xtask"]
+default-members = ["crates/prismatic", "crates/prismatic-core", "crates/marshal-rs"]
+# `xtask` (packaging, signing, latest.json) runs as `cargo xtask <command>`.
+
+[workspace.package]
+edition = "2021"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+prismatic-core = { path = "crates/prismatic-core" }
+marshal-rs = { path = "crates/marshal-rs" }
+serde = { version = "1", features = ["derive"] }
+# Key order in saves matters, so preserve_order is required (not just inherited from marshal-rs).
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+chrono = "0.4"

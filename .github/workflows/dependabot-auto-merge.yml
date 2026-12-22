@@ -1,0 +1,30 @@
+name: Dependabot Auto-Merge
+
+# Approves Dependabot PRs and turns on auto-merge. GitHub merges only once
+# the required status checks of the branch ruleset have passed (CI: "Rust
+# (fmt, clippy, test)" and "Test (Windows)"; Build: "Build (Windows)" and
+# "Build (Linux)"), so a failing update is never merged.
+
+on:
+  pull_request:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    if: github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Auto-approve
+        run: gh pr review "$PR_URL" --approve
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Auto-merge
+        run: gh pr merge "$PR_URL" --squash --auto
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,63 @@
+[package]
+name = "prismatic"
+version = "2.0.0"
+description = "A save editor for single-player games"
+edition.workspace = true
+license.workspace = true
+publish = false
+default-run = "prismatic"
+build = "build.rs"
+
+[[bin]]
+name = "prismatic"
+path = "src/main.rs"
+
+[features]
+# Renders screenshots of the main screens with wgpu (needs a GPU or a
+# software adapter). Off in CI: `cargo test --features screenshots -- --ignored`.
+screenshots = ["egui_kittest/wgpu", "egui_kittest/snapshot"]
+
+[dependencies]
+prismatic-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.38.1", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+    "accesskit",
+    "clipboard",
+    "links",
+] }
+egui = "0.38.1"
+egui_extras = { version = "0.38.1", features = ["svg_images", "image"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+egui-phosphor = "0.15.0"
+rfd = "0.18.0"
+directories = "6.0.0"
+# Updater: HTTPS with rustls (no OpenSSL), the same minisign verifier as the
+# 1.0.0 updater, and in-place replacement of the standalone exe.
+ureq = "3.6"
+minisign-verify = "=0.2.5"
+semver = "1"
+base64 = "0.23"
+thiserror.workspace = true
+# The system's interface and monospace fonts (Settings › Appearance ›
+# "System"): DirectWrite on Windows, fontconfig opened at run time on Linux.
+fontique = { version = "0.13", default-features = false, features = ["system", "fontconfig-dlopen"] }
+
+[target.'cfg(windows)'.dependencies]
+self-replace = "1.5"
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+# Icon and version info in prismatic.exe (MSVC rc.exe or GNU windres).
+winresource = "0.1"
+
+[dev-dependencies]
+egui_kittest = "0.38.1"
+# The same version as prismatic-core, to build test databases.
+rusqlite = { version = "0.44", features = ["bundled"] }
+# Signs test data the way `tauri signer` does (updater tests).
+minisign = "=0.7.3"

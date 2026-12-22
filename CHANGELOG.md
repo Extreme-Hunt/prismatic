@@ -1,0 +1,89 @@
+# Changelog
+
+All notable changes to Prismatic are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [2.0.0] - Unreleased
+
+### Updating from 1.0.0
+
+1.0.0 looks for updates only when asked: open **Settings → Check for updates**
+once and it installs 2.0.0 over itself. From 2.0.0 on, Prismatic checks for
+updates on its own.
+
+### Changed
+
+- Prismatic is now a native app written in Rust (egui) instead of a web view,
+  and no longer needs the WebView2 runtime on Windows.
+- The editor has three panes: the game and its saves on the left, the
+  section you are editing in the middle, and the pending changes on the right.
+- The changes pane lists every edit as a readable before → after row before
+  you save, each with its own undo. Below 1100 px wide it folds into a
+  "N changes" button.
+- The start screen leads with Open a game folder (with engine detection) and
+  your recent games; the engine grid sits below and can be reordered with the
+  mouse or the keyboard.
+- Settings start fresh: settings from 1.x (theme, shortcuts, engine order,
+  remembered folders) are not carried over.
+
+### Added
+
+- Compare saves: compare the open save with another file or a backup, section
+  by section or as a line diff of the raw data.
+- Backups dialog: lists a save's backups with their time and size, and
+  compares or restores them. Restoring backs up the current file first.
+- Batch edits for party, inventory, variables and switches (Ctrl+B), such as
+  setting every selected item's quantity in one undo step.
+- A fast raw tree that stays responsive on large saves, with background
+  search, keyboard navigation and copy of a value or its path.
+- Keyboard control of the SQLite grid: arrow keys move between cells, Enter
+  edits, Tab moves on, Esc cancels.
+- Rebindable shortcuts with conflict checks, and a shortcuts overlay (F1 or
+  Ctrl+/).
+- A "System font" choice for the interface and value fonts, next to the
+  bundled Inter and JetBrains Mono.
+- Update checks at startup, with a setting: Automatic (download and verify in
+  the background, then offer to restart), Notify (offer the update) or Off.
+  Updates are checked against the release signature, and the standalone exe
+  updates itself in place.
+
+### Fixed
+
+- Wolf RPG Editor games were never auto-detected.
+- The folder picker accepted folders the engine could not read: RPG Maker
+  MV/MZ, VX Ace, Ren'Py, Pixel Game Maker MV and Wolf now ask for the game
+  folder, the other engines for the save folder, and a wrong choice is
+  explained.
+- RPG Maker MZ saves (`.rmmzsave`, zlib-compressed) could not be opened.
+- RPG Maker MZ's `config` and `global` files were listed as save slots.
+- RPG Maker MV/MZ: EXP edits were not written, and whole-number stats were
+  saved as decimals.
+- SQLite table and column names containing quotes broke queries; names are now
+  quoted and checked against the database.
+- Adding a SQLite row took no backup, and deleting rows asked for no
+  confirmation.
+- Undo in the inventory could change the wrong item while a search was active.
+- Edits made in the raw tree were not counted as unsaved changes.
+- Debug mode was forgotten after a restart, so it could not be switched off;
+  its state is now read from the game's files.
+- Switching Ren'Py debug mode off left the compiled patch behind, so debug mode
+  stayed on; the RPG Maker MV/MZ plugin list kept a stray comma.
+- Two backups taken within the same second overwrote each other.
+- Backups of `save.dat2` were listed (and could be pruned) as backups of
+  `save.dat`.
+- The update behaviour setting was stored but never used.
+- A failed update check was reported as "You're on the latest version".
+
+### Removed
+
+- The Tauri/WebView app and its Svelte front end.
+- The Node.js toolchain (pnpm, Turborepo, ESLint, Prettier); building needs
+  only Rust.
+
+## [1.0.0]
+
+First release: see the [GitHub release](https://github.com/Extreme-Hunt/prismatic/releases/tag/v1.0.0).
+
+[2.0.0]: https://github.com/Extreme-Hunt/prismatic/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Extreme-Hunt/prismatic/releases/tag/v1.0.0
