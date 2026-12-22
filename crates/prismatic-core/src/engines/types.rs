@@ -134,6 +134,35 @@ pub enum PatchAction {
     Modified { original: String },
 }
 
+/// Which parts of a [`SaveData`] an engine's `write_save` writes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteScope {
+    /// Edits to `raw` reach the file.
+    pub raw: bool,
+    /// Edits to the structured sections (party, inventory, currency,
+    /// variables, switches) reach the file.
+    pub sections: bool,
+}
+
+impl WriteScope {
+    pub const RAW_ONLY: Self = Self {
+        raw: true,
+        sections: false,
+    };
+    pub const SECTIONS_ONLY: Self = Self {
+        raw: false,
+        sections: true,
+    };
+    pub const BOTH: Self = Self {
+        raw: true,
+        sections: true,
+    };
+    pub const NONE: Self = Self {
+        raw: false,
+        sections: false,
+    };
+}
+
 /// Which folder the user should choose for an engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

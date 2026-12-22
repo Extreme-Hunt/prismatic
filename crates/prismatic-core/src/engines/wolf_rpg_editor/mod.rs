@@ -210,6 +210,10 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         Ok(())
     }
 
+    fn write_scope(&self) -> WriteScope {
+        WriteScope::SECTIONS_ONLY
+    }
+
     fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
         Ok(NameMap::default())
     }

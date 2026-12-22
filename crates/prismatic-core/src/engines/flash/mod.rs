@@ -128,6 +128,18 @@ impl EnginePlugin for FlashSolPlugin {
         Ok(())
     }
 
+    fn write_scope(&self) -> WriteScope {
+        WriteScope::BOTH
+    }
+
+    fn sections_to_raw(&self, data: &mut SaveData) {
+        crate::engines::sync::variables_to_object(data);
+    }
+
+    fn raw_to_sections(&self, data: &mut SaveData, _names: &NameMap) {
+        crate::engines::sync::object_to_variables(data);
+    }
+
     fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
         Ok(NameMap::default())
     }

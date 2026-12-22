@@ -406,6 +406,10 @@ impl EnginePlugin for RenpyPlugin {
         Ok(())
     }
 
+    fn write_scope(&self) -> WriteScope {
+        WriteScope::NONE
+    }
+
     fn resolve_names(&self, game_dir: &Path) -> Result<NameMap> {
         let mut names = NameMap::default();
         let game_sub = Self::find_game_subdir(game_dir);

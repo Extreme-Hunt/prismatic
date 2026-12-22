@@ -256,6 +256,38 @@ impl EnginePlugin for PgmmvPlugin {
         Ok(())
     }
 
+    fn write_scope(&self) -> WriteScope {
+        WriteScope::BOTH
+    }
+
+    fn sections_to_raw(&self, data: &mut SaveData) {
+        let mut raw = std::mem::take(&mut data.raw);
+        Self::apply_edits(&mut raw, data);
+        data.raw = raw;
+    }
+
+    fn raw_to_sections(&self, data: &mut SaveData, names: &NameMap) {
+        // Variables and switches are positional lists in raw, so every id
+        // is present in a fresh extraction.
+        let (variables, switches, _) = Self::extract_structured(&data.raw, names);
+        if let Some(fresh) = variables {
+            match &mut data.variables {
+                Some(existing) => {
+                    crate::engines::sync::merge_list(existing, fresh, |v| v.id, |_| {})
+                }
+                None => data.variables = Some(fresh),
+            }
+        }
+        if let Some(fresh) = switches {
+            match &mut data.switches {
+                Some(existing) => {
+                    crate::engines::sync::merge_list(existing, fresh, |s| s.id, |_| {})
+                }
+                None => data.switches = Some(fresh),
+            }
+        }
+    }
+
     fn resolve_names(&self, game_dir: &Path) -> Result<NameMap> {
         let key = Self::load_key(game_dir)?;
         let project = Self::load_project(game_dir, &key)?;

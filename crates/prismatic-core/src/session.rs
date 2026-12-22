@@ -17,6 +17,19 @@ pub struct LoadedSave {
     pub raw: serde_json::Value,
 }
 
+/// Back up the save, then write `data` to it with `engine`. Returns the
+/// backup path. This is [`Session::write_save`] without the session, for
+/// writing on a background thread.
+pub fn write_with_backup(
+    engine: &dyn EnginePlugin,
+    save_path: &Path,
+    data: &SaveData,
+) -> Result<PathBuf> {
+    let backup = BackupManager::create_backup(save_path)?;
+    engine.write_save(save_path, data)?;
+    Ok(backup)
+}
+
 pub struct Session {
     registry: EngineRegistry,
     engine: Option<Arc<dyn EnginePlugin>>,
@@ -113,9 +126,7 @@ impl Session {
     /// Back up the save, then write `data` to it. Returns the backup path.
     pub fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<PathBuf> {
         let (engine, _) = self.engine_and_dir()?;
-        let backup = BackupManager::create_backup(save_path)?;
-        engine.write_save(save_path, data)?;
-        Ok(backup)
+        write_with_backup(engine.as_ref(), save_path, data)
     }
 
     pub fn names(&self) -> Result<NameMap> {

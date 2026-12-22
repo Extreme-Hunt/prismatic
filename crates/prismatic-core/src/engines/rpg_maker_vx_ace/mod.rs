@@ -1009,6 +1009,10 @@ impl EnginePlugin for RpgMakerVxaPlugin {
         Ok(())
     }
 
+    fn write_scope(&self) -> WriteScope {
+        WriteScope::SECTIONS_ONLY
+    }
+
     fn resolve_names(&self, game_dir: &Path) -> Result<NameMap> {
         names::resolve_names(game_dir)
     }

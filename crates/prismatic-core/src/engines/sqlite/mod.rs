@@ -189,6 +189,10 @@ impl EnginePlugin for SqlitePlugin {
         Ok(())
     }
 
+    fn write_scope(&self) -> WriteScope {
+        WriteScope::NONE
+    }
+
     fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
         Ok(NameMap::default())
     }

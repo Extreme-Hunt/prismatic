@@ -120,6 +120,10 @@ impl EnginePlugin for UnrealPlugin {
         Ok(())
     }
 
+    fn write_scope(&self) -> WriteScope {
+        WriteScope::RAW_ONLY
+    }
+
     fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
         Ok(NameMap::default())
     }

@@ -2,7 +2,7 @@ pub mod names;
 
 use crate::engines::types::*;
 use crate::engines::utils::has_extension;
-use crate::engines::EnginePlugin;
+use crate::engines::{sync, EnginePlugin};
 use crate::error::{format_err, CoreError, Result};
 use chrono::Local;
 use std::fs;
@@ -541,13 +541,20 @@ impl RpgMakerMvPlugin {
 
                         actor_val["_level"] = serde_json::json!(character.level);
                         actor_val["_name"] = serde_json::json!(character.name);
+                        // _exp is keyed by class id; extract_party reads the first entry.
+                        if let Some(exp) = actor_val.get_mut("_exp").and_then(|v| v.as_object_mut())
+                        {
+                            if let Some(key) = exp.keys().find(|k| !k.starts_with('@')).cloned() {
+                                exp[&key] = serde_json::json!(character.exp);
+                            }
+                        }
 
                         // Apply stats
                         for stat in &character.stats {
                             match stat.key.as_str() {
-                                "hp" => actor_val["_hp"] = serde_json::json!(stat.current),
-                                "mp" => actor_val["_mp"] = serde_json::json!(stat.current),
-                                "tp" => actor_val["_tp"] = serde_json::json!(stat.current),
+                                "hp" => actor_val["_hp"] = sync::number(stat.current),
+                                "mp" => actor_val["_mp"] = sync::number(stat.current),
+                                "tp" => actor_val["_tp"] = sync::number(stat.current),
                                 _ => {
                                     // _paramPlus values
                                     let idx = match stat.key.as_str() {
@@ -567,7 +574,7 @@ impl RpgMakerMvPlugin {
                                             .and_then(|v| unwrap_array_mut(v))
                                         {
                                             if idx < params.len() {
-                                                params[idx] = serde_json::json!(stat.current);
+                                                params[idx] = sync::number(stat.current);
                                             }
                                         }
                                     }
@@ -707,6 +714,98 @@ impl EnginePlugin for RpgMakerMvPlugin {
         let encoded = Self::encode_save(save_path, &raw)?;
         fs::write(save_path, encoded).map_err(|e| format!("Failed to write save file: {e}"))?;
         Ok(())
+    }
+
+    fn write_scope(&self) -> WriteScope {
+        WriteScope::BOTH
+    }
+
+    fn sections_to_raw(&self, data: &mut SaveData) {
+        let mut raw = std::mem::take(&mut data.raw);
+        Self::apply_edits(&mut raw, data);
+        data.raw = raw;
+    }
+
+    fn raw_to_sections(&self, data: &mut SaveData, names: &NameMap) {
+        let (party, inventory, currency, variables, switches) =
+            Self::extract_structured(&data.raw, names);
+        if currency.is_some() {
+            data.currency = currency;
+        }
+        if let Some(fresh) = party {
+            match &mut data.party {
+                Some(existing) => sync::merge_list(existing, fresh, |c| c.id, |_| {}),
+                None => data.party = Some(fresh),
+            }
+        }
+        if let Some(fresh) = inventory {
+            match &mut data.inventory {
+                Some(existing) => {
+                    let gone = |item: &mut InventoryItem| item.quantity = 0;
+                    sync::merge_list(&mut existing.items, fresh.items, |i| i.id, gone);
+                    sync::merge_list(&mut existing.weapons, fresh.weapons, |i| i.id, gone);
+                    sync::merge_list(&mut existing.armors, fresh.armors, |i| i.id, gone);
+                }
+                None => data.inventory = Some(fresh),
+            }
+        } else if let Some(existing) = &mut data.inventory {
+            for list in [
+                &mut existing.items,
+                &mut existing.weapons,
+                &mut existing.armors,
+            ] {
+                list.iter_mut().for_each(|i| i.quantity = 0);
+            }
+        }
+        let raw_list = |key: &str| -> Vec<serde_json::Value> {
+            data.raw
+                .get(key)
+                .and_then(|v| v.get(DATA_KEY))
+                .and_then(unwrap_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let var_data = raw_list("variables");
+        let sw_data = raw_list("switches");
+        if let Some(fresh) = variables {
+            match &mut data.variables {
+                Some(existing) => sync::merge_list(
+                    existing,
+                    fresh,
+                    |v| v.id,
+                    |v| {
+                        v.value = var_data
+                            .get(v.id as usize)
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null)
+                    },
+                ),
+                None => data.variables = Some(fresh),
+            }
+        } else if let Some(existing) = &mut data.variables {
+            for v in existing {
+                v.value = var_data
+                    .get(v.id as usize)
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+            }
+        }
+        let switch_value = |id: u32| {
+            sw_data
+                .get(id as usize)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        };
+        match (switches, &mut data.switches) {
+            (Some(fresh), Some(existing)) => {
+                sync::merge_list(existing, fresh, |s| s.id, |s| s.value = switch_value(s.id))
+            }
+            (Some(fresh), None) => data.switches = Some(fresh),
+            (None, Some(existing)) => existing
+                .iter_mut()
+                .for_each(|s| s.value = switch_value(s.id)),
+            (None, None) => {}
+        }
     }
 
     fn resolve_names(&self, game_dir: &Path) -> Result<NameMap> {
@@ -863,6 +962,55 @@ mod tests {
             "variables": {"_data": {"@a": [null, 42, "text \u{e9}\u{4e16}"]}},
             "switches": {"_data": {"@a": [null, true, false]}}
         })
+    }
+
+    fn data_from(raw: serde_json::Value) -> SaveData {
+        let names = NameMap::default();
+        let (party, inventory, currency, variables, switches) =
+            RpgMakerMvPlugin::extract_structured(&raw, &names);
+        SaveData {
+            raw,
+            party,
+            inventory,
+            currency,
+            variables,
+            switches,
+            custom_sections: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn sections_and_raw_stay_in_step() {
+        let plugin = RpgMakerMvPlugin;
+        let mut raw = sample_save();
+        raw["actors"]["_data"]["@a"][1]["_exp"] = serde_json::json!({"1": 300});
+        raw["actors"]["_data"]["@a"][1]["_hp"] = serde_json::json!(120);
+        let mut data = data_from(raw);
+
+        // Section edits reach raw; whole numbers stay integers.
+        data.currency.as_mut().unwrap().amount = 50;
+        data.party.as_mut().unwrap()[0].exp = 999;
+        plugin.sections_to_raw(&mut data);
+        assert_eq!(data.raw["party"]["_gold"], serde_json::json!(50));
+        let actor = &data.raw["actors"]["_data"]["@a"][1];
+        assert_eq!(actor["_exp"]["1"], serde_json::json!(999));
+        assert_eq!(actor["_hp"], serde_json::json!(120));
+
+        // Raw edits reach the sections without moving entries.
+        data.raw["party"]["_items"] = serde_json::json!({"2": 3});
+        data.raw["variables"]["_data"]["@a"][1] = serde_json::json!(0);
+        data.raw["switches"]["_data"]["@a"][2] = serde_json::json!(true);
+        plugin.raw_to_sections(&mut data, &NameMap::default());
+        let items = &data.inventory.as_ref().unwrap().items;
+        assert_eq!((items[0].id, items[0].quantity), (1, 0));
+        assert_eq!((items[1].id, items[1].quantity), (2, 3));
+        let vars = data.variables.as_ref().unwrap();
+        assert_eq!((vars[0].id, &vars[0].value), (1, &serde_json::json!(0)));
+        let switches = data.switches.as_ref().unwrap();
+        assert_eq!(
+            switches.iter().map(|s| (s.id, s.value)).collect::<Vec<_>>(),
+            [(1, true), (2, true)]
+        );
     }
 
     #[test]

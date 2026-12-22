@@ -8,6 +8,7 @@ pub mod rpg_maker_mv;
 pub mod rpg_maker_vx_ace;
 pub mod sqlite;
 pub mod sugarcube;
+pub mod sync;
 pub mod types;
 pub mod unity;
 pub mod unreal_engine;
@@ -26,6 +27,26 @@ pub trait EnginePlugin: Send + Sync {
     fn parse_save(&self, save_path: &Path, game_dir: &Path) -> Result<SaveData>;
     fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()>;
     fn resolve_names(&self, game_dir: &Path) -> Result<NameMap>;
+
+    /// Which parts of [`SaveData`] `write_save` writes back. The editor
+    /// shows the parts it doesn't write as read-only.
+    fn write_scope(&self) -> WriteScope {
+        WriteScope::RAW_ONLY
+    }
+
+    /// Copy the structured sections into `data.raw`. Only engines whose
+    /// scope has both `raw` and `sections` implement it; the default does
+    /// nothing. Some engines' `write_save` applies the sections itself (RPG
+    /// Maker MV, Pixel Game Maker MV), others write `raw` as it is (Unity,
+    /// Flash), so a caller that edits sections calls this before writing.
+    fn sections_to_raw(&self, _data: &mut SaveData) {}
+
+    /// Update the structured sections from `data.raw` after the raw tree
+    /// was edited. Entries keep their position in the section lists (new
+    /// ones are appended, vanished ones keep their place with the value
+    /// from raw), so a position stays a stable address for the session.
+    /// The default does nothing.
+    fn raw_to_sections(&self, _data: &mut SaveData, _names: &NameMap) {}
 
     fn apply_debug_patch(&self, _game_dir: &Path) -> Result<PatchInfo> {
         Err(CoreError::DebugPatchUnsupported)

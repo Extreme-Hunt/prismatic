@@ -140,6 +140,18 @@ impl EnginePlugin for UnityPlugin {
         Ok(())
     }
 
+    fn write_scope(&self) -> WriteScope {
+        WriteScope::BOTH
+    }
+
+    fn sections_to_raw(&self, data: &mut SaveData) {
+        crate::engines::sync::variables_to_object(data);
+    }
+
+    fn raw_to_sections(&self, data: &mut SaveData, _names: &NameMap) {
+        crate::engines::sync::object_to_variables(data);
+    }
+
     fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
         Ok(NameMap::default())
     }
@@ -281,5 +293,29 @@ fn insert_into_map(
         }
     } else {
         map.insert(key.to_string(), value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variable_edits_reach_the_file() {
+        let dir = std::env::temp_dir().join(format!("prismatic_unity_vars_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("slot1.json");
+        std::fs::write(&path, r#"{"gold": 10, "name": "Hero"}"#).unwrap();
+
+        let plugin = UnityPlugin;
+        let mut data = plugin.parse_save(&path, &dir).unwrap();
+        data.variables.as_mut().unwrap()[0].value = serde_json::json!(77);
+        // write_save writes raw as it is; the editor syncs sections first.
+        plugin.sections_to_raw(&mut data);
+        plugin.write_save(&path, &data).unwrap();
+        let reloaded = plugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(reloaded.raw["gold"], serde_json::json!(77));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
