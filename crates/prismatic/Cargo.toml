@@ -3,7 +3,7 @@ name = "prismatic"
 version = "2.0.0-dev"
 description = "A save editor for single-player games"
 edition.workspace = true
-license-file = "../../LICENSE"
+license.workspace = true
 publish = false
 default-run = "prismatic"
 
