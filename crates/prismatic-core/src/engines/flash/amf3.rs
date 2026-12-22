@@ -1,4 +1,4 @@
-use crate::error::{Result, format_err};
+use crate::error::{format_err, Result};
 use serde_json::Value as JsonValue;
 
 /// Represents an AMF value (shared between AMF0 and AMF3)
@@ -93,7 +93,8 @@ impl<'a> AmfReader<'a> {
         if self.pos + len > self.data.len() {
             return Err(format_err!(
                 "unexpected EOF reading {} bytes at {}",
-                len, self.pos
+                len,
+                self.pos
             ));
         }
         let slice = &self.data[self.pos..self.pos + len];
@@ -123,16 +124,13 @@ impl<'a> AmfReader<'a> {
         let ref_or_len = self.read_u29()?;
         if ref_or_len & 1 == 0 {
             let idx = (ref_or_len >> 1) as usize;
-            self.string_table
-                .get(idx)
-                .cloned()
-                .ok_or_else(|| {
-                    format_err!(
-                        "invalid string ref {} (table size {})",
-                        idx,
-                        self.string_table.len()
-                    )
-                })
+            self.string_table.get(idx).cloned().ok_or_else(|| {
+                format_err!(
+                    "invalid string ref {} (table size {})",
+                    idx,
+                    self.string_table.len()
+                )
+            })
         } else {
             let len = (ref_or_len >> 1) as usize;
             if len == 0 {
@@ -311,7 +309,10 @@ impl AmfValue {
             AmfValue::String(s) => JsonValue::String(s.clone()),
             AmfValue::Date(ms, tz) => {
                 let mut map = serde_json::Map::new();
-                map.insert("__type__".to_string(), JsonValue::String("Date".to_string()));
+                map.insert(
+                    "__type__".to_string(),
+                    JsonValue::String("Date".to_string()),
+                );
                 map.insert(
                     "ms".to_string(),
                     serde_json::Number::from_f64(*ms)
@@ -338,7 +339,11 @@ impl AmfValue {
                     JsonValue::Object(map)
                 }
             }
-            AmfValue::Object { class, sealed, dynamic } => {
+            AmfValue::Object {
+                class,
+                sealed,
+                dynamic,
+            } => {
                 let mut map = serde_json::Map::new();
                 if !class.is_empty() {
                     map.insert("__class__".to_string(), JsonValue::String(class.clone()));
@@ -377,14 +382,8 @@ impl AmfValue {
             JsonValue::Object(map) => {
                 // Date object
                 if map.get("__type__").and_then(|v| v.as_str()) == Some("Date") {
-                    let ms = map
-                        .get("ms")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(0.0);
-                    let tz = map
-                        .get("tz")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0) as i16;
+                    let ms = map.get("ms").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let tz = map.get("tz").and_then(|v| v.as_i64()).unwrap_or(0) as i16;
                     return AmfValue::Date(ms, tz);
                 }
                 if map.contains_key("__class__") {
@@ -452,7 +451,7 @@ impl AmfWriter {
         self.buf.push(val);
     }
 
-fn write_f64_be(&mut self, val: f64) {
+    fn write_f64_be(&mut self, val: f64) {
         self.buf.extend_from_slice(&val.to_be_bytes());
     }
 
@@ -540,9 +539,7 @@ fn write_f64_be(&mut self, val: f64) {
                 let sealed_count = sealed.len() as u32;
                 let has_dynamic = !dynamic.is_empty();
                 // bits: sealed_count[4+] | dynamic[3] | not_ext[2]=0 | inline_traits[1] | inline[0]
-                let flags = (sealed_count << 4)
-                    | (if has_dynamic { 0x08 } else { 0 })
-                    | 0x03; // inline traits + inline object (bits 0-1)
+                let flags = (sealed_count << 4) | (if has_dynamic { 0x08 } else { 0 }) | 0x03; // inline traits + inline object (bits 0-1)
                 self.write_u29(flags);
                 self.write_string(class);
                 for (name, _) in sealed {
@@ -638,7 +635,10 @@ impl<'a> Amf0Reader<'a> {
     fn read_string_long(&mut self) -> Result<String> {
         let len = self.read_u32_be()? as usize;
         if self.pos + len > self.data.len() {
-            return Err(format_err!("unexpected EOF reading long string at {}", self.pos));
+            return Err(format_err!(
+                "unexpected EOF reading long string at {}",
+                self.pos
+            ));
         }
         let s = String::from_utf8(self.data[self.pos..self.pos + len].to_vec())
             .map_err(|e| format!("invalid UTF-8 at {}: {e}", self.pos))?;
@@ -902,7 +902,8 @@ pub fn parse_sol(data: &[u8]) -> Result<SolFile> {
                     if term != 0x00 {
                         return Err(format_err!(
                             "expected AMF0 pair terminator 0x00, got 0x{:02x} after key '{}'",
-                            term, key
+                            term,
+                            key
                         ));
                     }
                 }
@@ -921,7 +922,8 @@ pub fn parse_sol(data: &[u8]) -> Result<SolFile> {
                     if term != 0x00 {
                         return Err(format_err!(
                             "expected AMF3 pair terminator 0x00, got 0x{:02x} after key '{}'",
-                            term, key
+                            term,
+                            key
                         ));
                     }
                 }
@@ -1031,7 +1033,10 @@ mod tests {
             other => panic!("expected foundMountain=Bool(false), got {:?}", other),
         }
 
-        eprintln!("Parsed {} key-value pairs from amf3-sample.sol", sol.pairs.len());
+        eprintln!(
+            "Parsed {} key-value pairs from amf3-sample.sol",
+            sol.pairs.len()
+        );
     }
 
     #[test]
@@ -1057,9 +1062,7 @@ mod tests {
 
     #[test]
     fn parse_amf0_sol_file() {
-        let data = std::fs::read(
-            "../test-data/amf0-options.sol",
-        );
+        let data = std::fs::read("../test-data/amf0-options.sol");
         if let Ok(data) = data {
             let sol = parse_sol(&data).expect("failed to parse AMF0 SOL");
             assert_eq!(sol.amf_version, 0);
@@ -1087,7 +1090,10 @@ mod tests {
                 assert_eq!(v1.to_json(), v2.to_json(), "mismatch at key '{k1}'");
             }
 
-            eprintln!("AMF0 test passed: {} pairs from amf0-options.sol", sol.pairs.len());
+            eprintln!(
+                "AMF0 test passed: {} pairs from amf0-options.sol",
+                sol.pairs.len()
+            );
         } else {
             eprintln!("Skipping AMF0 test (amf0-options.sol not found)");
         }
@@ -1095,14 +1101,16 @@ mod tests {
 
     #[test]
     fn parse_amf0_large_sol() {
-        let data = std::fs::read(
-            "../test-data/amf0-large.sol",
-        );
+        let data = std::fs::read("../test-data/amf0-large.sol");
         if let Ok(data) = data {
             let sol = parse_sol(&data).expect("failed to parse AMF0 save");
             assert_eq!(sol.amf_version, 0);
             assert!(!sol.pairs.is_empty());
-            eprintln!("AMF0 large test passed: {} pairs, {} bytes", sol.pairs.len(), data.len());
+            eprintln!(
+                "AMF0 large test passed: {} pairs, {} bytes",
+                sol.pairs.len(),
+                data.len()
+            );
 
             // Roundtrip
             let written = write_sol(&sol);
@@ -1115,7 +1123,9 @@ mod tests {
 
     #[test]
     fn u29_roundtrip() {
-        let test_values: &[u32] = &[0, 1, 0x7F, 0x80, 0x3FFF, 0x4000, 0x1FFFFF, 0x200000, 0x1FFFFFFF];
+        let test_values: &[u32] = &[
+            0, 1, 0x7F, 0x80, 0x3FFF, 0x4000, 0x1FFFFF, 0x200000, 0x1FFFFFFF,
+        ];
         for &val in test_values {
             let mut writer = AmfWriter::new();
             writer.write_u29(val);

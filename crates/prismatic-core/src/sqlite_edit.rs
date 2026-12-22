@@ -52,21 +52,34 @@ fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
 }
 
 /// Read `limit` rows of `table` starting at `offset`.
-pub fn query_table(db: &Path, table: &str, offset: usize, limit: usize) -> Result<TableQueryResult> {
+pub fn query_table(
+    db: &Path,
+    table: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<TableQueryResult> {
     let conn = Connection::open(db)?;
     let columns = table_columns(&conn, table)?;
     if columns.is_empty() {
         return Err(format!("Table '{table}' not found or has no columns").into());
     }
 
-    let total_rows: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM \"{}\"", table), [], |row| row.get(0))?;
+    let total_rows: i64 =
+        conn.query_row(&format!("SELECT COUNT(*) FROM \"{}\"", table), [], |row| {
+            row.get(0)
+        })?;
 
-    let sql = format!("SELECT rowid, * FROM \"{}\" LIMIT {} OFFSET {}", table, limit, offset);
+    let sql = format!(
+        "SELECT rowid, * FROM \"{}\" LIMIT {} OFFSET {}",
+        table, limit, offset
+    );
     let mut stmt = conn.prepare(&sql)?;
     let col_count = columns.len();
     let rows: Vec<TableRow> = stmt
         .query_map([], |row| {
-            let values = (0..=col_count).map(|i| sqlite_value_to_json(row, i)).collect();
+            let values = (0..=col_count)
+                .map(|i| sqlite_value_to_json(row, i))
+                .collect();
             Ok(TableRow { values })
         })?
         .filter_map(|r| r.ok())
@@ -95,7 +108,9 @@ pub fn update_rows(db: &Path, changes: &[CellChange]) -> Result<usize> {
             change.table, change.column
         );
         let rows = match &change.value {
-            serde_json::Value::Null => tx.execute(&sql, params![rusqlite::types::Null, change.rowid]),
+            serde_json::Value::Null => {
+                tx.execute(&sql, params![rusqlite::types::Null, change.rowid])
+            }
             serde_json::Value::Bool(b) => tx.execute(&sql, params![*b as i64, change.rowid]),
             serde_json::Value::Number(n) => {
                 if let Some(i) = n.as_i64() {
@@ -130,7 +145,10 @@ pub fn delete_rows(db: &Path, table: &str, rowids: &[i64]) -> Result<usize> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut deleted = 0usize;
     for rowid in rowids {
-        deleted += tx.execute(&format!("DELETE FROM \"{}\" WHERE rowid = ?1", table), params![rowid])?;
+        deleted += tx.execute(
+            &format!("DELETE FROM \"{}\" WHERE rowid = ?1", table),
+            params![rowid],
+        )?;
     }
     tx.commit()?;
     Ok(deleted)

@@ -150,7 +150,10 @@ mod tests {
     fn operations_need_a_game() {
         let session = Session::default();
         assert!(matches!(session.list_saves(), Err(CoreError::NoEngine)));
-        assert!(matches!(session.loaded_path(), Err(CoreError::NoSaveLoaded)));
+        assert!(matches!(
+            session.loaded_path(),
+            Err(CoreError::NoSaveLoaded)
+        ));
     }
 
     #[test]

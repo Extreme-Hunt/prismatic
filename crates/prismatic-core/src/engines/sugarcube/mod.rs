@@ -1,7 +1,7 @@
-use crate::error::{format_err, Result};
 use crate::engines::types::*;
 use crate::engines::utils::has_extension;
 use crate::engines::EnginePlugin;
+use crate::error::{format_err, Result};
 use std::path::Path;
 
 pub struct SugarCubePlugin;
@@ -26,9 +26,7 @@ impl EnginePlugin for SugarCubePlugin {
         if let Ok(entries) = std::fs::read_dir(game_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if has_extension(&path, "save")
-                    && is_sugarcube_save(&path)
-                {
+                if has_extension(&path, "save") && is_sugarcube_save(&path) {
                     return true;
                 }
             }
@@ -192,10 +190,7 @@ fn resolve_compressed(
     resolve_value(&serde_json::Value::Array(data.to_vec()), values)
 }
 
-fn resolve_value(
-    item: &serde_json::Value,
-    values: &[serde_json::Value],
-) -> serde_json::Value {
+fn resolve_value(item: &serde_json::Value, values: &[serde_json::Value]) -> serde_json::Value {
     match item {
         serde_json::Value::Number(n) => {
             if let Some(idx) = n.as_u64() {

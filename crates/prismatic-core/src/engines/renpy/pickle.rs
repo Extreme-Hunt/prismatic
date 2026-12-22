@@ -4,7 +4,7 @@
 //! with empty dicts, but RevertableList/RevertableSet are list/set subclasses
 //! that need APPENDS to work. This parser handles those types natively.
 
-use crate::error::{Result, format_err};
+use crate::error::{format_err, Result};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -103,10 +103,7 @@ impl PVal {
                     Ok(s) => Value::String(s),
                     Err(_) => Value::String(format!(
                         "b64:{}",
-                        base64::Engine::encode(
-                            &base64::engine::general_purpose::STANDARD,
-                            &b
-                        )
+                        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &b)
                     )),
                 }
             }
@@ -162,7 +159,6 @@ impl PVal {
             PVal::Global(name) => Value::String(format!("<global:{name}>")),
         }
     }
-
 }
 
 struct PickleVM<'a> {
@@ -251,7 +247,10 @@ impl<'a> PickleVM<'a> {
 
     fn read_bytes(&mut self, n: usize) -> Result<&'a [u8]> {
         if self.pos + n > self.data.len() {
-            return Err(format_err!("unexpected EOF reading {n} bytes at 0x{:X}", self.pos));
+            return Err(format_err!(
+                "unexpected EOF reading {n} bytes at 0x{:X}",
+                self.pos
+            ));
         }
         let slice = &self.data[self.pos..self.pos + n];
         self.pos += n;
@@ -612,7 +611,11 @@ impl<'a> PickleVM<'a> {
                 }
                 LONG_BINPUT => {
                     let idx = self.read_u32_le()?;
-                    let val = self.stack.last().ok_or("stack empty for LONG_BINPUT")?.clone();
+                    let val = self
+                        .stack
+                        .last()
+                        .ok_or("stack empty for LONG_BINPUT")?
+                        .clone();
                     self.memo.insert(idx, val);
                 }
                 MEMOIZE => {
@@ -622,12 +625,20 @@ impl<'a> PickleVM<'a> {
                 }
                 BINGET => {
                     let idx = self.read_u8()? as u32;
-                    let val = self.memo.get(&idx).ok_or_else(|| format!("memo key {idx} not found"))?.clone();
+                    let val = self
+                        .memo
+                        .get(&idx)
+                        .ok_or_else(|| format!("memo key {idx} not found"))?
+                        .clone();
                     self.stack.push(val);
                 }
                 LONG_BINGET => {
                     let idx = self.read_u32_le()?;
-                    let val = self.memo.get(&idx).ok_or_else(|| format!("memo key {idx} not found"))?.clone();
+                    let val = self
+                        .memo
+                        .get(&idx)
+                        .ok_or_else(|| format!("memo key {idx} not found"))?
+                        .clone();
                     self.stack.push(val);
                 }
 
@@ -674,7 +685,10 @@ impl<'a> PickleVM<'a> {
                     let args = self.pop()?;
                     let callable = self.pop()?;
                     match callable {
-                        PVal::Global(ref name) if name == "copyreg._reconstructor" || name == "copy_reg._reconstructor" => {
+                        PVal::Global(ref name)
+                            if name == "copyreg._reconstructor"
+                                || name == "copy_reg._reconstructor" =>
+                        {
                             // _reconstructor(cls, base, state)
                             // The result should be base-type instance
                             if let PVal::Tuple(ref items) = args {
@@ -685,12 +699,19 @@ impl<'a> PickleVM<'a> {
                                     };
                                     let base = &items[1];
                                     let instance = match base {
-                                        PVal::Global(n) if n.contains("list") => PVal::List(Vec::new()),
-                                        PVal::Global(n) if n.contains("dict") => PVal::Dict(Vec::new()),
-                                        PVal::Global(n) if n.contains("set") => PVal::Set(Vec::new()),
+                                        PVal::Global(n) if n.contains("list") => {
+                                            PVal::List(Vec::new())
+                                        }
+                                        PVal::Global(n) if n.contains("dict") => {
+                                            PVal::Dict(Vec::new())
+                                        }
+                                        PVal::Global(n) if n.contains("set") => {
+                                            PVal::Set(Vec::new())
+                                        }
                                         _ => PVal::Dict(Vec::new()),
                                     };
-                                    self.stack.push(PVal::Object(class_name, Box::new(instance)));
+                                    self.stack
+                                        .push(PVal::Object(class_name, Box::new(instance)));
                                 } else {
                                     self.stack.push(PVal::Dict(Vec::new()));
                                 }
@@ -751,21 +772,31 @@ impl<'a> PickleVM<'a> {
                 INST => {
                     let module_line = self.read_line()?;
                     let name_line = self.read_line()?;
-                    let module = std::str::from_utf8(module_line).unwrap_or("?").trim_end_matches('\r');
-                    let name = std::str::from_utf8(name_line).unwrap_or("?").trim_end_matches('\r');
+                    let module = std::str::from_utf8(module_line)
+                        .unwrap_or("?")
+                        .trim_end_matches('\r');
+                    let name = std::str::from_utf8(name_line)
+                        .unwrap_or("?")
+                        .trim_end_matches('\r');
                     let args = self.pop_mark()?;
                     let class_name = format!("{module}.{name}");
-                    self.stack.push(PVal::Object(class_name, Box::new(PVal::Tuple(args))));
+                    self.stack
+                        .push(PVal::Object(class_name, Box::new(PVal::Tuple(args))));
                 }
 
                 OBJ => {
                     let mut args = self.pop_mark()?;
-                    let cls = if !args.is_empty() { args.remove(0) } else { PVal::None };
+                    let cls = if !args.is_empty() {
+                        args.remove(0)
+                    } else {
+                        PVal::None
+                    };
                     let class_name = match cls {
                         PVal::Global(n) => n,
                         _ => "unknown".into(),
                     };
-                    self.stack.push(PVal::Object(class_name, Box::new(PVal::Tuple(args))));
+                    self.stack
+                        .push(PVal::Object(class_name, Box::new(PVal::Tuple(args))));
                 }
 
                 BINPERSID => {

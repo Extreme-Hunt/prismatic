@@ -1,14 +1,11 @@
-use crate::error::{format_err, Result};
 use crate::engines::types::NameMap;
+use crate::error::{format_err, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Find the data directory (www/data/ for MV, data/ for MZ)
 pub fn find_data_dir(game_dir: &Path) -> Result<PathBuf> {
-    let candidates = [
-        game_dir.join("www").join("data"),
-        game_dir.join("data"),
-    ];
+    let candidates = [game_dir.join("www").join("data"), game_dir.join("data")];
     for candidate in &candidates {
         if candidate.is_dir() {
             return Ok(candidate.clone());
@@ -18,8 +15,8 @@ pub fn find_data_dir(game_dir: &Path) -> Result<PathBuf> {
 }
 
 fn read_json(path: &Path) -> Result<serde_json::Value> {
-    let content = fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let content =
+        fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
     serde_json::from_str(&content)
         .map_err(|e| format_err!("Failed to parse {}: {e}", path.display()))
 }
@@ -67,9 +64,7 @@ pub fn resolve_names(game_dir: &Path) -> Result<NameMap> {
                     if item.is_null() {
                         continue;
                     }
-                    if let (Some(id), Some(name)) =
-                        (item["id"].as_u64(), item["name"].as_str())
-                    {
+                    if let (Some(id), Some(name)) = (item["id"].as_u64(), item["name"].as_str()) {
                         if !name.is_empty() {
                             map.insert(id as u32, name.to_string());
                         }

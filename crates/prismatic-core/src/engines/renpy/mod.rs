@@ -129,15 +129,16 @@ impl RenpyPlugin {
 
     /// Parse a .save ZIP file and extract the JSON metadata + raw log data
     fn parse_save_zip(save_path: &Path) -> Result<(serde_json::Value, serde_json::Value)> {
-        let file = fs::File::open(save_path)
-            .map_err(|e| format!("Failed to open save file: {e}"))?;
-        let mut archive = zip::ZipArchive::new(file)
-            .map_err(|e| format!("Failed to open ZIP archive: {e}"))?;
+        let file =
+            fs::File::open(save_path).map_err(|e| format!("Failed to open save file: {e}"))?;
+        let mut archive =
+            zip::ZipArchive::new(file).map_err(|e| format!("Failed to open ZIP archive: {e}"))?;
 
         // Read JSON metadata
         let metadata = if let Ok(mut entry) = archive.by_name("json") {
             let mut content = String::new();
-            entry.read_to_string(&mut content)
+            entry
+                .read_to_string(&mut content)
                 .map_err(|e| format!("Failed to read json entry: {e}"))?;
             serde_json::from_str(&content)
                 .unwrap_or(serde_json::Value::Object(serde_json::Map::new()))
@@ -148,7 +149,8 @@ impl RenpyPlugin {
         // Read log (pickle data) — attempt to deserialize with serde-pickle
         let log_data = if let Ok(mut entry) = archive.by_name("log") {
             let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes)
+            entry
+                .read_to_end(&mut bytes)
                 .map_err(|e| format!("Failed to read log entry: {e}"))?;
 
             // Parse pickle with our custom VM that handles Ren'Py types
@@ -172,7 +174,10 @@ impl RenpyPlugin {
         combined.insert("_metadata".into(), metadata);
         combined.insert("_save_data".into(), log_data);
 
-        Ok((serde_json::Value::Object(combined.clone()), serde_json::Value::Object(combined)))
+        Ok((
+            serde_json::Value::Object(combined.clone()),
+            serde_json::Value::Object(combined),
+        ))
     }
 
     /// Extract variables from the parsed save data
@@ -186,7 +191,12 @@ impl RenpyPlugin {
         let mut variables = Vec::new();
         let mut id = 0u32;
 
-        fn extract_from_object(obj: &serde_json::Map<String, serde_json::Value>, vars: &mut Vec<Variable>, id: &mut u32, prefix: &str) {
+        fn extract_from_object(
+            obj: &serde_json::Map<String, serde_json::Value>,
+            vars: &mut Vec<Variable>,
+            id: &mut u32,
+            prefix: &str,
+        ) {
             for (key, value) in obj {
                 // Skip internal Ren'Py keys
                 if key.starts_with("_") && !key.starts_with("_game") {
@@ -206,7 +216,11 @@ impl RenpyPlugin {
                             id: *id,
                             name: Some(name),
                             value: value.clone(),
-                            group: if prefix.is_empty() { None } else { Some(prefix.to_string()) },
+                            group: if prefix.is_empty() {
+                                None
+                            } else {
+                                Some(prefix.to_string())
+                            },
                         });
                         *id += 1;
                     }
@@ -267,11 +281,7 @@ impl EnginePlugin for RenpyPlugin {
             || Self::find_game_subdir(game_dir)
                 .read_dir()
                 .ok()
-                .map(|entries| {
-                    entries
-                        .flatten()
-                        .any(|e| has_extension(&e.path(), "rpa"))
-                })
+                .map(|entries| entries.flatten().any(|e| has_extension(&e.path(), "rpa")))
                 .unwrap_or(false)
     }
 
@@ -285,10 +295,16 @@ impl EnginePlugin for RenpyPlugin {
 
             for entry in entries.flatten() {
                 let path = entry.path();
-                let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
 
                 if name.ends_with(".save") {
-                    let meta = entry.metadata().map_err(|e| format!("Metadata error: {e}"))?;
+                    let meta = entry
+                        .metadata()
+                        .map_err(|e| format!("Metadata error: {e}"))?;
                     let modified = meta
                         .modified()
                         .ok()
@@ -331,11 +347,11 @@ impl EnginePlugin for RenpyPlugin {
         // The raw editor is the primary editing interface for Ren'Py
 
         // Read original ZIP to preserve screenshot and other entries
-        let original = fs::read(save_path)
-            .map_err(|e| format!("Failed to read original save: {e}"))?;
+        let original =
+            fs::read(save_path).map_err(|e| format!("Failed to read original save: {e}"))?;
         let cursor = std::io::Cursor::new(&original);
-        let mut archive = zip::ZipArchive::new(cursor)
-            .map_err(|e| format!("Failed to open ZIP: {e}"))?;
+        let mut archive =
+            zip::ZipArchive::new(cursor).map_err(|e| format!("Failed to open ZIP: {e}"))?;
 
         // Create new ZIP
         let mut buf = Vec::new();
@@ -345,7 +361,8 @@ impl EnginePlugin for RenpyPlugin {
 
             // Copy all entries except json (which we'll update with metadata)
             for i in 0..archive.len() {
-                let mut entry = archive.by_index(i)
+                let mut entry = archive
+                    .by_index(i)
                     .map_err(|e| format!("Failed to read ZIP entry: {e}"))?;
                 let name = entry
                     .name()
@@ -354,31 +371,37 @@ impl EnginePlugin for RenpyPlugin {
 
                 if name == "json" {
                     // Write updated metadata
-                    let metadata = data.raw.get("_metadata").unwrap_or(&serde_json::Value::Null);
+                    let metadata = data
+                        .raw
+                        .get("_metadata")
+                        .unwrap_or(&serde_json::Value::Null);
                     let json_bytes = serde_json::to_string(metadata)
                         .map_err(|e| format!("Failed to serialize metadata: {e}"))?;
-                    writer.start_file::<_, ()>("json", zip::write::SimpleFileOptions::default())
+                    writer
+                        .start_file::<_, ()>("json", zip::write::SimpleFileOptions::default())
                         .map_err(|e| format!("Failed to start zip entry: {e}"))?;
                     std::io::Write::write_all(&mut writer, json_bytes.as_bytes())
                         .map_err(|e| format!("Failed to write json entry: {e}"))?;
                 } else {
                     // Copy entry as-is
                     let mut content = Vec::new();
-                    entry.read_to_end(&mut content)
+                    entry
+                        .read_to_end(&mut content)
                         .map_err(|e| format!("Failed to read entry: {e}"))?;
-                    writer.start_file::<_, ()>(&name, zip::write::SimpleFileOptions::default())
+                    writer
+                        .start_file::<_, ()>(&name, zip::write::SimpleFileOptions::default())
                         .map_err(|e| format!("Failed to start zip entry: {e}"))?;
                     std::io::Write::write_all(&mut writer, &content)
                         .map_err(|e| format!("Failed to write entry: {e}"))?;
                 }
             }
 
-            writer.finish()
+            writer
+                .finish()
                 .map_err(|e| format!("Failed to finish ZIP: {e}"))?;
         }
 
-        fs::write(save_path, buf)
-            .map_err(|e| format!("Failed to write save file: {e}"))?;
+        fs::write(save_path, buf).map_err(|e| format!("Failed to write save file: {e}"))?;
         Ok(())
     }
 
@@ -413,8 +436,7 @@ init +1:
         config.console = True
 "#;
 
-        fs::write(&patch_path, content)
-            .map_err(|e| format!("Failed to write debug patch: {e}"))?;
+        fs::write(&patch_path, content).map_err(|e| format!("Failed to write debug patch: {e}"))?;
 
         Ok(PatchInfo {
             engine: "renpy".into(),

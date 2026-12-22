@@ -1,6 +1,6 @@
-use crate::error::Result;
 use crate::engines::types::*;
 use crate::engines::EnginePlugin;
+use crate::error::Result;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -85,11 +85,9 @@ impl SqlitePlugin {
             let columns = Self::get_columns(conn, &name)?;
 
             let row_count: i64 = conn
-                .query_row(
-                    &format!("SELECT COUNT(*) FROM \"{}\"", name),
-                    [],
-                    |row| row.get(0),
-                )
+                .query_row(&format!("SELECT COUNT(*) FROM \"{}\"", name), [], |row| {
+                    row.get(0)
+                })
                 .map_err(|e| format!("failed to count rows in {name}: {e}"))?;
 
             tables.push(TableMeta {

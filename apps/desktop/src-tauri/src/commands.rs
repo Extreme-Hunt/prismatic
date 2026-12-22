@@ -17,7 +17,10 @@ pub struct AppState {
 type CmdResult<T> = Result<T, String>;
 
 fn session<'a>(state: &'a State<'_, AppState>) -> CmdResult<MutexGuard<'a, Session>> {
-    state.session.lock().map_err(|e| format!("Lock poisoned: {e}"))
+    state
+        .session
+        .lock()
+        .map_err(|e| format!("Lock poisoned: {e}"))
 }
 
 fn err(e: prismatic_core::CoreError) -> String {
@@ -49,16 +52,24 @@ pub fn list_saves(state: State<AppState>) -> CmdResult<Vec<SaveFile>> {
 
 #[tauri::command]
 pub async fn load_save(state: State<'_, AppState>, save_path: String) -> CmdResult<SaveData> {
-    session(&state)?.load_save(Path::new(&save_path)).map_err(err)
+    session(&state)?
+        .load_save(Path::new(&save_path))
+        .map_err(err)
 }
 
 #[tauri::command]
 pub async fn compare_save(compare_path: String, state: State<'_, AppState>) -> CmdResult<SaveData> {
-    session(&state)?.parse_save(Path::new(&compare_path)).map_err(err)
+    session(&state)?
+        .parse_save(Path::new(&compare_path))
+        .map_err(err)
 }
 
 #[tauri::command]
-pub async fn save_file(state: State<'_, AppState>, save_path: String, data: SaveData) -> CmdResult<String> {
+pub async fn save_file(
+    state: State<'_, AppState>,
+    save_path: String,
+    data: SaveData,
+) -> CmdResult<String> {
     let backup = session(&state)?
         .write_save(Path::new(&save_path), &data)
         .map_err(err)?;
@@ -151,6 +162,10 @@ pub async fn insert_row(state: State<'_, AppState>, table_name: String) -> CmdRe
 }
 
 #[tauri::command]
-pub async fn delete_rows(state: State<'_, AppState>, table_name: String, rowids: Vec<i64>) -> CmdResult<usize> {
+pub async fn delete_rows(
+    state: State<'_, AppState>,
+    table_name: String,
+    rowids: Vec<i64>,
+) -> CmdResult<usize> {
     sqlite_edit::delete_rows(&loaded_db(&state)?, &table_name, &rowids).map_err(err)
 }

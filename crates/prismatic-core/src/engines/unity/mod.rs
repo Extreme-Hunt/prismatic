@@ -1,6 +1,6 @@
-use crate::error::{Result, format_err};
 use crate::engines::types::*;
 use crate::engines::EnginePlugin;
+use crate::error::{format_err, Result};
 use std::path::Path;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["json", "xml", "es3"];
@@ -95,8 +95,9 @@ impl EnginePlugin for UnityPlugin {
             .map_err(|e| format!("failed to read {}: {e}", save_path.display()))?;
 
         let raw: serde_json::Value = match ext.as_str() {
-            "json" => serde_json::from_str(&content)
-                .map_err(|e| format!("failed to parse JSON: {e}"))?,
+            "json" => {
+                serde_json::from_str(&content).map_err(|e| format!("failed to parse JSON: {e}"))?
+            }
             "xml" => xml_to_json(&content)?,
             "es3" => serde_json::from_str(&content).map_err(|_| {
                 "ES3 file appears to be encrypted. Encrypted ES3 files are not supported."
@@ -263,7 +264,11 @@ fn xml_to_json(xml_content: &str) -> Result<serde_json::Value> {
 }
 
 /// Insert a value into a map, converting to array if the key already exists.
-fn insert_into_map(map: &mut serde_json::Map<String, serde_json::Value>, key: &str, value: serde_json::Value) {
+fn insert_into_map(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    value: serde_json::Value,
+) {
     use serde_json::Value;
     if let Some(existing) = map.get_mut(key) {
         match existing {

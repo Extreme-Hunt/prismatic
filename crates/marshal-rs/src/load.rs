@@ -1,12 +1,12 @@
 //! Utilities for serializing Marshal byte streams to JSON.
 
 use crate::{
-    VALUE_INSTANCE_COUNTER,
     constants::{
-        Constants, DEFAULT_SYMBOL, MARSHAL_VERSION, NON_UTF8_ENCODING_SYMBOL,
-        NUMBER_PADDING, UTF8_ENCODING_SYMBOL,
+        Constants, DEFAULT_SYMBOL, MARSHAL_VERSION, NON_UTF8_ENCODING_SYMBOL, NUMBER_PADDING,
+        UTF8_ENCODING_SYMBOL,
     },
     types::{HashMap, Object, SafeCell, Value, ValueType},
+    VALUE_INSTANCE_COUNTER,
 };
 use encoding_rs::{Encoding, UTF_8};
 use num_bigint::BigInt;
@@ -124,8 +124,7 @@ impl<'a> Loader<'a> {
             -4..=4 => {
                 let size = int_size.unsigned_abs() as usize;
                 let bytes: &[u8] = self.read_bytes(size)?;
-                let mut int_buffer: [u8; 4] =
-                    [if int_size < 0 { 255u8 } else { 0u8 }; 4];
+                let mut int_buffer: [u8; 4] = [if int_size < 0 { 255u8 } else { 0u8 }; 4];
 
                 int_buffer[..size].copy_from_slice(&bytes[..size]);
                 i32::from_le_bytes(int_buffer)
@@ -302,8 +301,7 @@ impl<'a> Loader<'a> {
             "inf" | "-inf" | "nan" => float_string,
             _ => {
                 let float_string_bytes = float_string.as_bytes();
-                let float_end =
-                    float_string_bytes.iter().rposition(u8::is_ascii_digit);
+                let float_end = float_string_bytes.iter().rposition(u8::is_ascii_digit);
 
                 if let Some(end) = float_end {
                     &float_string[..=end]
@@ -319,10 +317,7 @@ impl<'a> Loader<'a> {
     }
 
     #[inline]
-    fn read_hashmap(
-        &mut self,
-        has_default_value: bool,
-    ) -> Result<ValueRc, LoadError> {
+    fn read_hashmap(&mut self, has_default_value: bool) -> Result<ValueRc, LoadError> {
         let hashmap_size = self.read_int()?;
         let hashmap_rc = value_rc!(Value::null());
         self.objects.push(hashmap_rc.clone());
@@ -448,18 +443,14 @@ impl<'a> Loader<'a> {
         }
 
         let mut struct_object = Value::rstruct(struct_map);
-        struct_object
-            .set_class(struct_class.get().as_str().unwrap().to_owned());
+        struct_object.set_class(struct_class.get().as_str().unwrap().to_owned());
         *struct_rc.get() = struct_object;
 
         Ok(struct_rc)
     }
 
     #[inline]
-    fn read_data(
-        &mut self,
-        structure_type: Constants,
-    ) -> Result<ValueRc, LoadError> {
+    fn read_data(&mut self, structure_type: Constants) -> Result<ValueRc, LoadError> {
         let data_class = self.read_next()?;
         let data_rc = value_rc!(Value::null());
         self.objects.push(data_rc.clone());
@@ -584,8 +575,7 @@ impl<'a> Loader<'a> {
         self.byte_position = 0;
 
         // We just cleared all of the references to this Rc, and can safely unsafely unwrap
-        let json =
-            unsafe { Rc::try_unwrap(json).unwrap_unchecked() }.into_inner();
+        let json = unsafe { Rc::try_unwrap(json).unwrap_unchecked() }.into_inner();
         Ok(json)
     }
 }
@@ -626,10 +616,7 @@ impl Default for Loader<'_> {
 /// assert_eq!(json, Value::null());
 /// ```
 #[inline]
-pub fn load(
-    buffer: &[u8],
-    instance_var_prefix: Option<&str>,
-) -> Result<Value, LoadError> {
+pub fn load(buffer: &[u8], instance_var_prefix: Option<&str>) -> Result<Value, LoadError> {
     let mut loader = Loader::new();
 
     if let Some(prefix) = instance_var_prefix {
@@ -669,10 +656,7 @@ pub fn load(
 /// assert_eq!(json, Value::null());
 /// ```
 #[inline]
-pub fn load_utf8(
-    buffer: &[u8],
-    instance_var_prefix: Option<&str>,
-) -> Result<Value, LoadError> {
+pub fn load_utf8(buffer: &[u8], instance_var_prefix: Option<&str>) -> Result<Value, LoadError> {
     let mut loader = Loader::new();
     loader.set_string_mode(StringMode::UTF8);
 
@@ -713,10 +697,7 @@ pub fn load_utf8(
 /// assert_eq!(json, Value::null());
 /// ```
 #[inline]
-pub fn load_binary(
-    buffer: &[u8],
-    instance_var_prefix: Option<&str>,
-) -> Result<Value, LoadError> {
+pub fn load_binary(buffer: &[u8], instance_var_prefix: Option<&str>) -> Result<Value, LoadError> {
     let mut loader = Loader::new();
     loader.set_string_mode(StringMode::Binary);
 

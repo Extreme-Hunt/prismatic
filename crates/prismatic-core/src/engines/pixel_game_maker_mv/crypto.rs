@@ -1,13 +1,12 @@
 use crate::error::Result;
-use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use twofish::Twofish;
+use base64::Engine as _;
 use twofish::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
+use twofish::Twofish;
 
 /// Fixed IV for all PGMMV encryption
 const PGMM_IV: [u8; 16] = [
-    0xA0, 0x47, 0xE9, 0x3D, 0x23, 0x0A, 0x4C, 0x62,
-    0xA7, 0x44, 0xB1, 0xA4, 0xEE, 0x85, 0x7F, 0xBA,
+    0xA0, 0x47, 0xE9, 0x3D, 0x23, 0x0A, 0x4C, 0x62, 0xA7, 0x44, 0xB1, 0xA4, 0xEE, 0x85, 0x7F, 0xBA,
 ];
 
 /// Rotate bytes left by n positions
@@ -63,7 +62,11 @@ fn derive_subkey(key: &[u8], plaintext_len: usize) -> Vec<u8> {
     // Encode plaintext length as little-endian 8 bytes, strip trailing nulls
     let ptl_bytes_full = (plaintext_len as u64).to_le_bytes();
     let ptl_bytes: Vec<u8> = {
-        let last_nonzero = ptl_bytes_full.iter().rposition(|&b| b != 0).map(|p| p + 1).unwrap_or(1);
+        let last_nonzero = ptl_bytes_full
+            .iter()
+            .rposition(|&b| b != 0)
+            .map(|p| p + 1)
+            .unwrap_or(1);
         ptl_bytes_full[..last_nonzero].to_vec()
     };
 
@@ -162,14 +165,13 @@ fn cbc_encrypt(cipher: &CipherMode, iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> 
 pub fn load_key(info_json_path: &std::path::Path) -> Result<Vec<u8>> {
     let content = std::fs::read_to_string(info_json_path)
         .map_err(|e| format!("Failed to read info.json: {e}"))?;
-    let info: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|e| format!("Failed to parse info.json: {e}"))?;
+    let info: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse info.json: {e}"))?;
 
-    let key_b64 = info["key"]
-        .as_str()
-        .ok_or("No 'key' field in info.json")?;
+    let key_b64 = info["key"].as_str().ok_or("No 'key' field in info.json")?;
 
-    let encrypted_key = BASE64.decode(key_b64)
+    let encrypted_key = BASE64
+        .decode(key_b64)
         .map_err(|e| format!("Failed to base64 decode key: {e}"))?;
 
     // Always use Weakfish to decrypt the key itself
@@ -177,7 +179,8 @@ pub fn load_key(info_json_path: &std::path::Path) -> Result<Vec<u8>> {
     let decrypted = cbc_decrypt(&cipher, &PGMM_IV, &encrypted_key)?;
 
     // Strip trailing nulls
-    let key = decrypted.into_iter()
+    let key = decrypted
+        .into_iter()
         .rev()
         .skip_while(|&b| b == 0)
         .collect::<Vec<_>>()

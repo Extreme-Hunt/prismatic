@@ -32,8 +32,7 @@ impl PgmmvPlugin {
         if !path.exists() {
             return Err("project.json not found".into());
         }
-        let data = fs::read(&path)
-            .map_err(|e| format!("Failed to read project.json: {e}"))?;
+        let data = fs::read(&path).map_err(|e| format!("Failed to read project.json: {e}"))?;
         let decrypted = crypto::decrypt_resource(&data, key)?;
         let json_str = String::from_utf8(decrypted)
             .map_err(|e| format!("project.json is not valid UTF-8: {e}"))?;
@@ -92,8 +91,16 @@ impl PgmmvPlugin {
         }
 
         (
-            if variables.is_empty() { None } else { Some(variables) },
-            if switches.is_empty() { None } else { Some(switches) },
+            if variables.is_empty() {
+                None
+            } else {
+                Some(variables)
+            },
+            if switches.is_empty() {
+                None
+            } else {
+                Some(switches)
+            },
             custom,
         )
     }
@@ -103,7 +110,10 @@ impl PgmmvPlugin {
         if let Some(play_data) = raw.get_mut("playData") {
             // Apply variables
             if let Some(ref variables) = data.variables {
-                if let Some(var_list) = play_data.get_mut("variableList").and_then(|v| v.as_array_mut()) {
+                if let Some(var_list) = play_data
+                    .get_mut("variableList")
+                    .and_then(|v| v.as_array_mut())
+                {
                     for var in variables {
                         if (var.id as usize) < var_list.len() {
                             var_list[var.id as usize] = var.value.clone();
@@ -114,7 +124,10 @@ impl PgmmvPlugin {
 
             // Apply switches
             if let Some(ref switches) = data.switches {
-                if let Some(sw_list) = play_data.get_mut("switchList").and_then(|v| v.as_array_mut()) {
+                if let Some(sw_list) = play_data
+                    .get_mut("switchList")
+                    .and_then(|v| v.as_array_mut())
+                {
                     for sw in switches {
                         if (sw.id as usize) < sw_list.len() {
                             sw_list[sw.id as usize] = serde_json::json!(sw.value);
@@ -155,16 +168,21 @@ impl EnginePlugin for PgmmvPlugin {
         }
 
         let mut saves = Vec::new();
-        let entries = fs::read_dir(&save_dir)
-            .map_err(|e| format!("Failed to read save directory: {e}"))?;
+        let entries =
+            fs::read_dir(&save_dir).map_err(|e| format!("Failed to read save directory: {e}"))?;
 
         for entry in entries {
             let entry = entry.map_err(|e| format!("Failed to read entry: {e}"))?;
             let path = entry.path();
-            if has_extension(&path, "json") || path.extension().is_none()
-            {
-                let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                let meta = entry.metadata().map_err(|e| format!("Metadata error: {e}"))?;
+            if has_extension(&path, "json") || path.extension().is_none() {
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                let meta = entry
+                    .metadata()
+                    .map_err(|e| format!("Metadata error: {e}"))?;
                 let modified = meta
                     .modified()
                     .ok()
@@ -186,8 +204,7 @@ impl EnginePlugin for PgmmvPlugin {
 
     fn parse_save(&self, save_path: &Path, game_dir: &Path) -> Result<SaveData> {
         let key = Self::load_key(game_dir)?;
-        let data = fs::read(save_path)
-            .map_err(|e| format!("Failed to read save file: {e}"))?;
+        let data = fs::read(save_path).map_err(|e| format!("Failed to read save file: {e}"))?;
         let decrypted = crypto::decrypt_resource(&data, &key)?;
         let json_str = String::from_utf8(decrypted)
             .map_err(|e| format!("Save file is not valid UTF-8: {e}"))?;
@@ -196,7 +213,12 @@ impl EnginePlugin for PgmmvPlugin {
 
         // Skip inline name resolution if project.json is very large (>10MB)
         // to avoid freezing the UI. Names will be resolved separately.
-        let name_map = if Self::project_json_path(game_dir).metadata().map(|m| m.len()).unwrap_or(0) > 10_000_000 {
+        let name_map = if Self::project_json_path(game_dir)
+            .metadata()
+            .map(|m| m.len())
+            .unwrap_or(0)
+            > 10_000_000
+        {
             NameMap::default()
         } else {
             self.resolve_names(game_dir).unwrap_or_default()
@@ -229,8 +251,7 @@ impl EnginePlugin for PgmmvPlugin {
             .into_bytes();
 
         let encrypted = crypto::encrypt_resource(&json_bytes, &key)?;
-        fs::write(save_path, encrypted)
-            .map_err(|e| format!("Failed to write save file: {e}"))?;
+        fs::write(save_path, encrypted).map_err(|e| format!("Failed to write save file: {e}"))?;
         Ok(())
     }
 

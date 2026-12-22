@@ -3,8 +3,8 @@
 //! The VariableDatabase stores all game variables organized into "types" (tables),
 //! each containing entries (rows) with fields that are either integers or strings.
 
-use crate::error::Result;
 use super::reader::FileWalker;
+use crate::error::Result;
 
 // ---------------------------------------------------------------------------
 // Data structures
@@ -217,7 +217,7 @@ mod tests {
             0x01, 0x00, 0x00, 0x00, // type_data_count = 1
             0x2A, 0x00, 0x00, 0x00, // int field = 42
             0x03, 0x00, 0x00, 0x00, // string len = 3
-            0x41, 0x42, 0x00,       // "AB\0"
+            0x41, 0x42, 0x00, // "AB\0"
         ];
         let mut walker = FileWalker::new(&data);
         let vtype = VarType::parse(&mut walker).unwrap();
@@ -242,7 +242,7 @@ mod tests {
     fn vardb_roundtrip() {
         // Full VarDB: unknown_flag=0, type_count=1, one simple type
         let data: Vec<u8> = vec![
-            0x00,                   // unknown_flag
+            0x00, // unknown_flag
             0x01, 0x00, 0x00, 0x00, // type_count = 1
             0x01, 0x00, 0x00, 0x00, // type_unknown = 1 (1 int field)
             0x02, 0x00, 0x00, 0x00, // type_data_count = 2

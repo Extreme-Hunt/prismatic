@@ -1,9 +1,9 @@
 use crate::VALUE_INSTANCE_COUNTER;
 use bitflags::bitflags;
 use gxhash::GxBuildHasher;
-use indexmap::{IndexMap, map::Entry};
+use indexmap::{map::Entry, IndexMap};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Number, from_str, to_string, to_string_pretty};
+use serde_json::{from_str, to_string, to_string_pretty, Number};
 use std::{
     cell::UnsafeCell,
     fmt::Display,
@@ -890,12 +890,12 @@ impl From<serde_json::Value> for Value {
                     Value::float(num.as_f64().unwrap().to_string())
                 }
             }
-            serde_json::Value::Array(arr) => Value::array(
-                arr.into_iter().map(Value::from).collect::<Vec<_>>(),
-            ),
-            serde_json::Value::Object(obj) => Value::object(
-                obj.into_iter().map(|(k, v)| (k, Value::from(v))).collect(),
-            ),
+            serde_json::Value::Array(arr) => {
+                Value::array(arr.into_iter().map(Value::from).collect::<Vec<_>>())
+            }
+            serde_json::Value::Object(obj) => {
+                Value::object(obj.into_iter().map(|(k, v)| (k, Value::from(v))).collect())
+            }
         }
     }
 }
@@ -912,9 +912,9 @@ impl From<Value> for serde_json::Value {
                     .map_or(serde_json::Value::Null, serde_json::Value::Number),
                 Err(_) => serde_json::Value::Null,
             },
-            ValueType::Array(arr) => serde_json::Value::Array(
-                arr.into_iter().map(serde_json::Value::from).collect(),
-            ),
+            ValueType::Array(arr) => {
+                serde_json::Value::Array(arr.into_iter().map(serde_json::Value::from).collect())
+            }
             ValueType::Object(obj) => serde_json::Value::Object(
                 obj.0
                     .into_iter()
@@ -994,9 +994,9 @@ impl Serialize for Value {
                     arr.iter().map(|v| serde_json::Value::from(*v)).collect(),
                 ),
 
-                ValueType::Array(arr) => serde_json::Value::Array(
-                    arr.iter().map(to_serializable_value).collect(),
-                ),
+                ValueType::Array(arr) => {
+                    serde_json::Value::Array(arr.iter().map(to_serializable_value).collect())
+                }
 
                 ValueType::Object(obj) => {
                     let map = obj
@@ -1007,13 +1007,11 @@ impl Serialize for Value {
                 }
 
                 ValueType::HashMap(map) | ValueType::Struct(map) => {
-                    let mut serialized_map =
-                        serde_json::Map::with_capacity(map.len());
+                    let mut serialized_map = serde_json::Map::with_capacity(map.len());
                     for (k, v) in map.iter() {
                         let key_value = to_serializable_value(k);
                         let key_string = to_string(&key_value).unwrap();
-                        serialized_map
-                            .insert(key_string, to_serializable_value(v));
+                        serialized_map.insert(key_string, to_serializable_value(v));
                     }
                     serde_json::Value::Object(serialized_map)
                 }
@@ -1047,17 +1045,13 @@ impl Serialize for Value {
             if !value.flags.is_empty() {
                 container_object.insert(
                     "__flags".to_owned(),
-                    serde_json::Value::Number(Number::from(u64::from(
-                        value.flags.bits(),
-                    ))),
+                    serde_json::Value::Number(Number::from(u64::from(value.flags.bits()))),
                 );
             }
 
             container_object.insert(
                 "__type".to_owned(),
-                serde_json::Value::Number(Number::from(u64::from(
-                    value.value_type(),
-                ))),
+                serde_json::Value::Number(Number::from(u64::from(value.value_type()))),
             );
 
             serde_json::Value::Object(container_object)
@@ -1108,9 +1102,7 @@ impl<'de> Deserialize<'de> for Value {
             }
         }
 
-        fn from_serializable_value(
-            value: &serde_json::Value,
-        ) -> Result<Value, String> {
+        fn from_serializable_value(value: &serde_json::Value) -> Result<Value, String> {
             if !value.is_object() {
                 if let Some(v) = decode_plain(value) {
                     return Ok(v);
@@ -1118,13 +1110,12 @@ impl<'de> Deserialize<'de> for Value {
                 return Err("Invalid plain value type".into());
             }
 
-            let obj =
-                value.as_object().ok_or("Expected an object for Value")?;
+            let obj = value.as_object().ok_or("Expected an object for Value")?;
 
-            let id =
-                obj.get("__id")
-                    .and_then(serde_json::Value::as_u64)
-                    .ok_or("Missing or invalid __id")? as usize;
+            let id = obj
+                .get("__id")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or("Missing or invalid __id")? as usize;
 
             let value_type = obj
                 .get("__type")
@@ -1139,25 +1130,24 @@ impl<'de> Deserialize<'de> for Value {
                 .unwrap_or("")
                 .to_owned();
 
-            let extensions = obj
-                .get("__extensions")
-                .and_then(|v| v.as_array())
-                .map_or(Ok(vec![]), |arr| {
-                    arr.iter()
-                        .map(|x| {
-                            x.as_str()
-                                .map(ToString::to_string)
-                                .ok_or("Invalid extension")
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                })?;
+            let extensions =
+                obj.get("__extensions")
+                    .and_then(|v| v.as_array())
+                    .map_or(Ok(vec![]), |arr| {
+                        arr.iter()
+                            .map(|x| {
+                                x.as_str()
+                                    .map(ToString::to_string)
+                                    .ok_or("Invalid extension")
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    })?;
 
             let flags = obj
                 .get("__flags")
                 .and_then(serde_json::Value::as_u64)
                 .map_or(Ok(ValueFlags::empty()), |bits| {
-                    ValueFlags::from_bits(bits as u8)
-                        .ok_or("Invalid flags value")
+                    ValueFlags::from_bits(bits as u8).ok_or("Invalid flags value")
                 })?;
 
             let value = match value_type {
@@ -1192,9 +1182,7 @@ impl<'de> Deserialize<'de> for Value {
                         .as_object()
                         .unwrap()
                         .iter()
-                        .map(|(k, v)| {
-                            from_serializable_value(v).map(|uv| (k.clone(), uv))
-                        })
+                        .map(|(k, v)| from_serializable_value(v).map(|uv| (k.clone(), uv)))
                         .collect::<Result<_, _>>()?;
                     ValueType::Object(parsed)
                 }
@@ -1207,10 +1195,8 @@ impl<'de> Deserialize<'de> for Value {
                         .iter()
                         .map(|(k, v)| {
                             from_serializable_value(v).map(|uv| {
-                                let key_val = from_serializable_value(
-                                    &from_str(k).unwrap(),
-                                )
-                                .unwrap();
+                                let key_val =
+                                    from_serializable_value(&from_str(k).unwrap()).unwrap();
                                 (key_val, uv)
                             })
                         })

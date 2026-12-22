@@ -23,11 +23,7 @@ const DECRYPT_PASSES: [(usize, usize); 3] = [
 ];
 
 /// Encrypt passes are the reverse order of decrypt passes.
-const ENCRYPT_PASSES: [(usize, usize); 3] = [
-    (0x09, 5),
-    (0x03, 2),
-    (0x00, 1),
-];
+const ENCRYPT_PASSES: [(usize, usize); 3] = [(0x09, 5), (0x03, 2), (0x00, 1)];
 
 const DATA_OFFSET: usize = 0x14;
 

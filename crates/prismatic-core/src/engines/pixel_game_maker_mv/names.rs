@@ -18,7 +18,11 @@ pub fn resolve_names_from_project(project: &serde_json::Value) -> NameMap {
     if let Some(obj_list) = project.get("objectList").and_then(|v| v.as_array()) {
         for obj in obj_list {
             let obj_id = obj.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-            let obj_name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let obj_name = obj
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
 
             if !obj_name.is_empty() {
                 names.actors.insert(obj_id, obj_name.clone());
@@ -38,7 +42,9 @@ pub fn resolve_names_from_project(project: &serde_json::Value) -> NameMap {
                 let mut obj_switches = std::collections::HashMap::new();
                 extract_named_entries(sw_list, &mut obj_switches);
                 if !obj_switches.is_empty() {
-                    names.custom.insert(format!("obj_{obj_id}_switches"), obj_switches);
+                    names
+                        .custom
+                        .insert(format!("obj_{obj_id}_switches"), obj_switches);
                 }
             }
         }
@@ -47,7 +53,10 @@ pub fn resolve_names_from_project(project: &serde_json::Value) -> NameMap {
     names
 }
 
-fn extract_named_entries(list: &[serde_json::Value], map: &mut std::collections::HashMap<u32, String>) {
+fn extract_named_entries(
+    list: &[serde_json::Value],
+    map: &mut std::collections::HashMap<u32, String>,
+) {
     for entry in list {
         if let (Some(id), Some(name)) = (
             entry.get("id").and_then(|v| v.as_u64()),

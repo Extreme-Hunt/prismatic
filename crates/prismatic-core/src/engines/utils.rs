@@ -40,14 +40,20 @@ mod tests {
         // RFC3339 strings contain a "T" separator between date and time
         // and a timezone offset (e.g. "+00:00" or "-05:00" or "Z").
         let result = format_modified_time(SystemTime::UNIX_EPOCH);
-        assert!(result.contains('T'), "expected RFC3339 'T' separator, got: {result}");
+        assert!(
+            result.contains('T'),
+            "expected RFC3339 'T' separator, got: {result}"
+        );
         // A timezone offset contains ':' (e.g. "+00:00") or ends with 'Z'
         let has_tz = result.ends_with('Z') || result.contains('+') || {
             // negative offsets appear as "-HH:MM" at the tail
             let tail = &result[result.len().saturating_sub(6)..];
             tail.starts_with('-') && tail.contains(':')
         };
-        assert!(has_tz, "expected timezone offset in RFC3339 output, got: {result}");
+        assert!(
+            has_tz,
+            "expected timezone offset in RFC3339 output, got: {result}"
+        );
     }
 
     #[test]
@@ -61,7 +67,10 @@ mod tests {
         let result = format_modified_time(SystemTime::UNIX_EPOCH);
         // The epoch is 1970-01-01; the date portion must start with "1970-01-01"
         // (local time may shift the clock, but the string must be a valid date)
-        assert!(!result.is_empty(), "epoch should produce a non-empty string");
+        assert!(
+            !result.is_empty(),
+            "epoch should produce a non-empty string"
+        );
         // Ensure it parses back as a valid RFC3339 timestamp
         chrono::DateTime::parse_from_rfc3339(&result)
             .expect("epoch string should be valid RFC3339");

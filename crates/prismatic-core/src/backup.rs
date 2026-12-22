@@ -15,8 +15,7 @@ impl BackupManager {
         }
 
         let backup_dir = Self::backup_dir_for(save_path)?;
-        fs::create_dir_all(&backup_dir)
-            .map_err(|e| format!("Failed to create backup dir: {e}"))?;
+        fs::create_dir_all(&backup_dir).map_err(|e| format!("Failed to create backup dir: {e}"))?;
 
         let file_name = save_path
             .file_name()
@@ -26,8 +25,7 @@ impl BackupManager {
         let backup_name = format!("{file_name}_{timestamp}");
         let backup_path = backup_dir.join(&backup_name);
 
-        fs::copy(save_path, &backup_path)
-            .map_err(|e| format!("Failed to create backup: {e}"))?;
+        fs::copy(save_path, &backup_path).map_err(|e| format!("Failed to create backup: {e}"))?;
 
         Self::prune_old_backups(&backup_dir, &file_name)?;
 
@@ -77,8 +75,7 @@ impl BackupManager {
         if save_path.exists() {
             Self::create_backup(save_path)?;
         }
-        fs::copy(backup_path, save_path)
-            .map_err(|e| format!("Failed to restore backup: {e}"))?;
+        fs::copy(backup_path, save_path).map_err(|e| format!("Failed to restore backup: {e}"))?;
         Ok(())
     }
 
@@ -126,8 +123,7 @@ mod tests {
     /// Creates a unique temp directory for a test and returns its path.
     /// The caller is responsible for removing it when done.
     fn make_test_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("backup_test_{}_{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!("backup_test_{}_{}", name, std::process::id()));
         fs::create_dir_all(&dir).expect("failed to create test dir");
         dir
     }
@@ -149,8 +145,8 @@ mod tests {
         let save_path = dir.join("save.dat");
         write_file(&save_path, b"save data");
 
-        let backup_path = BackupManager::create_backup(&save_path)
-            .expect("create_backup should succeed");
+        let backup_path =
+            BackupManager::create_backup(&save_path).expect("create_backup should succeed");
 
         assert!(backup_path.exists(), "backup file should exist on disk");
 
@@ -171,7 +167,10 @@ mod tests {
         );
 
         let contents = fs::read(&backup_path).expect("should be able to read backup");
-        assert_eq!(contents, b"save data", "backup contents should match original");
+        assert_eq!(
+            contents, b"save data",
+            "backup contents should match original"
+        );
 
         fs::remove_dir_all(&dir).ok();
     }
@@ -207,7 +206,11 @@ mod tests {
 
         // Create three backup files with artificially separated modified times
         // so that filesystem resolution is not an issue.
-        let names = ["save.dat_20240101_120000", "save.dat_20240102_120000", "save.dat_20240103_120000"];
+        let names = [
+            "save.dat_20240101_120000",
+            "save.dat_20240102_120000",
+            "save.dat_20240103_120000",
+        ];
         let base_time = SystemTime::now() - Duration::from_secs(60);
 
         for (i, name) in names.iter().enumerate() {
@@ -221,8 +224,7 @@ mod tests {
         let save_path = dir.join("save.dat");
         write_file(&save_path, b"current");
 
-        let entries = BackupManager::list_backups(&save_path)
-            .expect("list_backups should succeed");
+        let entries = BackupManager::list_backups(&save_path).expect("list_backups should succeed");
 
         assert_eq!(entries.len(), 3, "should find all 3 backup files");
 
@@ -258,7 +260,10 @@ mod tests {
         let entries = BackupManager::list_backups(&save_path)
             .expect("list_backups should succeed even when backup dir is absent");
 
-        assert!(entries.is_empty(), "should return empty vec when no backups exist");
+        assert!(
+            entries.is_empty(),
+            "should return empty vec when no backups exist"
+        );
 
         fs::remove_dir_all(&dir).ok();
     }
@@ -282,7 +287,10 @@ mod tests {
             .expect("restore_backup should succeed");
 
         let restored = fs::read(&save_path).expect("save file should exist after restore");
-        assert_eq!(restored, b"old save data", "save file should contain the backup's content");
+        assert_eq!(
+            restored, b"old save data",
+            "save file should contain the backup's content"
+        );
 
         fs::remove_dir_all(&dir).ok();
     }
@@ -309,8 +317,7 @@ mod tests {
         }
 
         // The test module is inside backup.rs so it can call the private method directly.
-        BackupManager::prune_old_backups(&backup_dir, "save.dat")
-            .expect("prune should succeed");
+        BackupManager::prune_old_backups(&backup_dir, "save.dat").expect("prune should succeed");
 
         let remaining: Vec<_> = fs::read_dir(&backup_dir)
             .unwrap()
@@ -344,8 +351,7 @@ mod tests {
             fs::write(&path, b"x").unwrap();
         }
 
-        BackupManager::prune_old_backups(&backup_dir, "save.dat")
-            .expect("prune should succeed");
+        BackupManager::prune_old_backups(&backup_dir, "save.dat").expect("prune should succeed");
 
         let remaining: Vec<_> = fs::read_dir(&backup_dir)
             .unwrap()
@@ -370,8 +376,9 @@ mod tests {
         // We use std::fs::File + set_modified where available.
         // On Windows this requires the `set_modified` stabilised in Rust 1.75.
         // Fall back gracefully: if it errors, we skip the ordering guarantee.
-        let _ = fs::File::options().write(true).open(path).and_then(|f| {
-            f.set_modified(time)
-        });
+        let _ = fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_modified(time));
     }
 }

@@ -11,7 +11,11 @@ pub struct DiffEntry {
 /// Compare two JSON trees and list every leaf that was added, removed or
 /// changed. Paths use `.` for object keys and `[i]` for array indexes,
 /// prefixed by `path` (pass `""` for the root).
-pub fn compute_diff(old: &serde_json::Value, new: &serde_json::Value, path: &str) -> Vec<DiffEntry> {
+pub fn compute_diff(
+    old: &serde_json::Value,
+    new: &serde_json::Value,
+    path: &str,
+) -> Vec<DiffEntry> {
     fn child_path(parent: &str, key: &str) -> String {
         if parent.is_empty() {
             key.to_string()

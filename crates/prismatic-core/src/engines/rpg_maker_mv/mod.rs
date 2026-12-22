@@ -24,7 +24,8 @@ pub struct RpgMakerMvPlugin;
 /// Unwrap RPG Maker MV's serialized array format.
 /// Arrays may be plain JSON arrays OR wrapped as `{"@c": N, "@a": [...]}`.
 fn unwrap_array(val: &serde_json::Value) -> Option<&Vec<serde_json::Value>> {
-    val.as_array().or_else(|| val.get(ARRAY_WRAPPER).and_then(|a| a.as_array()))
+    val.as_array()
+        .or_else(|| val.get(ARRAY_WRAPPER).and_then(|a| a.as_array()))
 }
 
 /// Mutable version of unwrap_array.
@@ -39,10 +40,7 @@ fn unwrap_array_mut(val: &mut serde_json::Value) -> Option<&mut Vec<serde_json::
 impl RpgMakerMvPlugin {
     /// Find the save directory (www/save/ for MV, save/ for MZ)
     fn find_save_dir(game_dir: &Path) -> Result<PathBuf> {
-        let candidates = [
-            game_dir.join("www").join("save"),
-            game_dir.join("save"),
-        ];
+        let candidates = [game_dir.join("www").join("save"), game_dir.join("save")];
         for candidate in &candidates {
             if candidate.is_dir() {
                 return Ok(candidate.clone());
@@ -109,10 +107,16 @@ impl RpgMakerMvPlugin {
                 .unwrap_or("Unknown")
                 .to_string();
 
-            let class_id = actor_val.get("_classId").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let class_id = actor_val
+                .get("_classId")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
             let class_name = names.classes.get(&class_id).cloned();
 
-            let level = actor_val.get("_level").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let level = actor_val
+                .get("_level")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1) as u32;
 
             let exp = actor_val
                 .get("_exp")
@@ -135,9 +139,24 @@ impl RpgMakerMvPlugin {
             let param_keys = ["mhp", "mmp", "atk", "def", "mat", "mdf", "agi", "luk"];
 
             let mut stats = vec![
-                Stat { key: "hp".into(), label: "HP".into(), current: hp, max: None },
-                Stat { key: "mp".into(), label: "MP".into(), current: mp, max: None },
-                Stat { key: "tp".into(), label: "TP".into(), current: tp, max: None },
+                Stat {
+                    key: "hp".into(),
+                    label: "HP".into(),
+                    current: hp,
+                    max: None,
+                },
+                Stat {
+                    key: "mp".into(),
+                    label: "MP".into(),
+                    current: mp,
+                    max: None,
+                },
+                Stat {
+                    key: "tp".into(),
+                    label: "TP".into(),
+                    current: tp,
+                    max: None,
+                },
             ];
 
             if let Some(params) = param_base {
@@ -158,8 +177,14 @@ impl RpgMakerMvPlugin {
             if let Some(equips) = actor_val.get("_equips").and_then(|v| unwrap_array(v)) {
                 for (i, equip) in equips.iter().enumerate() {
                     let slot_name = EQUIP_SLOT_NAMES.get(i).unwrap_or(&"Slot").to_string();
-                    let item_id = equip.get("_itemId").and_then(|v| v.as_u64()).map(|v| v as u32);
-                    let data_class = equip.get("_dataClass").and_then(|v| v.as_str()).unwrap_or("");
+                    let item_id = equip
+                        .get("_itemId")
+                        .and_then(|v| v.as_u64())
+                        .map(|v| v as u32);
+                    let data_class = equip
+                        .get("_dataClass")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
 
                     let item_name = item_id.and_then(|id| {
                         if id == 0 {
@@ -175,7 +200,11 @@ impl RpgMakerMvPlugin {
 
                     // Default data_class based on slot if empty
                     let data_class_str = if data_class.is_empty() {
-                        if i == 0 { WEAPON_CLASS } else { ARMOR_CLASS }
+                        if i == 0 {
+                            WEAPON_CLASS
+                        } else {
+                            ARMOR_CLASS
+                        }
                     } else {
                         data_class
                     };
@@ -234,33 +263,34 @@ impl RpgMakerMvPlugin {
     fn extract_inventory(raw: &serde_json::Value, names: &NameMap) -> Option<Inventory> {
         let party = raw.get(PARTY_KEY)?;
 
-        let extract_items = |key: &str, name_map: &std::collections::HashMap<u32, String>| -> Vec<InventoryItem> {
-            party
-                .get(key)
-                .and_then(|v| v.as_object())
-                .map(|obj| {
-                    obj.iter()
-                        .filter_map(|(id_str, qty)| {
-                            let id = id_str.parse::<u32>().ok()?;
-                            let quantity = qty.as_u64()? as u32;
-                            if quantity == 0 {
-                                return None;
-                            }
-                            Some(InventoryItem {
-                                id,
-                                name: name_map
-                                    .get(&id)
-                                    .cloned()
-                                    .unwrap_or_else(|| format!("#{id}")),
-                                quantity,
-                                description: None,
-                                category: None,
+        let extract_items =
+            |key: &str, name_map: &std::collections::HashMap<u32, String>| -> Vec<InventoryItem> {
+                party
+                    .get(key)
+                    .and_then(|v| v.as_object())
+                    .map(|obj| {
+                        obj.iter()
+                            .filter_map(|(id_str, qty)| {
+                                let id = id_str.parse::<u32>().ok()?;
+                                let quantity = qty.as_u64()? as u32;
+                                if quantity == 0 {
+                                    return None;
+                                }
+                                Some(InventoryItem {
+                                    id,
+                                    name: name_map
+                                        .get(&id)
+                                        .cloned()
+                                        .unwrap_or_else(|| format!("#{id}")),
+                                    quantity,
+                                    description: None,
+                                    category: None,
+                                })
                             })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
 
         let items = extract_items(ITEMS_KEY, &names.items);
         let weapons = extract_items(WEAPONS_KEY, &names.weapons);
@@ -294,7 +324,8 @@ impl RpgMakerMvPlugin {
                 continue; // index 0 is unused
             }
             // Skip default/zero values to reduce noise
-            let is_default = val.is_null() || (val.as_i64() == Some(0)) || (val.as_f64() == Some(0.0));
+            let is_default =
+                val.is_null() || (val.as_i64() == Some(0)) || (val.as_f64() == Some(0.0));
             let has_name = names.variables.contains_key(&(i as u32));
 
             if !is_default || has_name {
@@ -383,15 +414,16 @@ impl RpgMakerMvPlugin {
         // Apply inventory
         if let Some(ref inventory) = data.inventory {
             if let Some(party) = raw.get_mut(PARTY_KEY) {
-                let apply_inv = |key: &str, items: &[InventoryItem], party: &mut serde_json::Value| {
-                    let mut obj = serde_json::Map::new();
-                    for item in items {
-                        if item.quantity > 0 {
-                            obj.insert(item.id.to_string(), serde_json::json!(item.quantity));
+                let apply_inv =
+                    |key: &str, items: &[InventoryItem], party: &mut serde_json::Value| {
+                        let mut obj = serde_json::Map::new();
+                        for item in items {
+                            if item.quantity > 0 {
+                                obj.insert(item.id.to_string(), serde_json::json!(item.quantity));
+                            }
                         }
-                    }
-                    party[key] = serde_json::Value::Object(obj);
-                };
+                        party[key] = serde_json::Value::Object(obj);
+                    };
                 apply_inv(ITEMS_KEY, &inventory.items, party);
                 apply_inv(WEAPONS_KEY, &inventory.weapons, party);
                 apply_inv(ARMORS_KEY, &inventory.armors, party);
@@ -464,9 +496,12 @@ impl RpgMakerMvPlugin {
                                 if i < equips.len() {
                                     equips[i]["_itemId"] =
                                         serde_json::json!(eq.item_id.unwrap_or(0));
-                                    equips[i]["_dataClass"] = serde_json::json!(
-                                        if eq.item_id.unwrap_or(0) == 0 { "" } else { &eq.data_class }
-                                    );
+                                    equips[i]["_dataClass"] =
+                                        serde_json::json!(if eq.item_id.unwrap_or(0) == 0 {
+                                            ""
+                                        } else {
+                                            &eq.data_class
+                                        });
                                 }
                             }
                         }
@@ -500,22 +535,34 @@ impl EnginePlugin for RpgMakerMvPlugin {
     fn detect(&self, game_dir: &Path) -> bool {
         // MV: www/js/rpg_managers.js
         // MZ: js/rmmz_managers.js
-        game_dir.join("www").join("js").join("rpg_managers.js").exists()
+        game_dir
+            .join("www")
+            .join("js")
+            .join("rpg_managers.js")
+            .exists()
             || game_dir.join("js").join("rmmz_managers.js").exists()
-            || game_dir.join("www").join("js").join("rmmz_managers.js").exists()
+            || game_dir
+                .join("www")
+                .join("js")
+                .join("rmmz_managers.js")
+                .exists()
     }
 
     fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>> {
         let save_dir = Self::find_save_dir(game_dir)?;
         let mut saves = Vec::new();
 
-        let entries = fs::read_dir(&save_dir)
-            .map_err(|e| format!("Failed to read save directory: {e}"))?;
+        let entries =
+            fs::read_dir(&save_dir).map_err(|e| format!("Failed to read save directory: {e}"))?;
 
         for entry in entries {
             let entry = entry.map_err(|e| format!("Failed to read entry: {e}"))?;
             let path = entry.path();
-            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
 
             if name.ends_with(".rpgsave") || name.ends_with(".rmmzsave") {
                 // Skip config saves
@@ -523,7 +570,9 @@ impl EnginePlugin for RpgMakerMvPlugin {
                     continue;
                 }
 
-                let meta = entry.metadata().map_err(|e| format!("Failed to get metadata: {e}"))?;
+                let meta = entry
+                    .metadata()
+                    .map_err(|e| format!("Failed to get metadata: {e}"))?;
                 let modified = meta
                     .modified()
                     .ok()
@@ -544,8 +593,8 @@ impl EnginePlugin for RpgMakerMvPlugin {
     }
 
     fn parse_save(&self, save_path: &Path, game_dir: &Path) -> Result<SaveData> {
-        let content = fs::read_to_string(save_path)
-            .map_err(|e| format!("Failed to read save file: {e}"))?;
+        let content =
+            fs::read_to_string(save_path).map_err(|e| format!("Failed to read save file: {e}"))?;
 
         let raw = Self::decode_save(content.trim())?;
         let name_map = self.resolve_names(game_dir).unwrap_or_default();
@@ -568,8 +617,7 @@ impl EnginePlugin for RpgMakerMvPlugin {
         Self::apply_edits(&mut raw, data);
 
         let encoded = Self::encode_save(&raw)?;
-        fs::write(save_path, encoded)
-            .map_err(|e| format!("Failed to write save file: {e}"))?;
+        fs::write(save_path, encoded).map_err(|e| format!("Failed to write save file: {e}"))?;
         Ok(())
     }
 

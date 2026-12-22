@@ -4,7 +4,7 @@
 //! Translated from the C++ WolfSave project by Sinflower:
 //! https://github.com/Sinflower/WolfSave
 
-use crate::error::{Result, format_err};
+use crate::error::{format_err, Result};
 // ---------------------------------------------------------------------------
 // FileWalker
 // ---------------------------------------------------------------------------
@@ -183,7 +183,7 @@ fn skip_save_part1_1_1_1(w: &mut FileWalker) -> Result<()> {
     // m_var2: u8 (count for m_vars1: vec of u32)
     let var2 = w.read_u8()? as u32;
     w.skip(var2 as usize * 4)?; // m_vars1
-    // m_var3: u8 (count for m_vars2: vec of u8)
+                                // m_var3: u8 (count for m_vars2: vec of u8)
     let var3 = w.read_u8()? as u32;
     w.skip(var3 as usize)?; // m_vars2
     Ok(())
@@ -872,9 +872,7 @@ mod tests {
 
     #[test]
     fn file_walker_basic_reads() {
-        let data: Vec<u8> = vec![
-            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
-        ];
+        let data: Vec<u8> = vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A];
         let mut w = FileWalker::new(&data);
         assert_eq!(w.remaining(), 10);
         assert_eq!(w.read_u8().unwrap(), 0x01);
@@ -923,12 +921,19 @@ mod tests {
         let mut w = FileWalker::new(&buf);
 
         // Skip file header
-        w.skip(crate::engines::wolf_rpg_editor::HEADER_SIZE).unwrap();
+        w.skip(crate::engines::wolf_rpg_editor::HEADER_SIZE)
+            .unwrap();
         println!("After header: pos=0x{:X}", w.pos());
 
         // Marker byte
         let marker = w.read_u8().unwrap();
-        assert_eq!(marker, crate::engines::wolf_rpg_editor::SAVE_MARKER, "Expected 0x{:02X} marker, got 0x{:02X}", crate::engines::wolf_rpg_editor::SAVE_MARKER, marker);
+        assert_eq!(
+            marker,
+            crate::engines::wolf_rpg_editor::SAVE_MARKER,
+            "Expected 0x{:02X} marker, got 0x{:02X}",
+            crate::engines::wolf_rpg_editor::SAVE_MARKER,
+            marker
+        );
         println!("After marker: pos=0x{:X}", w.pos());
 
         // Game name: MemData<WORD>

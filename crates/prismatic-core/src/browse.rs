@@ -220,7 +220,8 @@ mod tests {
     use std::fs;
 
     fn temp_tree(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("prismatic_browse_{name}_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("prismatic_browse_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("a/deep")).unwrap();
         fs::create_dir_all(dir.join("b")).unwrap();

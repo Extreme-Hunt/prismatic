@@ -84,5 +84,4 @@ mod tests {
             assert!(!result.contains("%APPDATA%"));
         }
     }
-
 }

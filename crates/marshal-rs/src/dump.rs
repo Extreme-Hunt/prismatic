@@ -3,10 +3,7 @@
 #[allow(unused_imports)]
 use crate::load::load;
 use crate::{
-    constants::{
-        Constants, DEFAULT_SYMBOL, MARSHAL_VERSION, NUMBER_PADDING,
-        UTF8_ENCODING_SYMBOL,
-    },
+    constants::{Constants, DEFAULT_SYMBOL, MARSHAL_VERSION, NUMBER_PADDING, UTF8_ENCODING_SYMBOL},
     types::{self, Object, Value, ValueType},
 };
 use gxhash::{HashMap, HashMapExt};
@@ -152,12 +149,7 @@ impl<'a> Dumper<'a> {
         }
     }
 
-    fn write_class_name(
-        &mut self,
-        data_type: Constants,
-        class: &str,
-        str: bool,
-    ) {
+    fn write_class_name(&mut self, data_type: Constants, class: &str, str: bool) {
         self.write_byte(data_type);
 
         if str {
@@ -296,11 +288,7 @@ impl<'a> Dumper<'a> {
                 self.write_byte(Constants::InstanceVar);
             }
 
-            self.write_class_name(
-                Constants::UserDefined,
-                value.class_name(),
-                false,
-            );
+            self.write_class_name(Constants::UserDefined, value.class_name(), false);
             self.write_bytes(value.as_byte_vec().unwrap());
 
             if has_instance_var {
@@ -308,11 +296,7 @@ impl<'a> Dumper<'a> {
             }
             return;
         } else if value.is_user_marshal() {
-            self.write_class_name(
-                Constants::UserMarshal,
-                value.class_name(),
-                false,
-            );
+            self.write_class_name(Constants::UserMarshal, value.class_name(), false);
 
             class_written = true;
         }
@@ -385,22 +369,14 @@ impl<'a> Dumper<'a> {
                     }
                     ValueType::Object(ref mut object) => {
                         if !class_written {
-                            self.write_class_name(
-                                Constants::Object,
-                                class,
-                                false,
-                            );
+                            self.write_class_name(Constants::Object, class, false);
                         }
 
                         self.write_instance_var(take(object));
                     }
                     ValueType::Class => {
                         if !class_written {
-                            self.write_class_name(
-                                Constants::Class,
-                                class,
-                                true,
-                            );
+                            self.write_class_name(Constants::Class, class, true);
                         }
                     }
                     ValueType::Module => {
@@ -419,11 +395,7 @@ impl<'a> Dumper<'a> {
                     }
                     ValueType::Struct(ref mut hashmap) => {
                         if !class_written {
-                            self.write_class_name(
-                                Constants::Struct,
-                                class,
-                                false,
-                            );
+                            self.write_class_name(Constants::Struct, class, false);
                         }
 
                         self.write_hashmap(take(hashmap), true);

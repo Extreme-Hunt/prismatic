@@ -1,6 +1,6 @@
-use crate::error::Result;
 use crate::engines::types::*;
 use crate::engines::EnginePlugin;
+use crate::error::Result;
 use std::io::Cursor;
 use std::path::Path;
 
@@ -44,12 +44,7 @@ impl EnginePlugin for UnrealPlugin {
         let mut saves = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            if path
-                .extension()
-                .map(|e| e == "sav")
-                .unwrap_or(false)
-                && Self::is_gvas_file(&path)
-            {
+            if path.extension().map(|e| e == "sav").unwrap_or(false) && Self::is_gvas_file(&path) {
                 let meta = std::fs::metadata(&path).ok();
                 saves.push(SaveFile {
                     path: path.to_string_lossy().to_string(),
@@ -74,8 +69,8 @@ impl EnginePlugin for UnrealPlugin {
         let mut file = std::fs::File::open(save_path)
             .map_err(|e| format!("failed to open {}: {e}", save_path.display()))?;
 
-        let save = uesave::Save::read(&mut file)
-            .map_err(|e| format!("failed to parse GVAS: {e}"))?;
+        let save =
+            uesave::Save::read(&mut file).map_err(|e| format!("failed to parse GVAS: {e}"))?;
 
         // Convert full Save to JSON via serde
         let raw = serde_json::to_value(&save)
@@ -141,10 +136,7 @@ impl UnrealPlugin {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path
-                    .extension()
-                    .map(|e| e == "sav")
-                    .unwrap_or(false)
+                if path.extension().map(|e| e == "sav").unwrap_or(false)
                     && Self::is_gvas_file(&path)
                 {
                     return true;
@@ -213,7 +205,11 @@ mod tests {
         save2.write(&mut buf).unwrap();
         let written_bytes = buf.into_inner();
 
-        assert_eq!(original_bytes.len(), written_bytes.len(), "roundtrip size mismatch");
+        assert_eq!(
+            original_bytes.len(),
+            written_bytes.len(),
+            "roundtrip size mismatch"
+        );
         assert_eq!(original_bytes, written_bytes, "roundtrip bytes mismatch");
     }
 }

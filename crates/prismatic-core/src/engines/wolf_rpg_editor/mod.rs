@@ -1,4 +1,4 @@
-use crate::error::{Result, format_err};
+use crate::error::{format_err, Result};
 pub mod crypto;
 pub mod reader;
 pub mod vardb;
@@ -182,7 +182,8 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         if let Some(ref variables) = data.variables {
             for var in variables {
                 let type_idx = (var.id / VARDB_TYPE_MULTIPLIER) as usize;
-                let entry_idx = ((var.id % VARDB_TYPE_MULTIPLIER) / VARDB_ENTRY_MULTIPLIER) as usize;
+                let entry_idx =
+                    ((var.id % VARDB_TYPE_MULTIPLIER) / VARDB_ENTRY_MULTIPLIER) as usize;
                 let field_idx = (var.id % VARDB_ENTRY_MULTIPLIER) as usize;
 
                 if let Some(vtype) = vardb.types.get_mut(type_idx) {
@@ -332,13 +333,13 @@ fn vardb_to_variables(vardb: &vardb::VariableDatabase) -> Vec<Variable> {
         let group = format!("Type {}", ti);
         for (ei, entry) in vtype.entries.iter().enumerate() {
             for (fi, field) in entry.fields.iter().enumerate() {
-                let id = (ti as u32) * VARDB_TYPE_MULTIPLIER + (ei as u32) * VARDB_ENTRY_MULTIPLIER + (fi as u32);
+                let id = (ti as u32) * VARDB_TYPE_MULTIPLIER
+                    + (ei as u32) * VARDB_ENTRY_MULTIPLIER
+                    + (fi as u32);
                 let value = match field {
                     vardb::VarField::Int(n) => serde_json::json!(*n),
                     vardb::VarField::Str(bytes) => {
-                        let s = String::from_utf8_lossy(
-                            bytes.strip_suffix(&[0]).unwrap_or(bytes),
-                        );
+                        let s = String::from_utf8_lossy(bytes.strip_suffix(&[0]).unwrap_or(bytes));
                         serde_json::json!(s)
                     }
                 };
@@ -373,17 +374,16 @@ mod tests {
     #[test]
     #[ignore] // requires real save file on disk
     fn real_save_parse_save() {
-        let save_path = std::path::Path::new(
-            r"../test-data/wolf/Save/SaveData01.sav",
-        );
-        let game_dir = std::path::Path::new(
-            r"../test-data/wolf",
-        );
+        let save_path = std::path::Path::new(r"../test-data/wolf/Save/SaveData01.sav");
+        let game_dir = std::path::Path::new(r"../test-data/wolf");
 
         let plugin = WolfRpgEditorPlugin;
         let save_data = plugin.parse_save(save_path, game_dir).unwrap();
 
-        println!("Raw: {}", serde_json::to_string_pretty(&save_data.raw).unwrap());
+        println!(
+            "Raw: {}",
+            serde_json::to_string_pretty(&save_data.raw).unwrap()
+        );
 
         let vars = save_data.variables.as_ref().unwrap();
         println!("Total non-default variables: {}", vars.len());
@@ -396,18 +396,17 @@ mod tests {
             );
         }
 
-        assert!(!vars.is_empty(), "Expected at least some non-default variables");
+        assert!(
+            !vars.is_empty(),
+            "Expected at least some non-default variables"
+        );
     }
 
     #[test]
     #[ignore] // requires real save file on disk
     fn real_save_write_roundtrip() {
-        let save_path = std::path::Path::new(
-            r"../test-data/wolf/Save/SaveData01.sav",
-        );
-        let game_dir = std::path::Path::new(
-            r"../test-data/wolf",
-        );
+        let save_path = std::path::Path::new(r"../test-data/wolf/Save/SaveData01.sav");
+        let game_dir = std::path::Path::new(r"../test-data/wolf");
 
         // Copy the save to a temp file so we don't modify the original
         let tmp_path = std::env::temp_dir().join("wolf_write_test.sav");
@@ -418,7 +417,10 @@ mod tests {
         // 1. Parse original
         let original_data = plugin.parse_save(&tmp_path, game_dir).unwrap();
         let original_vars = original_data.variables.as_ref().unwrap();
-        assert!(!original_vars.is_empty(), "Need at least one variable to test");
+        assert!(
+            !original_vars.is_empty(),
+            "Need at least one variable to test"
+        );
 
         // Pick the first variable and modify its value
         let target = &original_vars[0];
@@ -462,9 +464,14 @@ mod tests {
         let reloaded = plugin.parse_save(&tmp_path, game_dir).unwrap();
         let reloaded_vars = reloaded.variables.as_ref().unwrap();
         let found = reloaded_vars.iter().find(|v| v.id == target_id);
-        assert!(found.is_some(), "Modified variable id={} not found after reload", target_id);
+        assert!(
+            found.is_some(),
+            "Modified variable id={} not found after reload",
+            target_id
+        );
         assert_eq!(
-            found.unwrap().value, new_value,
+            found.unwrap().value,
+            new_value,
             "Variable id={} value mismatch after write+reload",
             target_id
         );
