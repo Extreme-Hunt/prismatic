@@ -1,3 +1,4 @@
+use crate::error::{Result, format_err};
 use crate::engines::types::*;
 use crate::engines::EnginePlugin;
 use std::path::Path;
@@ -46,7 +47,7 @@ impl EnginePlugin for UnityPlugin {
         false
     }
 
-    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>, String> {
+    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>> {
         let entries = std::fs::read_dir(game_dir)
             .map_err(|e| format!("failed to read dir {}: {e}", game_dir.display()))?;
 
@@ -83,7 +84,7 @@ impl EnginePlugin for UnityPlugin {
         Ok(saves)
     }
 
-    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData, String> {
+    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData> {
         let ext = save_path
             .extension()
             .and_then(|e| e.to_str())
@@ -101,7 +102,7 @@ impl EnginePlugin for UnityPlugin {
                 "ES3 file appears to be encrypted. Encrypted ES3 files are not supported."
                     .to_string()
             })?,
-            _ => return Err(format!("unsupported extension: {ext}")),
+            _ => return Err(format_err!("unsupported extension: {ext}")),
         };
 
         let variables = extract_variables(&raw);
@@ -117,7 +118,7 @@ impl EnginePlugin for UnityPlugin {
         })
     }
 
-    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<(), String> {
+    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
         let ext = save_path
             .extension()
             .and_then(|e| e.to_str())
@@ -127,8 +128,8 @@ impl EnginePlugin for UnityPlugin {
         let output = match ext.as_str() {
             "json" | "es3" => serde_json::to_string_pretty(&data.raw)
                 .map_err(|e| format!("failed to serialize JSON: {e}"))?,
-            "xml" => return Err("XML write not yet supported".to_string()),
-            _ => return Err(format!("unsupported extension: {ext}")),
+            "xml" => return Err("XML write not yet supported".into()),
+            _ => return Err(format_err!("unsupported extension: {ext}")),
         };
 
         std::fs::write(save_path, output)
@@ -137,7 +138,7 @@ impl EnginePlugin for UnityPlugin {
         Ok(())
     }
 
-    fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap, String> {
+    fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
         Ok(NameMap::default())
     }
 }
@@ -164,7 +165,7 @@ fn extract_variables(raw: &serde_json::Value) -> Vec<Variable> {
 /// - Attributes are stored as `@attr`
 /// - Text content is stored as `#text`
 /// - Duplicate sibling elements become arrays
-fn xml_to_json(xml_content: &str) -> Result<serde_json::Value, String> {
+fn xml_to_json(xml_content: &str) -> Result<serde_json::Value> {
     use quick_xml::events::Event;
     use quick_xml::Reader;
     use serde_json::{Map, Value};
@@ -248,7 +249,7 @@ fn xml_to_json(xml_content: &str) -> Result<serde_json::Value, String> {
             }
             Ok(Event::Eof) => break,
             Ok(_) => {} // skip comments, CDATA, PI, etc.
-            Err(e) => return Err(format!("XML parse error: {e}")),
+            Err(e) => return Err(format_err!("XML parse error: {e}")),
         }
     }
 

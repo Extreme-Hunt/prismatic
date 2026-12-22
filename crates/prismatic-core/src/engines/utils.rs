@@ -11,6 +11,22 @@ pub fn has_extension(path: &Path, ext: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
 
+/// True if the path's extension is any of `extensions` (case-insensitive).
+pub fn has_any_extension(path: &Path, extensions: &[String]) -> bool {
+    extensions.iter().any(|ext| has_extension(path, ext))
+}
+
+/// True if `dir` directly contains a file with any of `extensions`.
+pub fn dir_has_extension(dir: &Path, extensions: &[String]) -> bool {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().is_file() && has_any_extension(&e.path(), extensions))
+        })
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

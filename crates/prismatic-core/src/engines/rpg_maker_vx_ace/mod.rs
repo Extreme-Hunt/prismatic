@@ -1,3 +1,4 @@
+use crate::error::{Result, format_err};
 pub mod names;
 
 use crate::engines::types::*;
@@ -541,7 +542,7 @@ fn json_to_value_type(json: &serde_json::Value) -> ValueType {
 // ---------------------------------------------------------------------------
 
 /// Decode a Marshal fixnum from `buf`, returning (value, bytes_consumed).
-fn read_fixnum(buf: &[u8]) -> Result<(i64, usize), String> {
+fn read_fixnum(buf: &[u8]) -> Result<(i64, usize)> {
     if buf.is_empty() {
         return Err("Unexpected end of data reading fixnum".into());
     }
@@ -584,7 +585,7 @@ fn read_fixnum(buf: &[u8]) -> Result<(i64, usize), String> {
 
 /// Walk one complete Marshal value starting at `buf`, returning bytes consumed.
 /// This does NOT include the 2-byte version header (\x04\x08).
-fn marshal_value_size(buf: &[u8]) -> Result<usize, String> {
+fn marshal_value_size(buf: &[u8]) -> Result<usize> {
     if buf.is_empty() {
         return Err("Unexpected end of data: expected type tag".into());
     }
@@ -828,7 +829,7 @@ fn marshal_value_size(buf: &[u8]) -> Result<usize, String> {
             Ok(pos)
         }
 
-        other => Err(format!(
+        other => Err(format_err!(
             "Unknown Marshal type tag 0x{:02x} at stream position",
             other
         )),
@@ -837,7 +838,7 @@ fn marshal_value_size(buf: &[u8]) -> Result<usize, String> {
 
 /// Split a buffer containing multiple sequential Marshal dumps.
 /// Each dump starts with the 2-byte header `\x04\x08`.
-pub fn split_marshal_dumps(buf: &[u8]) -> Result<Vec<&[u8]>, String> {
+pub fn split_marshal_dumps(buf: &[u8]) -> Result<Vec<&[u8]>> {
     let mut dumps = Vec::new();
     let mut offset = 0;
 
@@ -847,7 +848,7 @@ pub fn split_marshal_dumps(buf: &[u8]) -> Result<Vec<&[u8]>, String> {
             return Err("Incomplete Marshal version header".into());
         }
         if buf[offset] != 0x04 || buf[offset + 1] != 0x08 {
-            return Err(format!(
+            return Err(format_err!(
                 "Expected Marshal header (\\x04\\x08) at offset {}, got \\x{:02x}\\x{:02x}",
                 offset, buf[offset], buf[offset + 1]
             ));
@@ -896,7 +897,7 @@ impl EnginePlugin for RpgMakerVxaPlugin {
         has_rvdata2 && !has_mv
     }
 
-    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>, String> {
+    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>> {
         let mut saves = Vec::new();
 
         let entries = fs::read_dir(game_dir)
@@ -935,7 +936,7 @@ impl EnginePlugin for RpgMakerVxaPlugin {
         Ok(saves)
     }
 
-    fn parse_save(&self, save_path: &Path, game_dir: &Path) -> Result<SaveData, String> {
+    fn parse_save(&self, save_path: &Path, game_dir: &Path) -> Result<SaveData> {
         let buf = fs::read(save_path).map_err(|e| format!("Failed to read save: {e}"))?;
         let dumps = split_marshal_dumps(&buf)?;
         if dumps.len() < 2 {
@@ -968,7 +969,7 @@ impl EnginePlugin for RpgMakerVxaPlugin {
         })
     }
 
-    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<(), String> {
+    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
         // 1. Re-read the original file and split into Marshal dumps
         let buf = fs::read(save_path).map_err(|e| format!("Failed to read save: {e}"))?;
         let dumps = split_marshal_dumps(&buf)?;
@@ -996,7 +997,7 @@ impl EnginePlugin for RpgMakerVxaPlugin {
         // 5. Safety: verify the dumped contents can be loaded back
         //    This prevents writing a corrupted save file.
         if let Err(e) = std::panic::catch_unwind(|| marshal_rs::load(&contents_bytes, None)) {
-            return Err(format!(
+            return Err(format_err!(
                 "Marshal round-trip validation failed (dump produced invalid output): {:?}",
                 e
             ));
@@ -1008,15 +1009,11 @@ impl EnginePlugin for RpgMakerVxaPlugin {
         Ok(())
     }
 
-    fn resolve_names(&self, game_dir: &Path) -> Result<NameMap, String> {
+    fn resolve_names(&self, game_dir: &Path) -> Result<NameMap> {
         names::resolve_names(game_dir)
     }
 
-    fn supports_debug_patch(&self) -> bool {
-        true
-    }
-
-    fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo, String> {
+    fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo> {
         if cfg!(target_os = "windows") {
             let lnk_path = game_dir.join("Debug Mode.lnk");
             let game_exe = game_dir.join("Game.exe");
@@ -1041,7 +1038,7 @@ impl EnginePlugin for RpgMakerVxaPlugin {
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format!("Failed to create shortcut: {stderr}"));
+                return Err(format_err!("Failed to create shortcut: {stderr}"));
             }
 
             Ok(PatchInfo {
@@ -1089,7 +1086,7 @@ impl EnginePlugin for RpgMakerVxaPlugin {
         }
     }
 
-    fn revert_debug_patch(&self, _game_dir: &Path, patch: &PatchInfo) -> Result<(), String> {
+    fn revert_debug_patch(&self, _game_dir: &Path, patch: &PatchInfo) -> Result<()> {
         for entry in &patch.patches {
             if let PatchAction::Created = &entry.action {
                 let path = Path::new(&entry.file_path);

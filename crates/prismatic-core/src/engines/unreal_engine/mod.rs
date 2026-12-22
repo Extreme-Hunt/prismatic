@@ -1,3 +1,4 @@
+use crate::error::Result;
 use crate::engines::types::*;
 use crate::engines::EnginePlugin;
 use std::io::Cursor;
@@ -36,7 +37,7 @@ impl EnginePlugin for UnrealPlugin {
         Self::has_gvas_files(game_dir)
     }
 
-    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>, String> {
+    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>> {
         let entries = std::fs::read_dir(game_dir)
             .map_err(|e| format!("failed to read dir {}: {e}", game_dir.display()))?;
 
@@ -69,7 +70,7 @@ impl EnginePlugin for UnrealPlugin {
         Ok(saves)
     }
 
-    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData, String> {
+    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData> {
         let mut file = std::fs::File::open(save_path)
             .map_err(|e| format!("failed to open {}: {e}", save_path.display()))?;
 
@@ -109,7 +110,7 @@ impl EnginePlugin for UnrealPlugin {
         })
     }
 
-    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<(), String> {
+    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
         let save: uesave::Save = serde_json::from_value(data.raw.clone())
             .map_err(|e| format!("failed to deserialize edited data: {e}"))?;
 
@@ -123,7 +124,7 @@ impl EnginePlugin for UnrealPlugin {
         Ok(())
     }
 
-    fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap, String> {
+    fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
         Ok(NameMap::default())
     }
 }

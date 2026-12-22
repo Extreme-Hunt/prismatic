@@ -1,3 +1,4 @@
+use crate::error::Result;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -8,7 +9,7 @@ const MAX_BACKUPS: usize = 10;
 pub struct BackupManager;
 
 impl BackupManager {
-    pub fn create_backup(save_path: &Path) -> Result<PathBuf, String> {
+    pub fn create_backup(save_path: &Path) -> Result<PathBuf> {
         if !save_path.exists() {
             return Err("Save file does not exist".into());
         }
@@ -33,7 +34,7 @@ impl BackupManager {
         Ok(backup_path)
     }
 
-    pub fn list_backups(save_path: &Path) -> Result<Vec<BackupEntry>, String> {
+    pub fn list_backups(save_path: &Path) -> Result<Vec<BackupEntry>> {
         let backup_dir = Self::backup_dir_for(save_path)?;
         if !backup_dir.exists() {
             return Ok(vec![]);
@@ -72,7 +73,7 @@ impl BackupManager {
         Ok(entries)
     }
 
-    pub fn restore_backup(backup_path: &Path, save_path: &Path) -> Result<(), String> {
+    pub fn restore_backup(backup_path: &Path, save_path: &Path) -> Result<()> {
         if save_path.exists() {
             Self::create_backup(save_path)?;
         }
@@ -81,12 +82,12 @@ impl BackupManager {
         Ok(())
     }
 
-    fn backup_dir_for(save_path: &Path) -> Result<PathBuf, String> {
+    fn backup_dir_for(save_path: &Path) -> Result<PathBuf> {
         let parent = save_path.parent().ok_or("No parent directory")?;
         Ok(parent.join("save_backups"))
     }
 
-    fn prune_old_backups(backup_dir: &Path, file_prefix: &str) -> Result<(), String> {
+    fn prune_old_backups(backup_dir: &Path, file_prefix: &str) -> Result<()> {
         let mut backups: Vec<_> = fs::read_dir(backup_dir)
             .map_err(|e| format!("Failed to read backup dir: {e}"))?
             .filter_map(|e| e.ok())

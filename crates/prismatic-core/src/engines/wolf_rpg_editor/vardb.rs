@@ -3,6 +3,7 @@
 //! The VariableDatabase stores all game variables organized into "types" (tables),
 //! each containing entries (rows) with fields that are either integers or strings.
 
+use crate::error::Result;
 use super::reader::FileWalker;
 
 // ---------------------------------------------------------------------------
@@ -39,7 +40,7 @@ pub enum VarField {
 // ---------------------------------------------------------------------------
 
 impl VariableDatabase {
-    pub fn parse(walker: &mut FileWalker) -> Result<Self, String> {
+    pub fn parse(walker: &mut FileWalker) -> Result<Self> {
         let unknown_flag = walker.read_u8()?;
         let type_count = walker.read_u32_le()?;
         let mut types = Vec::with_capacity(type_count as usize);
@@ -64,7 +65,7 @@ impl VariableDatabase {
 }
 
 impl VarType {
-    pub fn parse(walker: &mut FileWalker) -> Result<Self, String> {
+    pub fn parse(walker: &mut FileWalker) -> Result<Self> {
         let type_unknown = walker.read_i32_le()?;
 
         let dis = if type_unknown <= -2 {
@@ -122,7 +123,7 @@ impl VarType {
 }
 
 impl VarEntry {
-    pub fn parse(walker: &mut FileWalker, field_configs: &[u32]) -> Result<Self, String> {
+    pub fn parse(walker: &mut FileWalker, field_configs: &[u32]) -> Result<Self> {
         let num_indices: Vec<usize> = field_configs
             .iter()
             .enumerate()

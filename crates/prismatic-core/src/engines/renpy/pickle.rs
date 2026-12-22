@@ -4,6 +4,7 @@
 //! with empty dicts, but RevertableList/RevertableSet are list/set subclasses
 //! that need APPENDS to work. This parser handles those types natively.
 
+use crate::error::{Result, format_err};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -184,7 +185,7 @@ impl<'a> PickleVM<'a> {
         }
     }
 
-    fn read_u8(&mut self) -> Result<u8, String> {
+    fn read_u8(&mut self) -> Result<u8> {
         if self.pos >= self.data.len() {
             return Err("unexpected EOF".into());
         }
@@ -193,7 +194,7 @@ impl<'a> PickleVM<'a> {
         Ok(b)
     }
 
-    fn read_u16_le(&mut self) -> Result<u16, String> {
+    fn read_u16_le(&mut self) -> Result<u16> {
         if self.pos + 2 > self.data.len() {
             return Err("unexpected EOF reading u16".into());
         }
@@ -202,7 +203,7 @@ impl<'a> PickleVM<'a> {
         Ok(v)
     }
 
-    fn read_i32_le(&mut self) -> Result<i32, String> {
+    fn read_i32_le(&mut self) -> Result<i32> {
         if self.pos + 4 > self.data.len() {
             return Err("unexpected EOF reading i32".into());
         }
@@ -216,7 +217,7 @@ impl<'a> PickleVM<'a> {
         Ok(v)
     }
 
-    fn read_u32_le(&mut self) -> Result<u32, String> {
+    fn read_u32_le(&mut self) -> Result<u32> {
         if self.pos + 4 > self.data.len() {
             return Err("unexpected EOF reading u32".into());
         }
@@ -230,7 +231,7 @@ impl<'a> PickleVM<'a> {
         Ok(v)
     }
 
-    fn read_u64_le(&mut self) -> Result<u64, String> {
+    fn read_u64_le(&mut self) -> Result<u64> {
         if self.pos + 8 > self.data.len() {
             return Err("unexpected EOF reading u64".into());
         }
@@ -248,16 +249,16 @@ impl<'a> PickleVM<'a> {
         Ok(v)
     }
 
-    fn read_bytes(&mut self, n: usize) -> Result<&'a [u8], String> {
+    fn read_bytes(&mut self, n: usize) -> Result<&'a [u8]> {
         if self.pos + n > self.data.len() {
-            return Err(format!("unexpected EOF reading {n} bytes at 0x{:X}", self.pos));
+            return Err(format_err!("unexpected EOF reading {n} bytes at 0x{:X}", self.pos));
         }
         let slice = &self.data[self.pos..self.pos + n];
         self.pos += n;
         Ok(slice)
     }
 
-    fn read_line(&mut self) -> Result<&'a [u8], String> {
+    fn read_line(&mut self) -> Result<&'a [u8]> {
         let start = self.pos;
         while self.pos < self.data.len() {
             if self.data[self.pos] == b'\n' {
@@ -270,16 +271,16 @@ impl<'a> PickleVM<'a> {
         Err("unexpected EOF reading line".into())
     }
 
-    fn pop(&mut self) -> Result<PVal, String> {
+    fn pop(&mut self) -> Result<PVal> {
         self.stack.pop().ok_or_else(|| "stack underflow".into())
     }
 
-    fn top_mut(&mut self) -> Result<&mut PVal, String> {
+    fn top_mut(&mut self) -> Result<&mut PVal> {
         self.stack.last_mut().ok_or_else(|| "stack empty".into())
     }
 
     /// Pop items from stack back to the last MARK
-    fn pop_mark(&mut self) -> Result<Vec<PVal>, String> {
+    fn pop_mark(&mut self) -> Result<Vec<PVal>> {
         let mark_pos = self.marks.pop().ok_or("no mark on stack")?;
         let items = self.stack.split_off(mark_pos);
         Ok(items)
@@ -308,7 +309,7 @@ impl<'a> PickleVM<'a> {
     }
 
     /// Execute the pickle VM and return the result
-    fn execute(mut self) -> Result<PVal, String> {
+    fn execute(mut self) -> Result<PVal> {
         loop {
             if self.pos >= self.data.len() {
                 return Err("unexpected end of pickle stream".into());
@@ -775,7 +776,7 @@ impl<'a> PickleVM<'a> {
                 }
 
                 _ => {
-                    return Err(format!(
+                    return Err(format_err!(
                         "unsupported pickle opcode 0x{:02X} at offset 0x{:X}",
                         opcode,
                         self.pos - 1
@@ -787,7 +788,7 @@ impl<'a> PickleVM<'a> {
 }
 
 /// Parse pickle bytes into a serde_json::Value.
-pub fn parse_pickle(data: &[u8]) -> Result<Value, String> {
+pub fn parse_pickle(data: &[u8]) -> Result<Value> {
     let vm = PickleVM::new(data);
     let result = vm.execute()?;
     Ok(result.into_json())

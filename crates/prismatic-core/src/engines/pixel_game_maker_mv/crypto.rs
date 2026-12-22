@@ -1,3 +1,4 @@
+use crate::error::Result;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use twofish::Twofish;
@@ -114,7 +115,7 @@ impl CipherMode {
 }
 
 /// CBC decrypt
-fn cbc_decrypt(cipher: &CipherMode, iv: &[u8; 16], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+fn cbc_decrypt(cipher: &CipherMode, iv: &[u8; 16], ciphertext: &[u8]) -> Result<Vec<u8>> {
     if !ciphertext.len().is_multiple_of(16) {
         return Err("Ciphertext length must be multiple of 16".into());
     }
@@ -158,7 +159,7 @@ fn cbc_encrypt(cipher: &CipherMode, iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> 
 }
 
 /// Load and decrypt the encryption key from info.json
-pub fn load_key(info_json_path: &std::path::Path) -> Result<Vec<u8>, String> {
+pub fn load_key(info_json_path: &std::path::Path) -> Result<Vec<u8>> {
     let content = std::fs::read_to_string(info_json_path)
         .map_err(|e| format!("Failed to read info.json: {e}"))?;
     let info: serde_json::Value = serde_json::from_str(&content)
@@ -188,7 +189,7 @@ pub fn load_key(info_json_path: &std::path::Path) -> Result<Vec<u8>, String> {
 }
 
 /// Create the appropriate cipher mode based on key length
-fn make_cipher(key: &[u8], plaintext_len: usize) -> Result<CipherMode, String> {
+fn make_cipher(key: &[u8], plaintext_len: usize) -> Result<CipherMode> {
     if key.len() <= 8 {
         Ok(CipherMode::Weakfish)
     } else {
@@ -218,7 +219,7 @@ fn make_cipher(key: &[u8], plaintext_len: usize) -> Result<CipherMode, String> {
 }
 
 /// Decrypt a PGMMV resource file (save or project.json)
-pub fn decrypt_resource(data: &[u8], key: &[u8]) -> Result<Vec<u8>, String> {
+pub fn decrypt_resource(data: &[u8], key: &[u8]) -> Result<Vec<u8>> {
     if data.len() < 4 || &data[0..3] != b"enc" {
         // Not encrypted, return as-is
         return Ok(data.to_vec());
@@ -236,7 +237,7 @@ pub fn decrypt_resource(data: &[u8], key: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// Encrypt data for writing back to a PGMMV resource file
-pub fn encrypt_resource(plaintext: &[u8], key: &[u8]) -> Result<Vec<u8>, String> {
+pub fn encrypt_resource(plaintext: &[u8], key: &[u8]) -> Result<Vec<u8>> {
     let pt_len = plaintext.len();
     let padding_len = (16 - (pt_len % 16)) % 16;
 

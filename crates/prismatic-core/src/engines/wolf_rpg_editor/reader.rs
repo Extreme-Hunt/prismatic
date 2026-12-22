@@ -4,6 +4,7 @@
 //! Translated from the C++ WolfSave project by Sinflower:
 //! https://github.com/Sinflower/WolfSave
 
+use crate::error::{Result, format_err};
 // ---------------------------------------------------------------------------
 // FileWalker
 // ---------------------------------------------------------------------------
@@ -42,9 +43,9 @@ impl<'a> FileWalker<'a> {
 
     // -- primitive reads ----------------------------------------------------
 
-    pub fn read_u8(&mut self) -> Result<u8, String> {
+    pub fn read_u8(&mut self) -> Result<u8> {
         if self.pos >= self.data.len() {
-            return Err(format!(
+            return Err(format_err!(
                 "read_u8: EOF at pos 0x{:X} (len 0x{:X})",
                 self.pos,
                 self.data.len()
@@ -55,32 +56,32 @@ impl<'a> FileWalker<'a> {
         Ok(v)
     }
 
-    pub fn read_u16_le(&mut self) -> Result<u16, String> {
+    pub fn read_u16_le(&mut self) -> Result<u16> {
         let b = self.read_bytes(2)?;
         Ok(u16::from_le_bytes([b[0], b[1]]))
     }
 
-    pub fn read_u32_le(&mut self) -> Result<u32, String> {
+    pub fn read_u32_le(&mut self) -> Result<u32> {
         let b = self.read_bytes(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    pub fn read_i32_le(&mut self) -> Result<i32, String> {
+    pub fn read_i32_le(&mut self) -> Result<i32> {
         let b = self.read_bytes(4)?;
         Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
     #[allow(dead_code)]
-    pub fn read_u64_le(&mut self) -> Result<u64, String> {
+    pub fn read_u64_le(&mut self) -> Result<u64> {
         let b = self.read_bytes(8)?;
         Ok(u64::from_le_bytes([
             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
         ]))
     }
 
-    pub fn read_bytes(&mut self, n: usize) -> Result<&'a [u8], String> {
+    pub fn read_bytes(&mut self, n: usize) -> Result<&'a [u8]> {
         if self.pos + n > self.data.len() {
-            return Err(format!(
+            return Err(format_err!(
                 "read_bytes({}): EOF at pos 0x{:X} (len 0x{:X})",
                 n,
                 self.pos,
@@ -96,7 +97,7 @@ impl<'a> FileWalker<'a> {
 
     /// Read a MemData<WORD>: u16 length prefix, then `length` bytes.
     #[allow(dead_code)]
-    pub fn read_memdata_u16(&mut self) -> Result<&'a [u8], String> {
+    pub fn read_memdata_u16(&mut self) -> Result<&'a [u8]> {
         let len = self.read_u16_le()? as usize;
         if len == 0 {
             return Ok(&[]);
@@ -105,7 +106,7 @@ impl<'a> FileWalker<'a> {
     }
 
     /// Read a MemData<DWORD>: u32 length prefix, then `length` bytes.
-    pub fn read_memdata_u32(&mut self) -> Result<&'a [u8], String> {
+    pub fn read_memdata_u32(&mut self) -> Result<&'a [u8]> {
         let len = self.read_u32_le()? as usize;
         if len == 0 {
             return Ok(&[]);
@@ -115,9 +116,9 @@ impl<'a> FileWalker<'a> {
 
     // -- skip helpers -------------------------------------------------------
 
-    pub fn skip(&mut self, n: usize) -> Result<(), String> {
+    pub fn skip(&mut self, n: usize) -> Result<()> {
         if self.pos + n > self.data.len() {
-            return Err(format!(
+            return Err(format_err!(
                 "skip({}): EOF at pos 0x{:X} (len 0x{:X})",
                 n,
                 self.pos,
@@ -128,7 +129,7 @@ impl<'a> FileWalker<'a> {
         Ok(())
     }
 
-    pub fn skip_memdata_u16(&mut self) -> Result<(), String> {
+    pub fn skip_memdata_u16(&mut self) -> Result<()> {
         let len = self.read_u16_le()? as usize;
         if len > 0 {
             self.skip(len)?;
@@ -136,7 +137,7 @@ impl<'a> FileWalker<'a> {
         Ok(())
     }
 
-    pub fn skip_memdata_u32(&mut self) -> Result<(), String> {
+    pub fn skip_memdata_u32(&mut self) -> Result<()> {
         let len = self.read_u32_le()? as usize;
         if len > 0 {
             self.skip(len)?;
@@ -146,9 +147,9 @@ impl<'a> FileWalker<'a> {
 
     /// Peek at a byte at absolute offset without advancing.
     #[allow(dead_code)]
-    pub fn peek_u8_at(&self, offset: usize) -> Result<u8, String> {
+    pub fn peek_u8_at(&self, offset: usize) -> Result<u8> {
         if offset >= self.data.len() {
-            return Err(format!(
+            return Err(format_err!(
                 "peek_u8_at(0x{:X}): out of bounds (len 0x{:X})",
                 offset,
                 self.data.len()
@@ -158,9 +159,9 @@ impl<'a> FileWalker<'a> {
     }
 
     /// Seek to an absolute position.
-    pub fn seek(&mut self, pos: usize) -> Result<(), String> {
+    pub fn seek(&mut self, pos: usize) -> Result<()> {
         if pos > self.data.len() {
-            return Err(format!(
+            return Err(format_err!(
                 "seek(0x{:X}): out of bounds (len 0x{:X})",
                 pos,
                 self.data.len()
@@ -176,7 +177,7 @@ impl<'a> FileWalker<'a> {
 // ---------------------------------------------------------------------------
 
 /// Skip SavePart1_1_1_1 (innermost nested struct of SavePart1).
-fn skip_save_part1_1_1_1(w: &mut FileWalker) -> Result<(), String> {
+fn skip_save_part1_1_1_1(w: &mut FileWalker) -> Result<()> {
     // m_var1: u8
     w.skip(1)?;
     // m_var2: u8 (count for m_vars1: vec of u32)
@@ -189,13 +190,13 @@ fn skip_save_part1_1_1_1(w: &mut FileWalker) -> Result<(), String> {
 }
 
 /// Skip SavePart1_1_1.
-fn skip_save_part1_1_1(w: &mut FileWalker) -> Result<(), String> {
+fn skip_save_part1_1_1(w: &mut FileWalker) -> Result<()> {
     // 6 bytes: var1..var6
     w.skip(6)?;
     // m_var7: u32 count
     let var7 = w.read_u32_le()?;
     if var7 > 0x10000 {
-        return Err(format!(
+        return Err(format_err!(
             "skip_save_part1_1_1: var7={} exceeds 0x10000 at pos 0x{:X}",
             var7,
             w.pos()
@@ -208,7 +209,7 @@ fn skip_save_part1_1_1(w: &mut FileWalker) -> Result<(), String> {
 }
 
 /// Skip SavePart1_1 (the sub-object used in SavePart1 and SavePart4).
-pub fn skip_save_part1_1(w: &mut FileWalker) -> Result<(), String> {
+pub fn skip_save_part1_1(w: &mut FileWalker) -> Result<()> {
     let ver = w.file_version();
 
     // m_var1..m_var4: 4x u32
@@ -290,7 +291,7 @@ pub fn skip_save_part1_1(w: &mut FileWalker) -> Result<(), String> {
 }
 
 /// Skip SavePart1.
-pub fn skip_save_part_1(w: &mut FileWalker) -> Result<(), String> {
+pub fn skip_save_part_1(w: &mut FileWalker) -> Result<()> {
     let ver = w.file_version();
     if ver == 0 {
         return Err("skip_save_part_1: file_version not set".into());
@@ -364,7 +365,7 @@ pub fn skip_save_part_1(w: &mut FileWalker) -> Result<(), String> {
 }
 
 /// Skip SavePart2.
-pub fn skip_save_part_2(w: &mut FileWalker) -> Result<(), String> {
+pub fn skip_save_part_2(w: &mut FileWalker) -> Result<()> {
     let ver = w.file_version();
     if ver == 0 {
         return Err("skip_save_part_2: file_version not set".into());
@@ -564,7 +565,7 @@ pub fn skip_save_part_2(w: &mut FileWalker) -> Result<(), String> {
 }
 
 /// Skip SavePart3.
-pub fn skip_save_part_3(w: &mut FileWalker) -> Result<(), String> {
+pub fn skip_save_part_3(w: &mut FileWalker) -> Result<()> {
     let ver = w.file_version();
     if ver == 0 {
         return Err("skip_save_part_3: file_version not set".into());
@@ -586,7 +587,7 @@ pub fn skip_save_part_3(w: &mut FileWalker) -> Result<(), String> {
         // v1: u32 (inner count)
         let v1 = w.read_u32_le()?;
         if (v1 as i32) < 0 {
-            return Err(format!(
+            return Err(format_err!(
                 "skip_save_part_3: negative inner count v1={} at 0x{:X}",
                 v1,
                 w.pos()
@@ -610,7 +611,7 @@ pub fn skip_save_part_3(w: &mut FileWalker) -> Result<(), String> {
         for _ in 0..var3 {
             let v = w.read_u32_le()?;
             if (v as i32) < 0 {
-                return Err(format!(
+                return Err(format_err!(
                     "skip_save_part_3: negative count v={} at 0x{:X}",
                     v,
                     w.pos()
@@ -637,7 +638,7 @@ pub fn skip_save_part_3(w: &mut FileWalker) -> Result<(), String> {
     // m_var5: u32
     let var5 = w.read_u32_le()?;
     if (var5 as i32) < 0 || var5 > 10000 {
-        return Err(format!(
+        return Err(format_err!(
             "skip_save_part_3: var5={} out of range at 0x{:X}",
             var5,
             w.pos()
@@ -675,7 +676,7 @@ pub fn skip_save_part_3(w: &mut FileWalker) -> Result<(), String> {
 }
 
 /// Skip SavePart4.
-pub fn skip_save_part_4(w: &mut FileWalker) -> Result<(), String> {
+pub fn skip_save_part_4(w: &mut FileWalker) -> Result<()> {
     let ver = w.file_version();
     if ver == 0 {
         return Err("skip_save_part_4: file_version not set".into());
@@ -713,7 +714,7 @@ pub fn skip_save_part_4(w: &mut FileWalker) -> Result<(), String> {
 }
 
 /// Skip SavePart5_1 (sub-object of SavePart5).
-fn skip_save_part5_1(w: &mut FileWalker) -> Result<(), String> {
+fn skip_save_part5_1(w: &mut FileWalker) -> Result<()> {
     let ver = w.file_version();
 
     // m_var1: u32
@@ -813,7 +814,7 @@ fn skip_save_part5_1(w: &mut FileWalker) -> Result<(), String> {
 }
 
 /// Skip SavePart5.
-pub fn skip_save_part_5(w: &mut FileWalker) -> Result<(), String> {
+pub fn skip_save_part_5(w: &mut FileWalker) -> Result<()> {
     let ver = w.file_version();
     if ver == 0 {
         return Err("skip_save_part_5: file_version not set".into());
@@ -832,7 +833,7 @@ pub fn skip_save_part_5(w: &mut FileWalker) -> Result<(), String> {
 
 /// Skip SavePart7.
 #[allow(dead_code)]
-pub fn skip_save_part_7(w: &mut FileWalker) -> Result<(), String> {
+pub fn skip_save_part_7(w: &mut FileWalker) -> Result<()> {
     let ver = w.file_version();
     if ver == 0 {
         return Err("skip_save_part_7: file_version not set".into());

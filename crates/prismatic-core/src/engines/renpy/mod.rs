@@ -1,3 +1,4 @@
+use crate::error::Result;
 mod pickle;
 
 use crate::engines::types::*;
@@ -127,7 +128,7 @@ impl RenpyPlugin {
     }
 
     /// Parse a .save ZIP file and extract the JSON metadata + raw log data
-    fn parse_save_zip(save_path: &Path) -> Result<(serde_json::Value, serde_json::Value), String> {
+    fn parse_save_zip(save_path: &Path) -> Result<(serde_json::Value, serde_json::Value)> {
         let file = fs::File::open(save_path)
             .map_err(|e| format!("Failed to open save file: {e}"))?;
         let mut archive = zip::ZipArchive::new(file)
@@ -274,7 +275,7 @@ impl EnginePlugin for RenpyPlugin {
                 .unwrap_or(false)
     }
 
-    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>, String> {
+    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>> {
         let save_dirs = Self::find_save_dirs(game_dir);
         let mut saves = Vec::new();
 
@@ -308,7 +309,7 @@ impl EnginePlugin for RenpyPlugin {
         Ok(saves)
     }
 
-    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData, String> {
+    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData> {
         let (raw, _) = Self::parse_save_zip(save_path)?;
 
         let variables = Self::extract_variables(&raw);
@@ -324,7 +325,7 @@ impl EnginePlugin for RenpyPlugin {
         })
     }
 
-    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<(), String> {
+    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
         // For Ren'Py, writing back is complex because we need to re-pickle
         // For now, we support raw JSON editing and write back the modified structure
         // The raw editor is the primary editing interface for Ren'Py
@@ -381,7 +382,7 @@ impl EnginePlugin for RenpyPlugin {
         Ok(())
     }
 
-    fn resolve_names(&self, game_dir: &Path) -> Result<NameMap, String> {
+    fn resolve_names(&self, game_dir: &Path) -> Result<NameMap> {
         let mut names = NameMap::default();
         let game_sub = Self::find_game_subdir(game_dir);
 
@@ -400,11 +401,7 @@ impl EnginePlugin for RenpyPlugin {
         Ok(names)
     }
 
-    fn supports_debug_patch(&self) -> bool {
-        true
-    }
-
-    fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo, String> {
+    fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo> {
         let game_sub = Self::find_game_subdir(game_dir);
         let patch_path = game_sub.join("01-debug-patch.rpy");
 
@@ -431,7 +428,7 @@ init +1:
         })
     }
 
-    fn revert_debug_patch(&self, _game_dir: &Path, patch: &PatchInfo) -> Result<(), String> {
+    fn revert_debug_patch(&self, _game_dir: &Path, patch: &PatchInfo) -> Result<()> {
         for entry in &patch.patches {
             if let PatchAction::Created = &entry.action {
                 let path = Path::new(&entry.file_path);

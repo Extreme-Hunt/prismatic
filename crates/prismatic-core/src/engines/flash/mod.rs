@@ -1,3 +1,4 @@
+use crate::error::Result;
 pub mod amf3;
 
 use crate::engines::types::*;
@@ -37,7 +38,7 @@ impl EnginePlugin for FlashSolPlugin {
         Self::has_swf_files(game_dir) || Self::has_sol_files(game_dir)
     }
 
-    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>, String> {
+    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>> {
         let entries = std::fs::read_dir(game_dir)
             .map_err(|e| format!("failed to read dir {}: {e}", game_dir.display()))?;
 
@@ -65,7 +66,7 @@ impl EnginePlugin for FlashSolPlugin {
         Ok(saves)
     }
 
-    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData, String> {
+    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData> {
         let data = std::fs::read(save_path)
             .map_err(|e| format!("failed to read {}: {e}", save_path.display()))?;
 
@@ -100,7 +101,7 @@ impl EnginePlugin for FlashSolPlugin {
         })
     }
 
-    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<(), String> {
+    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
         let original_data = std::fs::read(save_path)
             .map_err(|e| format!("failed to read original {}: {e}", save_path.display()))?;
         let original_sol = amf3::parse_sol(&original_data)?;
@@ -126,7 +127,7 @@ impl EnginePlugin for FlashSolPlugin {
         Ok(())
     }
 
-    fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap, String> {
+    fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
         Ok(NameMap::default())
     }
 }

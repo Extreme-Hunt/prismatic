@@ -140,10 +140,10 @@ pub struct EngineInfo {
     pub name: String,
     pub icon: String,
     pub supports_debug: bool,
+    /// File extensions (without the dot, lower case) that identify save files.
     pub save_extensions: Vec<String>,
     pub description: String,
-    /// If set, the frontend should prompt the user to select a separate save directory
-    /// after detection, using this string as a hint message.
+    /// Shown when choosing a folder: what to pick and where it usually is.
     pub save_dir_hint: Option<String>,
     /// Pick mode: "folder" (default) opens folder picker, "file" opens file dialog.
     #[serde(default = "default_pick_mode")]

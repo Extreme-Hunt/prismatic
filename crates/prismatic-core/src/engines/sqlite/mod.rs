@@ -1,3 +1,4 @@
+use crate::error::Result;
 use crate::engines::types::*;
 use crate::engines::EnginePlugin;
 use rusqlite::Connection;
@@ -47,7 +48,7 @@ impl SqlitePlugin {
         Self::has_matching_extension(path) && Self::is_sqlite_file(path)
     }
 
-    fn get_columns(conn: &Connection, table_name: &str) -> Result<Vec<ColumnMeta>, String> {
+    fn get_columns(conn: &Connection, table_name: &str) -> Result<Vec<ColumnMeta>> {
         let mut stmt = conn
             .prepare(&format!("PRAGMA table_info(\"{}\")", table_name))
             .map_err(|e| format!("PRAGMA table_info failed for {table_name}: {e}"))?;
@@ -66,7 +67,7 @@ impl SqlitePlugin {
         Ok(cols)
     }
 
-    fn get_table_metadata(conn: &Connection) -> Result<Vec<TableMeta>, String> {
+    fn get_table_metadata(conn: &Connection) -> Result<Vec<TableMeta>> {
         let mut stmt = conn
             .prepare(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -129,7 +130,7 @@ impl EnginePlugin for SqlitePlugin {
             .any(|entry| Self::is_save_file(&entry.path()))
     }
 
-    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>, String> {
+    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>> {
         let entries = fs::read_dir(game_dir)
             .map_err(|e| format!("failed to read dir {}: {e}", game_dir.display()))?;
 
@@ -157,7 +158,7 @@ impl EnginePlugin for SqlitePlugin {
         Ok(saves)
     }
 
-    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData, String> {
+    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData> {
         let conn = Connection::open(save_path)
             .map_err(|e| format!("failed to open SQLite db {}: {e}", save_path.display()))?;
 
@@ -176,12 +177,12 @@ impl EnginePlugin for SqlitePlugin {
         })
     }
 
-    fn write_save(&self, _save_path: &Path, _data: &SaveData) -> Result<(), String> {
+    fn write_save(&self, _save_path: &Path, _data: &SaveData) -> Result<()> {
         // Writing is handled by separate update_rows command
         Ok(())
     }
 
-    fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap, String> {
+    fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
         Ok(NameMap::default())
     }
 }

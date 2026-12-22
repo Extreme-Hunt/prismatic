@@ -1,3 +1,4 @@
+use crate::error::{Result, format_err};
 pub mod crypto;
 pub mod reader;
 pub mod vardb;
@@ -55,7 +56,7 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         has_wolf && not_rpgmaker
     }
 
-    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>, String> {
+    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>> {
         let save_dir = game_dir.join("Save");
         if !save_dir.is_dir() {
             return Ok(Vec::new());
@@ -97,7 +98,7 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         Ok(saves)
     }
 
-    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData, String> {
+    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData> {
         let mut buf = fs::read(save_path).map_err(|e| format!("Failed to read: {e}"))?;
         crypto::decrypt(&mut buf);
 
@@ -107,7 +108,7 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         walker.skip(HEADER_SIZE)?; // 20-byte header
         let marker = walker.read_u8()?;
         if marker != SAVE_MARKER {
-            return Err(format!(
+            return Err(format_err!(
                 "Invalid save: expected 0x19 marker, got 0x{:02X}",
                 marker
             ));
@@ -147,7 +148,7 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         })
     }
 
-    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<(), String> {
+    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
         let mut buf = fs::read(save_path).map_err(|e| format!("Failed to read: {e}"))?;
         crypto::decrypt(&mut buf);
 
@@ -157,7 +158,7 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         walker.skip(HEADER_SIZE)?;
         let marker = walker.read_u8()?;
         if marker != SAVE_MARKER {
-            return Err(format!(
+            return Err(format_err!(
                 "Invalid save: expected 0x19 marker, got 0x{:02X}",
                 marker
             ));
@@ -223,15 +224,11 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         Ok(())
     }
 
-    fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap, String> {
+    fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
         Ok(NameMap::default())
     }
 
-    fn supports_debug_patch(&self) -> bool {
-        true
-    }
-
-    fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo, String> {
+    fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo> {
         // Find Game.exe or GamePro.exe (some Wolf RPG Editor games rename the exe)
         let game_exe_name = if game_dir.join("Game.exe").exists() {
             "Game.exe"
@@ -265,7 +262,7 @@ impl EnginePlugin for WolfRpgEditorPlugin {
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format!("Failed to create shortcut: {stderr}"));
+                return Err(format_err!("Failed to create shortcut: {stderr}"));
             }
 
             Ok(PatchInfo {
@@ -315,7 +312,7 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         }
     }
 
-    fn revert_debug_patch(&self, _game_dir: &Path, patch: &PatchInfo) -> Result<(), String> {
+    fn revert_debug_patch(&self, _game_dir: &Path, patch: &PatchInfo) -> Result<()> {
         for entry in &patch.patches {
             if let PatchAction::Created = &entry.action {
                 let path = Path::new(&entry.file_path);

@@ -1,3 +1,4 @@
+use crate::error::{format_err, Result};
 use crate::engines::types::*;
 use crate::engines::utils::has_extension;
 use crate::engines::EnginePlugin;
@@ -35,7 +36,7 @@ impl EnginePlugin for SugarCubePlugin {
         false
     }
 
-    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>, String> {
+    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>> {
         let entries = std::fs::read_dir(game_dir)
             .map_err(|e| format!("failed to read dir {}: {e}", game_dir.display()))?;
 
@@ -63,7 +64,7 @@ impl EnginePlugin for SugarCubePlugin {
         Ok(saves)
     }
 
-    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData, String> {
+    fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData> {
         let content = std::fs::read_to_string(save_path)
             .map_err(|e| format!("failed to read {}: {e}", save_path.display()))?;
 
@@ -84,7 +85,7 @@ impl EnginePlugin for SugarCubePlugin {
         })
     }
 
-    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<(), String> {
+    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
         let json_str = serde_json::to_string(&data.raw)
             .map_err(|e| format!("failed to serialize JSON: {e}"))?;
 
@@ -95,7 +96,7 @@ impl EnginePlugin for SugarCubePlugin {
         Ok(())
     }
 
-    fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap, String> {
+    fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
         Ok(NameMap::default())
     }
 }
@@ -120,15 +121,15 @@ fn is_sugarcube_save(path: &Path) -> bool {
 }
 
 /// Decompress a SugarCube save string (LZString base64) to JSON string.
-fn decompress_save(content: &str) -> Result<String, String> {
+fn decompress_save(content: &str) -> Result<String> {
     let trimmed = content.trim();
     let utf16: Vec<u16> =
         lz_str::decompress_from_base64(trimmed).ok_or("failed to decompress LZString")?;
-    String::from_utf16(&utf16).map_err(|e| format!("failed to decode UTF-16: {e}"))
+    String::from_utf16(&utf16).map_err(|e| format_err!("failed to decode UTF-16: {e}"))
 }
 
 /// Compress a JSON string to SugarCube save format (LZString base64).
-fn compress_save(json_str: &str) -> Result<String, String> {
+fn compress_save(json_str: &str) -> Result<String> {
     let utf16: Vec<u16> = json_str.encode_utf16().collect();
     Ok(lz_str::compress_to_base64(&utf16))
 }
@@ -136,7 +137,7 @@ fn compress_save(json_str: &str) -> Result<String, String> {
 /// Extract variables from the parsed save JSON.
 /// Handles both old format (variables in delta[0].variables)
 /// and new compressed format (data + values dictionary).
-fn extract_variables(raw: &serde_json::Value) -> Result<Vec<Variable>, String> {
+fn extract_variables(raw: &serde_json::Value) -> Result<Vec<Variable>> {
     let delta = raw
         .get("state")
         .and_then(|s| s.get("delta"))

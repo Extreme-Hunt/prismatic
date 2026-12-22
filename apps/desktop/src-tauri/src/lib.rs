@@ -1,26 +1,11 @@
 mod commands;
-mod watcher;
 
 use commands::AppState;
-use prismatic_core::engines::{self, EngineRegistry};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use watcher::FileWatcher;
+use prismatic_core::Session;
+use std::sync::Mutex;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let mut registry = EngineRegistry::new();
-    registry.register(Box::new(engines::rpg_maker_mv::RpgMakerMvPlugin));
-    registry.register(Box::new(engines::pixel_game_maker_mv::PgmmvPlugin));
-    registry.register(Box::new(engines::renpy::RenpyPlugin));
-    registry.register(Box::new(engines::rpg_maker_vx_ace::RpgMakerVxaPlugin));
-    registry.register(Box::new(engines::wolf_rpg_editor::WolfRpgEditorPlugin));
-    registry.register(Box::new(engines::flash::FlashSolPlugin));
-    registry.register(Box::new(engines::unreal_engine::UnrealPlugin));
-    registry.register(Box::new(engines::sugarcube::SugarCubePlugin));
-    registry.register(Box::new(engines::sqlite::SqlitePlugin));
-    registry.register(Box::new(engines::unity::UnityPlugin));
-
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -28,13 +13,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(AppState {
-            registry,
-            current_engine: Mutex::new(None),
-            current_game_dir: Mutex::new(None),
-            last_loaded_save: Mutex::new(None),
-            scan_cache: Mutex::new(HashMap::new()),
+            session: Mutex::new(Session::default()),
         })
-        .manage(Arc::new(Mutex::new(FileWatcher::new())) as watcher::SharedWatcher)
         .invoke_handler(tauri::generate_handler![
             commands::list_engines,
             commands::detect_engine,
@@ -55,8 +35,6 @@ pub fn run() {
             commands::update_rows,
             commands::insert_row,
             commands::delete_rows,
-            watcher::watch_save,
-            watcher::unwatch_save,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

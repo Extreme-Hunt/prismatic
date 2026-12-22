@@ -1,3 +1,4 @@
+use crate::error::{format_err, Result};
 pub mod names;
 
 use crate::engines::types::*;
@@ -37,7 +38,7 @@ fn unwrap_array_mut(val: &mut serde_json::Value) -> Option<&mut Vec<serde_json::
 
 impl RpgMakerMvPlugin {
     /// Find the save directory (www/save/ for MV, save/ for MZ)
-    fn find_save_dir(game_dir: &Path) -> Result<PathBuf, String> {
+    fn find_save_dir(game_dir: &Path) -> Result<PathBuf> {
         let candidates = [
             game_dir.join("www").join("save"),
             game_dir.join("save"),
@@ -51,17 +52,17 @@ impl RpgMakerMvPlugin {
     }
 
     /// Decode .rpgsave: base64 → LZString decompress → JSON
-    fn decode_save(content: &str) -> Result<serde_json::Value, String> {
+    fn decode_save(content: &str) -> Result<serde_json::Value> {
         let decompressed = lz_str::decompress_from_base64(content)
             .ok_or("Failed to LZString decompress save data")?;
         let json_str = String::from_utf16(&decompressed)
             .map_err(|e| format!("Failed to convert decompressed data to string: {e}"))?;
         serde_json::from_str(&json_str)
-            .map_err(|e| format!("Failed to parse decompressed save JSON: {e}"))
+            .map_err(|e| format_err!("Failed to parse decompressed save JSON: {e}"))
     }
 
     /// Encode save data: JSON → LZString compress → base64
-    fn encode_save(data: &serde_json::Value) -> Result<String, String> {
+    fn encode_save(data: &serde_json::Value) -> Result<String> {
         let json_str = serde_json::to_string(data)
             .map_err(|e| format!("Failed to serialize save data: {e}"))?;
         let utf16: Vec<u16> = json_str.encode_utf16().collect();
@@ -504,7 +505,7 @@ impl EnginePlugin for RpgMakerMvPlugin {
             || game_dir.join("www").join("js").join("rmmz_managers.js").exists()
     }
 
-    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>, String> {
+    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>> {
         let save_dir = Self::find_save_dir(game_dir)?;
         let mut saves = Vec::new();
 
@@ -542,7 +543,7 @@ impl EnginePlugin for RpgMakerMvPlugin {
         Ok(saves)
     }
 
-    fn parse_save(&self, save_path: &Path, game_dir: &Path) -> Result<SaveData, String> {
+    fn parse_save(&self, save_path: &Path, game_dir: &Path) -> Result<SaveData> {
         let content = fs::read_to_string(save_path)
             .map_err(|e| format!("Failed to read save file: {e}"))?;
 
@@ -562,7 +563,7 @@ impl EnginePlugin for RpgMakerMvPlugin {
         })
     }
 
-    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<(), String> {
+    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
         let mut raw = data.raw.clone();
         Self::apply_edits(&mut raw, data);
 
@@ -572,15 +573,11 @@ impl EnginePlugin for RpgMakerMvPlugin {
         Ok(())
     }
 
-    fn resolve_names(&self, game_dir: &Path) -> Result<NameMap, String> {
+    fn resolve_names(&self, game_dir: &Path) -> Result<NameMap> {
         names::resolve_names(game_dir)
     }
 
-    fn supports_debug_patch(&self) -> bool {
-        true
-    }
-
-    fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo, String> {
+    fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo> {
         // Find the js/plugins directory
         let plugins_dir = if game_dir.join("www").join("js").join("plugins").is_dir() {
             game_dir.join("www").join("js").join("plugins")
@@ -663,7 +660,7 @@ impl EnginePlugin for RpgMakerMvPlugin {
         })
     }
 
-    fn revert_debug_patch(&self, game_dir: &Path, patch: &PatchInfo) -> Result<(), String> {
+    fn revert_debug_patch(&self, game_dir: &Path, patch: &PatchInfo) -> Result<()> {
         for entry in &patch.patches {
             match &entry.action {
                 PatchAction::Created => {

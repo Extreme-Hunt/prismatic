@@ -1,10 +1,11 @@
+use crate::error::Result;
 use crate::engines::types::NameMap;
 use marshal_rs::{self, Get};
 use std::collections::HashMap;
 use std::path::Path;
 
 /// Load name mappings from Data/*.rvdata2 files for display purposes.
-pub fn resolve_names(game_dir: &Path) -> Result<NameMap, String> {
+pub fn resolve_names(game_dir: &Path) -> Result<NameMap> {
     let data_dir = game_dir.join("Data");
     if !data_dir.exists() {
         return Err("Data directory not found".into());

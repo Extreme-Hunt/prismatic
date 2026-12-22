@@ -1,3 +1,4 @@
+use crate::error::{format_err, Result};
 pub mod crypto;
 pub mod names;
 
@@ -22,11 +23,11 @@ impl PgmmvPlugin {
         game_dir.join("Resources").join("save")
     }
 
-    fn load_key(game_dir: &Path) -> Result<Vec<u8>, String> {
+    fn load_key(game_dir: &Path) -> Result<Vec<u8>> {
         crypto::load_key(&Self::info_json_path(game_dir))
     }
 
-    fn load_project(game_dir: &Path, key: &[u8]) -> Result<serde_json::Value, String> {
+    fn load_project(game_dir: &Path, key: &[u8]) -> Result<serde_json::Value> {
         let path = Self::project_json_path(game_dir);
         if !path.exists() {
             return Err("project.json not found".into());
@@ -37,7 +38,7 @@ impl PgmmvPlugin {
         let json_str = String::from_utf8(decrypted)
             .map_err(|e| format!("project.json is not valid UTF-8: {e}"))?;
         serde_json::from_str(&json_str)
-            .map_err(|e| format!("Failed to parse project.json: {e}"))
+            .map_err(|e| format_err!("Failed to parse project.json: {e}"))
     }
 
     /// Extract structured data from PGMMV save JSON
@@ -147,7 +148,7 @@ impl EnginePlugin for PgmmvPlugin {
         Self::info_json_path(game_dir).exists()
     }
 
-    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>, String> {
+    fn list_saves(&self, game_dir: &Path) -> Result<Vec<SaveFile>> {
         let save_dir = Self::save_dir(game_dir);
         if !save_dir.exists() {
             return Ok(vec![]);
@@ -183,7 +184,7 @@ impl EnginePlugin for PgmmvPlugin {
         Ok(saves)
     }
 
-    fn parse_save(&self, save_path: &Path, game_dir: &Path) -> Result<SaveData, String> {
+    fn parse_save(&self, save_path: &Path, game_dir: &Path) -> Result<SaveData> {
         let key = Self::load_key(game_dir)?;
         let data = fs::read(save_path)
             .map_err(|e| format!("Failed to read save file: {e}"))?;
@@ -213,7 +214,7 @@ impl EnginePlugin for PgmmvPlugin {
         })
     }
 
-    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<(), String> {
+    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
         let game_dir = save_path
             .ancestors()
             .find(|p| Self::info_json_path(p).exists())
@@ -233,7 +234,7 @@ impl EnginePlugin for PgmmvPlugin {
         Ok(())
     }
 
-    fn resolve_names(&self, game_dir: &Path) -> Result<NameMap, String> {
+    fn resolve_names(&self, game_dir: &Path) -> Result<NameMap> {
         let key = Self::load_key(game_dir)?;
         let project = Self::load_project(game_dir, &key)?;
         Ok(names::resolve_names_from_project(&project))

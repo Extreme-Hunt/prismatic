@@ -1,3 +1,4 @@
+use crate::error::{Result, format_err};
 use serde_json::Value as JsonValue;
 
 /// Represents an AMF value (shared between AMF0 and AMF3)
@@ -52,45 +53,45 @@ impl<'a> AmfReader<'a> {
         self.data.len() - self.pos
     }
 
-    fn read_u8(&mut self) -> Result<u8, String> {
+    fn read_u8(&mut self) -> Result<u8> {
         if self.pos >= self.data.len() {
-            return Err(format!("unexpected EOF at position {}", self.pos));
+            return Err(format_err!("unexpected EOF at position {}", self.pos));
         }
         let b = self.data[self.pos];
         self.pos += 1;
         Ok(b)
     }
 
-    fn read_u16_be(&mut self) -> Result<u16, String> {
+    fn read_u16_be(&mut self) -> Result<u16> {
         if self.pos + 2 > self.data.len() {
-            return Err(format!("unexpected EOF reading u16 at {}", self.pos));
+            return Err(format_err!("unexpected EOF reading u16 at {}", self.pos));
         }
         let val = u16::from_be_bytes([self.data[self.pos], self.data[self.pos + 1]]);
         self.pos += 2;
         Ok(val)
     }
 
-    fn read_u32_be(&mut self) -> Result<u32, String> {
+    fn read_u32_be(&mut self) -> Result<u32> {
         if self.pos + 4 > self.data.len() {
-            return Err(format!("unexpected EOF reading u32 at {}", self.pos));
+            return Err(format_err!("unexpected EOF reading u32 at {}", self.pos));
         }
         let val = u32::from_be_bytes(self.data[self.pos..self.pos + 4].try_into().unwrap());
         self.pos += 4;
         Ok(val)
     }
 
-    fn read_f64_be(&mut self) -> Result<f64, String> {
+    fn read_f64_be(&mut self) -> Result<f64> {
         if self.pos + 8 > self.data.len() {
-            return Err(format!("unexpected EOF reading f64 at {}", self.pos));
+            return Err(format_err!("unexpected EOF reading f64 at {}", self.pos));
         }
         let val = f64::from_be_bytes(self.data[self.pos..self.pos + 8].try_into().unwrap());
         self.pos += 8;
         Ok(val)
     }
 
-    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], String> {
+    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8]> {
         if self.pos + len > self.data.len() {
-            return Err(format!(
+            return Err(format_err!(
                 "unexpected EOF reading {} bytes at {}",
                 len, self.pos
             ));
@@ -101,7 +102,7 @@ impl<'a> AmfReader<'a> {
     }
 
     /// Read a U29 variable-length integer.
-    pub fn read_u29(&mut self) -> Result<u32, String> {
+    pub fn read_u29(&mut self) -> Result<u32> {
         let mut result: u32 = 0;
         for i in 0..4u8 {
             let b = self.read_u8()? as u32;
@@ -118,7 +119,7 @@ impl<'a> AmfReader<'a> {
     }
 
     /// Read an AMF3 string (U29-prefixed, with reference table).
-    pub fn read_string(&mut self) -> Result<String, String> {
+    pub fn read_string(&mut self) -> Result<String> {
         let ref_or_len = self.read_u29()?;
         if ref_or_len & 1 == 0 {
             let idx = (ref_or_len >> 1) as usize;
@@ -126,7 +127,7 @@ impl<'a> AmfReader<'a> {
                 .get(idx)
                 .cloned()
                 .ok_or_else(|| {
-                    format!(
+                    format_err!(
                         "invalid string ref {} (table size {})",
                         idx,
                         self.string_table.len()
@@ -146,7 +147,7 @@ impl<'a> AmfReader<'a> {
     }
 
     /// Read a single AMF3 typed value.
-    pub fn read_value(&mut self) -> Result<AmfValue, String> {
+    pub fn read_value(&mut self) -> Result<AmfValue> {
         let marker = self.read_u8()?;
         match marker {
             0x00 => Ok(AmfValue::Undefined),
@@ -174,7 +175,7 @@ impl<'a> AmfReader<'a> {
                 // AMF3 Date: U29 ref/inline, then f64 millis
                 let ref_or_inline = self.read_u29()?;
                 if ref_or_inline & 1 == 0 {
-                    return Err("date reference not supported".to_string());
+                    return Err("date reference not supported".into());
                 }
                 self.object_table.push(());
                 let ms = self.read_f64_be()?;
@@ -182,7 +183,7 @@ impl<'a> AmfReader<'a> {
             }
             0x09 => self.read_array(),
             0x0A => self.read_object(),
-            other => Err(format!(
+            other => Err(format_err!(
                 "unsupported AMF3 marker 0x{:02x} at position {}",
                 other,
                 self.pos - 1
@@ -190,10 +191,10 @@ impl<'a> AmfReader<'a> {
         }
     }
 
-    fn read_array(&mut self) -> Result<AmfValue, String> {
+    fn read_array(&mut self) -> Result<AmfValue> {
         let ref_or_count = self.read_u29()?;
         if ref_or_count & 1 == 0 {
-            return Err(format!(
+            return Err(format_err!(
                 "array reference not supported (ref {})",
                 ref_or_count >> 1
             ));
@@ -221,10 +222,10 @@ impl<'a> AmfReader<'a> {
         Ok(AmfValue::Array { dense, assoc })
     }
 
-    fn read_object(&mut self) -> Result<AmfValue, String> {
+    fn read_object(&mut self) -> Result<AmfValue> {
         let ref_or_traits = self.read_u29()?;
         if ref_or_traits & 1 == 0 {
-            return Err(format!(
+            return Err(format_err!(
                 "object reference not supported (ref {})",
                 ref_or_traits >> 1
             ));
@@ -244,7 +245,7 @@ impl<'a> AmfReader<'a> {
             // bit 2 = externalizable (not supported)
             if ref_or_traits & 0x04 != 0 {
                 let class_name = self.read_string()?;
-                return Err(format!(
+                return Err(format_err!(
                     "externalizable object '{}' not supported",
                     class_name
                 ));
@@ -432,6 +433,7 @@ impl AmfValue {
 
 // --- AMF3 Writer ---
 
+#[derive(Default)]
 pub struct AmfWriter {
     pub buf: Vec<u8>,
     string_table: Vec<String>,
@@ -439,10 +441,7 @@ pub struct AmfWriter {
 
 impl AmfWriter {
     pub fn new() -> Self {
-        Self {
-            buf: Vec::new(),
-            string_table: Vec::new(),
-        }
+        Self::default()
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
@@ -580,55 +579,55 @@ impl<'a> Amf0Reader<'a> {
         self.data.len() - self.pos
     }
 
-    fn read_u8(&mut self) -> Result<u8, String> {
+    fn read_u8(&mut self) -> Result<u8> {
         if self.pos >= self.data.len() {
-            return Err(format!("unexpected EOF at {}", self.pos));
+            return Err(format_err!("unexpected EOF at {}", self.pos));
         }
         let b = self.data[self.pos];
         self.pos += 1;
         Ok(b)
     }
 
-    fn read_u16_be(&mut self) -> Result<u16, String> {
+    fn read_u16_be(&mut self) -> Result<u16> {
         if self.pos + 2 > self.data.len() {
-            return Err(format!("unexpected EOF reading u16 at {}", self.pos));
+            return Err(format_err!("unexpected EOF reading u16 at {}", self.pos));
         }
         let val = u16::from_be_bytes([self.data[self.pos], self.data[self.pos + 1]]);
         self.pos += 2;
         Ok(val)
     }
 
-    fn read_i16_be(&mut self) -> Result<i16, String> {
+    fn read_i16_be(&mut self) -> Result<i16> {
         if self.pos + 2 > self.data.len() {
-            return Err(format!("unexpected EOF reading i16 at {}", self.pos));
+            return Err(format_err!("unexpected EOF reading i16 at {}", self.pos));
         }
         let val = i16::from_be_bytes([self.data[self.pos], self.data[self.pos + 1]]);
         self.pos += 2;
         Ok(val)
     }
 
-    fn read_u32_be(&mut self) -> Result<u32, String> {
+    fn read_u32_be(&mut self) -> Result<u32> {
         if self.pos + 4 > self.data.len() {
-            return Err(format!("unexpected EOF reading u32 at {}", self.pos));
+            return Err(format_err!("unexpected EOF reading u32 at {}", self.pos));
         }
         let val = u32::from_be_bytes(self.data[self.pos..self.pos + 4].try_into().unwrap());
         self.pos += 4;
         Ok(val)
     }
 
-    fn read_f64_be(&mut self) -> Result<f64, String> {
+    fn read_f64_be(&mut self) -> Result<f64> {
         if self.pos + 8 > self.data.len() {
-            return Err(format!("unexpected EOF reading f64 at {}", self.pos));
+            return Err(format_err!("unexpected EOF reading f64 at {}", self.pos));
         }
         let val = f64::from_be_bytes(self.data[self.pos..self.pos + 8].try_into().unwrap());
         self.pos += 8;
         Ok(val)
     }
 
-    fn read_string_short(&mut self) -> Result<String, String> {
+    fn read_string_short(&mut self) -> Result<String> {
         let len = self.read_u16_be()? as usize;
         if self.pos + len > self.data.len() {
-            return Err(format!("unexpected EOF reading string at {}", self.pos));
+            return Err(format_err!("unexpected EOF reading string at {}", self.pos));
         }
         let s = String::from_utf8(self.data[self.pos..self.pos + len].to_vec())
             .map_err(|e| format!("invalid UTF-8 at {}: {e}", self.pos))?;
@@ -636,10 +635,10 @@ impl<'a> Amf0Reader<'a> {
         Ok(s)
     }
 
-    fn read_string_long(&mut self) -> Result<String, String> {
+    fn read_string_long(&mut self) -> Result<String> {
         let len = self.read_u32_be()? as usize;
         if self.pos + len > self.data.len() {
-            return Err(format!("unexpected EOF reading long string at {}", self.pos));
+            return Err(format_err!("unexpected EOF reading long string at {}", self.pos));
         }
         let s = String::from_utf8(self.data[self.pos..self.pos + len].to_vec())
             .map_err(|e| format!("invalid UTF-8 at {}: {e}", self.pos))?;
@@ -648,14 +647,14 @@ impl<'a> Amf0Reader<'a> {
     }
 
     /// Read key-value pairs until 00 00 09 end marker.
-    fn read_object_pairs(&mut self) -> Result<Vec<(String, AmfValue)>, String> {
+    fn read_object_pairs(&mut self) -> Result<Vec<(String, AmfValue)>> {
         let mut pairs = Vec::new();
         loop {
             let key = self.read_string_short()?;
             if key.is_empty() {
                 let end = self.read_u8()?;
                 if end != 0x09 {
-                    return Err(format!(
+                    return Err(format_err!(
                         "expected object end marker 0x09, got 0x{:02x}",
                         end
                     ));
@@ -668,7 +667,7 @@ impl<'a> Amf0Reader<'a> {
         Ok(pairs)
     }
 
-    pub fn read_value(&mut self) -> Result<AmfValue, String> {
+    pub fn read_value(&mut self) -> Result<AmfValue> {
         let marker = self.read_u8()?;
         match marker {
             0x00 => {
@@ -729,7 +728,7 @@ impl<'a> Amf0Reader<'a> {
                 let s = self.read_string_long()?;
                 Ok(AmfValue::String(s))
             }
-            other => Err(format!(
+            other => Err(format_err!(
                 "unsupported AMF0 marker 0x{:02x} at position {}",
                 other,
                 self.pos - 1
@@ -740,13 +739,14 @@ impl<'a> Amf0Reader<'a> {
 
 // --- AMF0 Writer ---
 
+#[derive(Default)]
 pub struct Amf0Writer {
     pub buf: Vec<u8>,
 }
 
 impl Amf0Writer {
     pub fn new() -> Self {
-        Self { buf: Vec::new() }
+        Self::default()
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
@@ -862,13 +862,13 @@ pub struct SolFile {
 }
 
 /// Parse a complete .sol file from bytes.
-pub fn parse_sol(data: &[u8]) -> Result<SolFile, String> {
+pub fn parse_sol(data: &[u8]) -> Result<SolFile> {
     if data.len() < 18 {
         return Err("file too small for SOL header".into());
     }
 
     if data[0] != 0x00 || data[1] != 0xBF {
-        return Err(format!("bad magic: {:02x} {:02x}", data[0], data[1]));
+        return Err(format_err!("bad magic: {:02x} {:02x}", data[0], data[1]));
     }
 
     let mut reader = AmfReader::new(data);
@@ -877,7 +877,7 @@ pub fn parse_sol(data: &[u8]) -> Result<SolFile, String> {
     let _length = reader.read_u32_be()?;
     let sig = reader.read_bytes(4)?;
     if sig != b"TCSO" {
-        return Err(format!("bad signature: {:?}", sig));
+        return Err(format_err!("bad signature: {:?}", sig));
     }
 
     let _marker = reader.read_u16_be()?;
@@ -900,7 +900,7 @@ pub fn parse_sol(data: &[u8]) -> Result<SolFile, String> {
                 if amf0.remaining() > 0 {
                     let term = amf0.read_u8()?;
                     if term != 0x00 {
-                        return Err(format!(
+                        return Err(format_err!(
                             "expected AMF0 pair terminator 0x00, got 0x{:02x} after key '{}'",
                             term, key
                         ));
@@ -919,7 +919,7 @@ pub fn parse_sol(data: &[u8]) -> Result<SolFile, String> {
                 if reader.remaining() > 0 {
                     let term = reader.read_u8()?;
                     if term != 0x00 {
-                        return Err(format!(
+                        return Err(format_err!(
                             "expected AMF3 pair terminator 0x00, got 0x{:02x} after key '{}'",
                             term, key
                         ));
@@ -930,7 +930,7 @@ pub fn parse_sol(data: &[u8]) -> Result<SolFile, String> {
             pairs
         }
         v => {
-            return Err(format!("unsupported AMF version {v} (supported: 0, 3)"));
+            return Err(format_err!("unsupported AMF version {v} (supported: 0, 3)"));
         }
     };
 

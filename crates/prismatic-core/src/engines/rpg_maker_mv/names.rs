@@ -1,9 +1,10 @@
+use crate::error::{format_err, Result};
 use crate::engines::types::NameMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Find the data directory (www/data/ for MV, data/ for MZ)
-pub fn find_data_dir(game_dir: &Path) -> Result<PathBuf, String> {
+pub fn find_data_dir(game_dir: &Path) -> Result<PathBuf> {
     let candidates = [
         game_dir.join("www").join("data"),
         game_dir.join("data"),
@@ -16,14 +17,14 @@ pub fn find_data_dir(game_dir: &Path) -> Result<PathBuf, String> {
     Err("Could not find data directory (www/data/ or data/)".into())
 }
 
-fn read_json(path: &Path) -> Result<serde_json::Value, String> {
+fn read_json(path: &Path) -> Result<serde_json::Value> {
     let content = fs::read_to_string(path)
         .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
     serde_json::from_str(&content)
-        .map_err(|e| format!("Failed to parse {}: {e}", path.display()))
+        .map_err(|e| format_err!("Failed to parse {}: {e}", path.display()))
 }
 
-pub fn resolve_names(game_dir: &Path) -> Result<NameMap, String> {
+pub fn resolve_names(game_dir: &Path) -> Result<NameMap> {
     let data_dir = find_data_dir(game_dir)?;
     let mut names = NameMap::default();
 
