@@ -180,25 +180,25 @@ fn xml_to_json(xml_content: &str) -> Result<serde_json::Value, String> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
-                let tag_name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let tag_name = e.name().as_ref().to_string();
                 let mut element_map = Map::new();
 
                 // Process attributes
                 for attr in e.attributes().flatten() {
-                    let key = format!("@{}", String::from_utf8_lossy(attr.key.as_ref()));
-                    let val = String::from_utf8_lossy(&attr.value).to_string();
+                    let key = format!("@{}", attr.key.as_ref());
+                    let val = attr.value.into_owned();
                     element_map.insert(key, Value::String(val));
                 }
 
                 stack.push((tag_name, element_map));
             }
             Ok(Event::Empty(ref e)) => {
-                let tag_name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let tag_name = e.name().as_ref().to_string();
                 let mut element_map = Map::new();
 
                 for attr in e.attributes().flatten() {
-                    let key = format!("@{}", String::from_utf8_lossy(attr.key.as_ref()));
-                    let val = String::from_utf8_lossy(&attr.value).to_string();
+                    let key = format!("@{}", attr.key.as_ref());
+                    let val = attr.value.into_owned();
                     element_map.insert(key, Value::String(val));
                 }
 
@@ -214,7 +214,7 @@ fn xml_to_json(xml_content: &str) -> Result<serde_json::Value, String> {
                 }
             }
             Ok(Event::Text(ref e)) => {
-                let text = String::from_utf8_lossy(e.as_ref()).to_string();
+                let text = e.as_ref().to_string();
                 if !text.is_empty() {
                     if let Some(current) = stack.last_mut() {
                         current.1.insert("#text".to_string(), Value::String(text));
