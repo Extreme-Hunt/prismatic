@@ -13,8 +13,8 @@ use base64::Engine;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const KEY_ENV: &str = "TAURI_SIGNING_PRIVATE_KEY";
-pub const PASSWORD_ENV: &str = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD";
+pub const KEY_ENV: &str = "UPDATER_SIGNING_KEY";
+pub const PASSWORD_ENV: &str = "UPDATER_SIGNING_KEY_PASSWORD";
 
 /// The updater public key built into every release since 1.0.0
 /// (`packaging/updater.pub`, base64 of the minisign public-key file).

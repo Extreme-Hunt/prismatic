@@ -142,8 +142,8 @@ Releases are built, signed and published by [`.github/workflows/release.yml`](.g
 
 One-time setup (repository owner): under **Settings → Secrets and variables → Actions**, add two repository secrets:
 
-- `TAURI_SIGNING_PRIVATE_KEY`: the content of the updater private key file, the key with ID `7E925295FA6C13FA`. Its public key is in [`packaging/updater.pub`](packaging/updater.pub) and built into every release since 1.0.0.
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: the key's password (an empty value if it has none).
+- `UPDATER_SIGNING_KEY`: the content of the updater private key file, the key with ID `7E925295FA6C13FA`. Its public key is in [`packaging/updater.pub`](packaging/updater.pub) and built into every release since 1.0.0.
+- `UPDATER_SIGNING_KEY_PASSWORD`: the key's password (an empty value if it has none).
 
 The release fails if the key is missing, and checks every signature against `packaging/updater.pub` before publishing, so a wrong key can't reach users.
 
