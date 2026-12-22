@@ -62,10 +62,28 @@ pub enum EditorAction {
     FocusSearch,
     /// Open or close the changes overlay (narrow windows).
     ToggleChanges,
-    /// Phase 3b: batch mode (Ctrl+B).
+    /// Batch mode (Ctrl+B).
     ToggleBatch,
-    /// Phase 3b: compare two saves.
+    /// Pick another save and compare the open one with it.
     Compare,
-    /// Phase 3b: the backups dialog.
+    /// Compare the open save with this file (a backup).
+    CompareWith {
+        path: PathBuf,
+        label: String,
+    },
+    /// The backups dialog.
     Backups,
+    /// Restore this backup over the open save (already confirmed), then
+    /// read the save again. `when` names the backup for messages.
+    RestoreBackup {
+        path: PathBuf,
+        when: String,
+    },
+    /// Turn the engine's debug patch on or off (off is confirmed first).
+    SetDebug(bool),
+    /// Delete rows from a SQLite table (already confirmed).
+    DeleteRows {
+        table: String,
+        rowids: Vec<i64>,
+    },
 }

@@ -110,6 +110,9 @@ pub fn mv_game(root: &Path) -> PathBuf {
         std::fs::create_dir_all(www.join(dir)).unwrap();
     }
     std::fs::write(www.join("js").join("rpg_managers.js"), "// synthetic\n").unwrap();
+    // An empty plugin list, so the debug patch has somewhere to go.
+    std::fs::create_dir_all(www.join("js").join("plugins")).unwrap();
+    std::fs::write(www.join("js").join("plugins.js"), "var $plugins =\n[\n];\n").unwrap();
     let data = www.join("data");
     let mut var_names = vec![""; 41];
     for (i, n) in [

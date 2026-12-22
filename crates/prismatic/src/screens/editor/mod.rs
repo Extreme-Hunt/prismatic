@@ -38,8 +38,10 @@ pub mod variables;
 
 use crate::actions::{AppAction, EditorAction};
 use crate::app::Cx;
+use crate::dialogs::confirm::{ButtonKind, Confirm, ConfirmButton};
 use crate::dialogs::disk_changes::DiskChanges;
 use crate::editor::model::{Document, EditCommand, Sync};
+use crate::engine_meta::{self, DebugInfo};
 use crate::fonts::role;
 use crate::keymap::{Command, Keymap};
 use crate::notify::FlashKind;
@@ -49,7 +51,7 @@ use crate::widgets::{self, PrimaryButton};
 use egui::{Align, Id, Key, Layout, Margin, RichText, Ui};
 use egui_phosphor::regular as icon;
 use prismatic_core::diff::compute_diff;
-use prismatic_core::engines::types::{EngineInfo, NameMap, SaveData, SaveFile};
+use prismatic_core::engines::types::{EngineInfo, NameMap, PatchInfo, SaveData, SaveFile};
 use prismatic_core::engines::EnginePlugin;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -144,10 +146,27 @@ struct ReloadJob {
     old_disk: Value,
 }
 
+/// The debug patch, as found on disk.
+enum Debug {
+    /// The engine has no debug patch.
+    Unsupported,
+    Checking(Task<Option<PatchInfo>>),
+    Known(Option<PatchInfo>),
+    /// Applying (`on`) or reverting it. `files` are the files a revert
+    /// removes, for the confirmation message.
+    Working {
+        on: bool,
+        files: Vec<String>,
+        task: Task<Result<Option<PatchInfo>, String>>,
+    },
+}
+
 pub struct EditorScreen {
     pub engine: EngineInfo,
     plugin: Arc<dyn EnginePlugin>,
     pub game_dir: PathBuf,
+    debug: Debug,
+    debug_info: Option<DebugInfo>,
     saves: Saves,
     /// Saves are listed again after a write (sizes and times change); the
     /// old list stays usable meanwhile.
@@ -179,10 +198,17 @@ impl EditorScreen {
         let engine = plugin.info();
         let saves = Saves::Loading(list_saves(ctx, &plugin, &game_dir));
         let renpy = engine.id == "renpy";
+        let debug_info = engine_meta::debug_info(&engine.id).filter(|_| engine.supports_debug);
+        let debug = match debug_info {
+            Some(_) => Debug::Checking(debug_status(ctx, &plugin, &game_dir)),
+            None => Debug::Unsupported,
+        };
         Self {
             engine,
             plugin,
             game_dir,
+            debug,
+            debug_info,
             saves,
             refresh: None,
             selected: None,
@@ -296,9 +322,116 @@ impl EditorScreen {
         }
         self.poll_save(ctx, cx);
         self.poll_reload(cx);
+        self.poll_debug(ctx, cx);
         if let Some(doc) = self.document_mut() {
             doc.set_depth(cx.prefs.undo_history_depth as usize);
         }
+    }
+
+    fn poll_debug(&mut self, ctx: &egui::Context, cx: &mut Cx<'_>) {
+        match &mut self.debug {
+            Debug::Checking(task) => {
+                let result = task.poll().result;
+                if result.is_some() || task.is_finished() {
+                    self.debug = Debug::Known(result.flatten());
+                }
+            }
+            Debug::Working { on, files, task } => {
+                let result = match task.poll().result {
+                    Some(r) => r,
+                    None if task.is_finished() => Err("the patch stopped unexpectedly".into()),
+                    None => return,
+                };
+                let (on, files) = (*on, std::mem::take(files));
+                match result {
+                    Ok(status) => {
+                        let text = if on {
+                            let added = status
+                                .as_ref()
+                                .map(|p| self.patch_files(p))
+                                .unwrap_or_default();
+                            let key = self
+                                .debug_info
+                                .and_then(|d| d.keys.first().copied())
+                                .map(|(k, what)| {
+                                    format!(" In the game, {k} opens the {}.", what.to_lowercase())
+                                })
+                                .unwrap_or_default();
+                            if added.is_empty() {
+                                format!("Debug mode is on.{key}")
+                            } else {
+                                format!("Debug mode is on: added {}.{key}", added.join(", "))
+                            }
+                        } else if files.is_empty() {
+                            "Debug mode is off.".to_string()
+                        } else {
+                            format!("Debug mode is off: removed {}.", files.join(", "))
+                        };
+                        cx.notify.flash(text, FlashKind::Success);
+                        self.debug = Debug::Known(status);
+                    }
+                    Err(e) => {
+                        let what = if on {
+                            "turn debug mode on"
+                        } else {
+                            "turn debug mode off"
+                        };
+                        cx.notify.error_with_action(
+                            format!("Couldn't {what}: {e}"),
+                            "Try again",
+                            AppAction::Editor(EditorAction::SetDebug(on)),
+                        );
+                        self.debug =
+                            Debug::Checking(debug_status(ctx, &self.plugin, &self.game_dir));
+                    }
+                }
+            }
+            Debug::Unsupported | Debug::Known(_) => {}
+        }
+    }
+
+    /// The files of a patch, relative to the game folder.
+    fn patch_files(&self, patch: &PatchInfo) -> Vec<String> {
+        patch
+            .patches
+            .iter()
+            .map(|e| {
+                let path = Path::new(&e.file_path);
+                path.strip_prefix(&self.game_dir)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect()
+    }
+
+    /// Whether the debug patch is on, as last read from disk.
+    pub fn debug_on(&self) -> Option<bool> {
+        match &self.debug {
+            Debug::Known(p) => Some(p.is_some()),
+            _ => None,
+        }
+    }
+
+    fn set_debug(&mut self, ctx: &egui::Context, on: bool) {
+        let files = match &self.debug {
+            Debug::Known(Some(p)) if !on => self.patch_files(p),
+            Debug::Known(_) => Vec::new(),
+            _ => return,
+        };
+        let plugin = Arc::clone(&self.plugin);
+        let dir = self.game_dir.clone();
+        let task = tasks::spawn(ctx, "debug-patch", move |_| {
+            if on {
+                plugin.apply_debug_patch(&dir).map_err(|e| e.to_string())?;
+            } else if let Some(patch) = plugin.debug_patch_status(&dir) {
+                plugin
+                    .revert_debug_patch(&dir, &patch)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(plugin.debug_patch_status(&dir))
+        });
+        self.debug = Debug::Working { on, files, task };
     }
 
     fn open_document(&mut self, loaded: Loaded, cx: &mut Cx<'_>) {
@@ -459,13 +592,18 @@ impl EditorScreen {
             }
             EditorAction::FocusSearch => self.focus_search = true,
             EditorAction::ToggleChanges => self.changes_open = !self.changes_open,
+            EditorAction::SetDebug(on) => self.set_debug(ctx, on),
             EditorAction::ToggleBatch => {
                 if self.tab != Tab::Raw && self.document().is_some_and(|d| d.scope().sections) {
                     self.batch = !self.batch;
                 }
             }
-            // Phase 3b.
-            EditorAction::Compare | EditorAction::Backups => {}
+            // Later in this phase.
+            EditorAction::Compare
+            | EditorAction::Backups
+            | EditorAction::CompareWith { .. }
+            | EditorAction::RestoreBackup { .. }
+            | EditorAction::DeleteRows { .. } => {}
         }
     }
 
@@ -843,9 +981,88 @@ impl EditorScreen {
         }
     }
 
-    /// Phase 3b draws the debug-mode switch here (engines with
-    /// `supports_debug`), with the in-game hotkeys under it.
-    pub fn debug_controls(&mut self, _ui: &mut Ui, _cx: &mut Cx<'_>) {}
+    /// The debug-mode switch (engines with a debug patch), read from disk:
+    /// on shows the in-game keys, off says what turning it on changes.
+    /// Turning it off asks first.
+    pub fn debug_controls(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let Some(info) = self.debug_info else {
+            return;
+        };
+        let p = palette(ui.ctx());
+        ui.add_space(12.0);
+        let (on, busy) = match &self.debug {
+            Debug::Unsupported => return,
+            Debug::Checking(_) => (false, Some("Checking…")),
+            Debug::Known(patch) => (patch.is_some(), None),
+            Debug::Working { on: true, .. } => (false, Some("Turning on…")),
+            Debug::Working { on: false, .. } => (true, Some("Turning off…")),
+        };
+        let mut toggle = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Debug mode").color(p.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let r = ui
+                    .add_enabled_ui(busy.is_none(), |ui| {
+                        switches::on_off(ui, &p, on, "Debug mode")
+                    })
+                    .inner;
+                if r.clicked() {
+                    toggle = Some(r.id);
+                }
+            });
+        });
+        if let Some(text) = busy {
+            widgets::busy(ui, text);
+        } else if on {
+            ui.label(widgets::label(&p, "In the game"));
+            egui::Grid::new("debug_keys")
+                .num_columns(2)
+                .spacing([8.0, 3.0])
+                .show(ui, |ui| {
+                    for (key, what) in info.keys {
+                        ui.label(widgets::mono_meta(&p, *key).color(p.text));
+                        ui.add(egui::Label::new(widgets::meta(&p, *what)).wrap());
+                        ui.end_row();
+                    }
+                });
+        } else {
+            let note = info.note.trim_end_matches('.');
+            ui.add(egui::Label::new(widgets::meta(&p, format!("{note}."))).wrap());
+        }
+        let Some(opener) = toggle else {
+            return;
+        };
+        if on {
+            let files = match &self.debug {
+                Debug::Known(Some(patch)) => self.patch_files(patch),
+                _ => Vec::new(),
+            };
+            let removed = if files.is_empty() {
+                "Prismatic undoes its changes to the game".to_string()
+            } else {
+                format!("Prismatic removes {}", files.join(", "))
+            };
+            cx.open_dialog(
+                Box::new(Confirm::new(
+                    "Turn off debug mode?",
+                    format!("{removed}, and the in-game debug keys stop working."),
+                    vec![
+                        ConfirmButton::cancel(),
+                        ConfirmButton::new(
+                            "Turn off debug mode",
+                            ButtonKind::Danger,
+                            Some(AppAction::Editor(EditorAction::SetDebug(false))),
+                        ),
+                    ],
+                    0,
+                )),
+                Some(opener),
+            );
+        } else {
+            cx.actions
+                .push(AppAction::Editor(EditorAction::SetDebug(true)));
+        }
+    }
 
     fn centre(&mut self, ui: &mut Ui, p: &Palette, debounce: f64, batch_keys: &str, out: &mut Out) {
         let Some(name) = self.selected_save_name().map(str::to_string) else {
@@ -1083,6 +1300,18 @@ fn empty_state(ui: &mut Ui, p: &Palette, title: &str, body: &str) {
         ui.set_max_width(420.0);
         ui.add(egui::Label::new(RichText::new(body).color(p.text_secondary)).wrap());
     });
+}
+
+fn debug_status(
+    ctx: &egui::Context,
+    plugin: &Arc<dyn EnginePlugin>,
+    dir: &Path,
+) -> Task<Option<PatchInfo>> {
+    let plugin = Arc::clone(plugin);
+    let dir = dir.to_path_buf();
+    tasks::spawn(ctx, "debug-status", move |_| {
+        plugin.debug_patch_status(&dir)
+    })
 }
 
 fn list_saves(

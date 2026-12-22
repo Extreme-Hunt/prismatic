@@ -315,3 +315,49 @@ fn batch_set_quantity_is_one_undo_step() {
     assert_eq!(unsaved(&h), 0);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn debug_mode_turns_on_and_asks_before_turning_off() {
+    let (mut h, root, _save) = open("debug", (1280.0, 800.0));
+    let plugins = root.join(common::GAME_NAME).join("www").join("js");
+    let plugin = plugins.join("plugins").join("SaveEditorDebug.js");
+    step_until(&mut h, "the debug status", |h| {
+        h.state().editor().is_some_and(|e| e.debug_on().is_some())
+    });
+    assert_eq!(h.state().editor().unwrap().debug_on(), Some(false));
+    h.get_by_role_and_label(Role::CheckBox, "Debug mode")
+        .click();
+    step_until(&mut h, "debug mode on", |h| {
+        h.state().editor().unwrap().debug_on() == Some(true)
+    });
+    assert!(plugin.exists());
+    let list = std::fs::read_to_string(plugins.join("plugins.js")).unwrap();
+    assert!(list.contains("SaveEditorDebug"));
+    h.run_steps(2);
+    h.get_by_label_contains("Debug mode is on: added www/js/plugins/SaveEditorDebug.js");
+    h.get_by_label("F9");
+
+    // Off asks first; Cancel leaves it on.
+    h.get_by_role_and_label(Role::CheckBox, "Debug mode")
+        .click();
+    step_until(&mut h, "the confirmation", |h| {
+        h.query_by_label("Turn off debug mode?").is_some()
+    });
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert!(plugin.exists());
+    h.get_by_role_and_label(Role::CheckBox, "Debug mode")
+        .click();
+    step_until(&mut h, "the confirmation", |h| {
+        h.query_by_label("Turn off debug mode").is_some()
+    });
+    h.get_by_role_and_label(Role::Button, "Turn off debug mode")
+        .click();
+    step_until(&mut h, "debug mode off", |h| {
+        h.state().editor().unwrap().debug_on() == Some(false)
+    });
+    assert!(!plugin.exists());
+    let list = std::fs::read_to_string(plugins.join("plugins.js")).unwrap();
+    assert!(!list.contains("SaveEditorDebug"));
+    std::fs::remove_dir_all(&root).ok();
+}
