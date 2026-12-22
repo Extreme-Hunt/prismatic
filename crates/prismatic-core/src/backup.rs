@@ -61,7 +61,7 @@ impl BackupManager {
             .filter_map(|entry| {
                 let entry = entry.ok()?;
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with(&file_name) && name != file_name {
+                if is_backup_of(&name, &file_name) {
                     let meta = entry.metadata().ok()?;
                     Some(BackupEntry {
                         path: entry.path().to_string_lossy().to_string(),
@@ -96,11 +96,11 @@ impl BackupManager {
         Ok(parent.join("save_backups"))
     }
 
-    fn prune_old_backups(backup_dir: &Path, file_prefix: &str) -> Result<()> {
+    fn prune_old_backups(backup_dir: &Path, file_name: &str) -> Result<()> {
         let mut backups: Vec<_> = fs::read_dir(backup_dir)
             .map_err(|e| format!("Failed to read backup dir: {e}"))?
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().starts_with(file_prefix))
+            .filter(|e| is_backup_of(&e.file_name().to_string_lossy(), file_name))
             .collect();
 
         backups.sort_by(|a, b| {
@@ -114,6 +114,32 @@ impl BackupManager {
         }
 
         Ok(())
+    }
+}
+
+/// Whether `name` is a backup of the save called `file_name`: exactly
+/// `{file_name}_{YYYYMMDD}_{HHMMSS}`, optionally followed by `_{n}` (several
+/// backups in one second). A plain prefix match would also take the backups
+/// of `save.dat2` for `save.dat`.
+fn is_backup_of(name: &str, file_name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix(file_name)
+        .and_then(|r| r.strip_prefix('_'))
+    else {
+        return false;
+    };
+    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = rest.split('_');
+    let (Some(date), Some(time)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    if !digits(date, 8) || !digits(time, 6) {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, _) => true,
+        (Some(n), None) => !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()),
+        _ => false,
     }
 }
 
@@ -321,7 +347,7 @@ mod tests {
         let base_time = SystemTime::now() - Duration::from_secs(total as u64 * 10);
 
         for i in 0..total {
-            let name = format!("save.dat_backup_{:03}", i);
+            let name = format!("save.dat_20240101_{:06}", i);
             let path = backup_dir.join(&name);
             fs::write(&path, b"x").unwrap();
             let mtime = base_time + Duration::from_secs(i as u64 * 10);
@@ -358,7 +384,7 @@ mod tests {
 
         let count = MAX_BACKUPS - 2;
         for i in 0..count {
-            let name = format!("save.dat_backup_{:03}", i);
+            let name = format!("save.dat_20240101_{:06}", i);
             let path = backup_dir.join(&name);
             fs::write(&path, b"x").unwrap();
         }
@@ -395,6 +421,46 @@ mod tests {
         assert_eq!(paths.len(), 3, "each backup gets its own file");
         assert_eq!(BackupManager::list_backups(&save_path).unwrap().len(), 3);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn test_backups_of_a_longer_name_are_not_listed() {
+        let dir = make_test_dir("similar_names");
+        let save_path = dir.join("save.dat");
+        let other = dir.join("save.dat2");
+        write_file(&save_path, b"one");
+        write_file(&other, b"two");
+        BackupManager::create_backup(&save_path).unwrap();
+        BackupManager::create_backup(&other).unwrap();
+        BackupManager::create_backup(&other).unwrap();
+        // Not backups at all, though they share the prefix.
+        let backup_dir = dir.join("save_backups");
+        write_file(&backup_dir.join("save.dat_notes.txt"), b"x");
+        write_file(&backup_dir.join("save.dat_20240101_120000_x"), b"x");
+
+        let mine = BackupManager::list_backups(&save_path).unwrap();
+        assert_eq!(mine.len(), 1, "{mine:?}");
+        assert!(mine[0].name.starts_with("save.dat_2"));
+        assert_eq!(BackupManager::list_backups(&other).unwrap().len(), 2);
+
+        // Pruning one save never deletes another save's backups.
+        for _ in 0..MAX_BACKUPS + 2 {
+            BackupManager::create_backup(&save_path).unwrap();
+        }
+        assert_eq!(BackupManager::list_backups(&save_path).unwrap().len(), MAX_BACKUPS);
+        assert_eq!(BackupManager::list_backups(&other).unwrap().len(), 2);
+        assert!(backup_dir.join("save.dat_notes.txt").exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn test_backup_name_pattern() {
+        assert!(is_backup_of("a.sav_20240101_120000", "a.sav"));
+        assert!(is_backup_of("a.sav_20240101_120000_3", "a.sav"));
+        assert!(!is_backup_of("a.sav", "a.sav"));
+        assert!(!is_backup_of("a.sav2_20240101_120000", "a.sav"));
+        assert!(!is_backup_of("a.sav_2024_120000", "a.sav"));
+        assert!(!is_backup_of("a.sav_20240101_120000_", "a.sav"));
     }
 
     // -------------------------------------------------------------------------
