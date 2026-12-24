@@ -43,7 +43,9 @@ for file in "$dir"/*; do
       expect "$name" DEB "$out/usr/bin/prismatic"
       ;;
     *.rpm)
-      (cd "$out" && rpm2cpio "$file" | cpio -idm --quiet)
+      # Installed into an empty root (needs root), which also shows that rpm
+      # accepts the package.
+      rpm --root "$out" -i --nodeps --noscripts "$file"
       expect "$name" RPM "$out/usr/bin/prismatic"
       ;;
     *.AppImage)

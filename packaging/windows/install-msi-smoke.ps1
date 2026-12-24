@@ -55,7 +55,8 @@ function Invoke-Msiexec([string] $What, [string] $Arguments, [int] $Expected = 0
   Get-Process prismatic -ErrorAction SilentlyContinue | Stop-Process -Force
   $code = if ($process.ExitCode -in 1641, 3010) { 0 } else { $process.ExitCode }
   if ($code -ne $Expected) {
-    Get-Content -LiteralPath $log -Tail 80 | Write-Host
+    # The cause stands before the first action that returned 3; the log's end only lists properties.
+    Select-String -LiteralPath $log -Pattern 'Return value 3' -Context 40, 5 | Select-Object -First 1 | Out-String -Width 250 | Write-Host
     throw "msiexec ($What) exited $($process.ExitCode), expected $Expected."
   }
 }

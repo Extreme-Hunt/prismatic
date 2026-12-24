@@ -6,8 +6,8 @@ description: Tools to build the app and its Linux packages in an ubuntu:22.04 co
 runs:
   using: composite
   steps:
-    # file for appimagetool; the validators package.sh runs; rpm and cpio to
-    # inspect the .rpm. No -dev packages: winit, glow and rfd open the system
+    # file for appimagetool; the validators package.sh runs; rpm to
+    # install the .rpm. No -dev packages: winit, glow and rfd open the system
     # libraries at run time.
     - name: Install system packages
       shell: bash
@@ -15,7 +15,7 @@ runs:
         DEBIAN_FRONTEND: noninteractive
       run: |
         apt-get install -y --no-install-recommends \
-          build-essential curl file desktop-file-utils appstream rpm cpio shellcheck
+          build-essential curl file desktop-file-utils appstream rpm shellcheck
 
     # nfpm 2.47.0, checked against the SHA-256 from its release's checksums.txt.
     - name: Install nfpm
