@@ -5,6 +5,10 @@
 //! content of its `.sig` file. 1.0.0 looks up `{os}-x86_64-{installer}` and
 //! then `{os}-x86_64`; 2.x also uses `windows-x86_64-portable` for the
 //! standalone exe.
+//!
+//! There is no setup program since 2.0.0, so no `windows-x86_64-nsis` or
+//! `windows-x86_64` entry: copies of 1.0.0 installed with it, and its
+//! standalone exe, would run the MSI beside themselves. They find no update.
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
@@ -13,7 +17,6 @@ use std::path::{Path, PathBuf};
 /// Which asset each key points at, by file-name pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asset {
-    NsisSetup,
     Msi,
     AppImage,
     Deb,
@@ -24,20 +27,17 @@ enum Asset {
 impl Asset {
     fn matches(self, name: &str) -> bool {
         match self {
-            Asset::NsisSetup => name.ends_with("-setup.exe"),
             Asset::Msi => name.ends_with(".msi"),
             Asset::AppImage => name.ends_with(".AppImage"),
             Asset::Deb => name.ends_with(".deb"),
             Asset::Rpm => name.ends_with(".rpm"),
-            Asset::Portable => name.ends_with("_standalone.exe"),
+            Asset::Portable => name.ends_with("-standalone.exe"),
         }
     }
 }
 
 /// latest.json keys, in the order they are written.
 const KEYS: &[(&str, Asset)] = &[
-    ("windows-x86_64", Asset::NsisSetup),
-    ("windows-x86_64-nsis", Asset::NsisSetup),
     ("windows-x86_64-msi", Asset::Msi),
     ("windows-x86_64-portable", Asset::Portable),
     ("linux-x86_64", Asset::AppImage),
@@ -207,12 +207,11 @@ mod tests {
 
     fn assets() -> Vec<(String, String)> {
         [
-            "Prismatic_2.0.0_x64-setup.exe",
-            "Prismatic_2.0.0_x64_en-US.msi",
-            "Prismatic_v2.0.0_standalone.exe",
-            "Prismatic_2.0.0_amd64.AppImage",
-            "Prismatic_2.0.0_amd64.deb",
-            "Prismatic-2.0.0-1.x86_64.rpm",
+            "prismatic-2.0.0-windows-x64.msi",
+            "prismatic-2.0.0-windows-x64-standalone.exe",
+            "prismatic-2.0.0-linux-x86_64.AppImage",
+            "prismatic-2.0.0-linux-x86_64.deb",
+            "prismatic-2.0.0-linux-x86_64.rpm",
         ]
         .iter()
         .map(|n| (n.to_string(), format!("SIG-{n}")))
@@ -222,7 +221,7 @@ mod tests {
     const BASE: &str = "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0";
 
     #[test]
-    fn the_1_0_0_updater_parses_it_and_finds_every_install_type() {
+    fn the_1_0_0_updater_parses_it_and_finds_its_install_type() {
         let manifest = build("v2.0.0", "Notes", "2026-12-22T12:00:00Z", BASE, &assets()).unwrap();
         let text = serde_json::to_string(&manifest).unwrap();
         let release: RemoteRelease = serde_json::from_str(&text).unwrap();
@@ -242,26 +241,29 @@ mod tests {
             assert_eq!(p.signature, format!("SIG-{name}"));
             name
         };
-        // Bundle-type markers NSS, MSI, APP, DEB, RPM, and UNK (no installer).
-        assert_eq!(
-            file("windows", Some("nsis")),
-            "Prismatic_2.0.0_x64-setup.exe"
-        );
+        // 1.0.0's setup program and standalone exe: no update (see above).
+        assert!(release.lookup("windows", Some("nsis")).is_none());
+        assert!(release.lookup("windows", None).is_none());
         assert_eq!(
             file("windows", Some("msi")),
-            "Prismatic_2.0.0_x64_en-US.msi"
+            "prismatic-2.0.0-windows-x64.msi"
         );
-        assert_eq!(file("windows", None), "Prismatic_2.0.0_x64-setup.exe");
         assert_eq!(
             file("linux", Some("appimage")),
-            "Prismatic_2.0.0_amd64.AppImage"
+            "prismatic-2.0.0-linux-x86_64.AppImage"
         );
-        assert_eq!(file("linux", Some("deb")), "Prismatic_2.0.0_amd64.deb");
-        assert_eq!(file("linux", Some("rpm")), "Prismatic-2.0.0-1.x86_64.rpm");
-        assert_eq!(file("linux", None), "Prismatic_2.0.0_amd64.AppImage");
+        assert_eq!(
+            file("linux", Some("deb")),
+            "prismatic-2.0.0-linux-x86_64.deb"
+        );
+        assert_eq!(
+            file("linux", Some("rpm")),
+            "prismatic-2.0.0-linux-x86_64.rpm"
+        );
+        assert_eq!(file("linux", None), "prismatic-2.0.0-linux-x86_64.AppImage");
         assert_eq!(
             file("windows", Some("portable")),
-            "Prismatic_v2.0.0_standalone.exe"
+            "prismatic-2.0.0-windows-x64-standalone.exe"
         );
     }
 
@@ -281,7 +283,7 @@ mod tests {
         assert_eq!(manifest["version"], "2.0.0");
         assert_eq!(
             manifest["platforms"]["windows-x86_64-msi"]["url"],
-            format!("{BASE}/Prismatic_2.0.0_x64_en-US.msi")
+            format!("{BASE}/prismatic-2.0.0-windows-x64.msi")
         );
         let top: Vec<&String> = manifest.as_object().unwrap().keys().collect();
         assert_eq!(top, ["version", "notes", "pub_date", "platforms"]);
@@ -324,7 +326,7 @@ mod tests {
         assert_eq!(release.notes.as_deref(), Some("Fixes"));
         assert_eq!(
             release.lookup("linux", Some("deb")).unwrap().signature,
-            "SIG-Prismatic_2.0.0_amd64.deb"
+            "SIG-prismatic-2.0.0-linux-x86_64.deb"
         );
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Prismatic
+GenericName=Save Editor
+Comment=A save editor for single-player games
+Exec=prismatic
+TryExec=prismatic
+Icon=com.extremehunt.prismatic
+Terminal=false
+StartupNotify=true
+StartupWMClass=com.extremehunt.prismatic
+Categories=Utility;
+Keywords=save;editor;game;backup;

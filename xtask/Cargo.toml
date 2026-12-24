@@ -1,31 +1,22 @@
 [package]
 name = "xtask"
 version = "0.1.0"
-description = "Release tooling for Prismatic: installers, update signatures and latest.json"
+description = "Release tooling for Prismatic: install-type stamps, update signatures and latest.json"
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
-# The bundler that built Prismatic 1.0.0 (tauri-cli 2.10.1, which uses
-# tauri-bundler 2.8.1 and tauri-utils 2.8.3). The same installer templates
-# keep the MSI UpgradeCode, the NSIS install folders and registry keys, and
-# the install-type marker, so 2.x installers upgrade 1.0.0 in place.
-tauri-bundler = "=2.8.1"
-tauri-utils = "=2.8.3"
-# The signer tauri-cli uses (`tauri signer sign`), and the verifier the 1.0.0
+# The signer and verifier that fit the update signatures of 1.0.0, whose
 # updater uses, so signatures are checked exactly as clients will check them.
 minisign = "=0.7.3"
 minisign-verify = "=0.2.5"
 anyhow = "1"
 base64 = "0.23"
 chrono.workspace = true
-log = "0.4"
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true
-toml = "1.2"
 
 [dev-dependencies]
 url = { version = "2", features = ["serde"] }
-uuid = { version = "1", features = ["v5"] }

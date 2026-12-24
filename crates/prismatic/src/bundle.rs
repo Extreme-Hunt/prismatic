@@ -1,28 +1,28 @@
-//! The installer-type marker that tauri-bundler patches into packaged
-//! binaries, so the updater (Phase 5) knows how this copy was installed.
+//! The install-type marker in packaged binaries, so the updater knows how
+//! this copy was installed.
 //!
-//! tauri-bundler searches the built executable for the byte string
-//! `__TAURI_BUNDLE_TYPE_VAR_UNK` and overwrites its last three bytes with
-//! the package type: `NSS` (NSIS), `MSI`, `DEB`, `RPM` or `APP` (AppImage).
-//! An unpatched binary (the standalone exe, or `cargo run`) keeps `UNK`.
-//! The declaration mirrors `tauri-utils` so the bundler finds it the same way.
+//! `cargo xtask stamp` (run by the scripts in `packaging/`) searches the
+//! built executable for the byte string `__PRISMATIC_BUNDLE_TYPE_UNK` and
+//! overwrites its last three bytes with the package type: `MSI`, `DEB`,
+//! `RPM` or `APP` (AppImage). An unstamped binary (the standalone exe, or
+//! `cargo run`) keeps `UNK`.
 
 // `#[used]` keeps the static in the binary even though nothing names it at
 // link time, and `static mut` stops the compiler from treating the string as
 // a constant it may fold or merge (see tauri-apps/tauri#13812).
 #[used]
-static mut BUNDLE_TYPE_MARKER: &str = "__TAURI_BUNDLE_TYPE_VAR_UNK";
+static mut BUNDLE_TYPE_MARKER: &str = "__PRISMATIC_BUNDLE_TYPE_UNK";
 
-const PREFIX: &str = "__TAURI_BUNDLE_TYPE_VAR_";
+const PREFIX: &str = "__PRISMATIC_BUNDLE_TYPE_";
 
-/// The installer type patched in by the bundler: `"NSS"`, `"MSI"`, `"DEB"`,
-/// `"RPM"`, `"APP"`, or `"UNK"` when the binary was not packaged.
+/// The install type stamped in: `"MSI"`, `"DEB"`, `"RPM"`, `"APP"`, or
+/// `"UNK"` when the binary was not packaged.
 pub fn bundle_type() -> &'static str {
-    // SAFETY: the static is never written by Rust code; only the bundler
-    // changes its bytes on disk, before the program runs.
+    // SAFETY: the static is never written by Rust code; only `xtask
+    // stamp` changes its bytes on disk, before the program runs.
     let marker: &'static str = unsafe { *std::ptr::addr_of!(BUNDLE_TYPE_MARKER) };
     // black_box: read the bytes at run time instead of a value known at
-    // compile time, so a patched binary reports its real type.
+    // compile time, so a stamped binary reports its real type.
     let marker = std::hint::black_box(marker);
     marker.strip_prefix(PREFIX).unwrap_or("UNK")
 }
@@ -30,7 +30,6 @@ pub fn bundle_type() -> &'static str {
 /// How this copy was installed, in words (Settings › About).
 pub fn install_label(marker: &str, os: &str) -> &'static str {
     match (marker, os) {
-        ("NSS", _) => "installed with the setup program",
         ("MSI", _) => "installed with the MSI package",
         ("DEB", _) => "Debian package",
         ("RPM", _) => "RPM package",
@@ -43,7 +42,7 @@ pub fn install_label(marker: &str, os: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn unpatched_binary_reports_unknown() {
+    fn unstamped_binary_reports_unknown() {
         assert_eq!(super::bundle_type(), "UNK");
     }
 

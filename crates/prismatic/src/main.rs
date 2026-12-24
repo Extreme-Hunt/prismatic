@@ -2,6 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() -> eframe::Result {
+    // For the packaging checks: prints the version without opening a window.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("Prismatic {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let icon = eframe::icon_data::from_png_bytes(prismatic::assets::APP_ICON_PNG)
         .expect("the bundled app icon is a valid PNG");
     let options = eframe::NativeOptions {

@@ -1,0 +1,39 @@
+name: Setup Linux packaging
+description: Tools to build the app and its Linux packages in an ubuntu:22.04 container (root, no sudo)
+
+# Adapted from ReasonCraft's release workflow (its linux job).
+
+runs:
+  using: composite
+  steps:
+    # file for appimagetool; the validators package.sh runs; rpm and cpio to
+    # inspect the .rpm. No -dev packages: winit, glow and rfd open the system
+    # libraries at run time.
+    - name: Install system packages
+      shell: bash
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        apt-get install -y --no-install-recommends \
+          build-essential curl file desktop-file-utils appstream rpm cpio shellcheck
+
+    # nfpm 2.47.0, checked against the SHA-256 from its release's checksums.txt.
+    - name: Install nfpm
+      shell: bash
+      run: |
+        file=nfpm_2.47.0_Linux_x86_64.tar.gz
+        curl --proto '=https' -fsSL -o "$RUNNER_TEMP/$file" \
+          "https://github.com/goreleaser/nfpm/releases/download/v2.47.0/$file"
+        echo "0660ca602b2d2d2ae4781a06c692b3eeb9d437ffea05b831d76e41f4a3188783  $RUNNER_TEMP/$file" \
+          | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/$file" -C /usr/local/bin nfpm
+
+    - name: Install Rust
+      shell: bash
+      run: |
+        packaging/linux/install-rustup.sh
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        "$HOME/.cargo/bin/rustup" default stable
+        # package.sh asks git for the commit's date; the checkout belongs to
+        # another user than the container's root.
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"

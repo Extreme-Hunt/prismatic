@@ -1,0 +1,86 @@
+# Adapted from ReasonCraft (https://github.com/Extreme-Hunt/ReasonCraft, packaging/linux/nfpm.yaml at da8fcf6),
+# itself adapted from WordCraft (https://github.com/storytold/wordcraft), used under
+# MIT OR Apache-2.0; changed: Prismatic's identity and dependencies.
+#
+# .deb and .rpm packages (nfpm: https://nfpm.goreleaser.com). Run by package.sh, which stages the
+# file tree, substitutes its path for ${STAGE} (nfpm doesn't expand env vars in `src`) and exports
+# VERSION. The name is the one of the 1.0.0 packages, so these upgrade them.
+name: prismatic
+arch: amd64
+platform: linux
+version: ${VERSION}
+# semver: 2.1.0-rc.1 becomes 2.1.0~rc.1 in deb/rpm, so pre-releases sort before the release.
+version_schema: semver
+release: 1
+section: utils
+priority: optional
+maintainer: extremehunt
+vendor: extremehunt
+license: GPL-3.0-only
+homepage: https://github.com/Extreme-Hunt/prismatic
+description: |-
+  A save editor for single-player games.
+  Open a save, edit the structured sections or the raw tree, and see every
+  pending change before you save. Every write is preceded by a backup.
+
+# winit and glow open the windowing (X11, Wayland, xkbcommon) and graphics (EGL, GL) libraries at
+# run time, so they are not ELF NEEDED entries and the packages have to name them. The file dialogs
+# go through the XDG desktop portal, or zenity without one.
+#
+# The rpm names the libraries by soname, which is the same on every rpm distribution.
+#
+# glibc 2.35: the build runs on Ubuntu 22.04, so the binary needs that version at most.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libgcc-s1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libx11-6
+      - libx11-xcb1
+      - libxcursor1
+      - libxrandr2
+      - libxi6
+      - libwayland-client0
+      - libwayland-egl1
+      - libegl1
+      - libgl1
+    recommends:
+      - xdg-desktop-portal
+      - xdg-desktop-portal-gtk | xdg-desktop-portal-backend
+      - zenity
+  rpm:
+    depends:
+      - libc.so.6(GLIBC_2.35)(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - libEGL.so.1()(64bit)
+      - libGL.so.1()(64bit)
+    recommends:
+      - libX11.so.6()(64bit)
+      - libX11-xcb.so.1()(64bit)
+      - libXcursor.so.1()(64bit)
+      - libXrandr.so.2()(64bit)
+      - libXi.so.6()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libwayland-egl.so.1()(64bit)
+      - xdg-desktop-portal
+      - (xdg-desktop-portal-gtk or xdg-desktop-portal-gnome or xdg-desktop-portal-kde)
+      - zenity
+
+# The rpm would otherwise name the build machine (in CI a random container name).
+rpm:
+  buildhost: prismatic
+
+contents:
+  - src: ${STAGE}/usr/bin/prismatic
+    dst: /usr/bin/prismatic
+    file_info: { mode: 0755 }
+  - src: ${STAGE}/usr/share/
+    dst: /usr/share/
+    type: tree
+
+scripts:
+  postinstall: packaging/linux/postinst.sh
+  postremove: packaging/linux/postinst.sh

@@ -1,7 +1,6 @@
 //! The in-app updater (no UI; [`flow`] connects it to the app).
 //!
-//! It reads the same `latest.json` as the 1.0.0 updater
-//! (tauri-plugin-updater 2.10.0) and installs the same way:
+//! It reads the same `latest.json` as the 1.0.0 updater:
 //!
 //! 1. [`check`] fetches [`MANIFEST_URL`] and compares its version with the
 //!    running one. The platform entry is chosen from how this copy was
@@ -11,8 +10,8 @@
 //! 2. [`download_and_verify`] downloads the file and checks its minisign
 //!    signature against the key in `packaging/updater.pub` (key ID
 //!    7E925295FA6C13FA, the one built into 1.0.0).
-//! 3. [`install`] hands over: NSIS `setup.exe /P /R /UPDATE /ARGS`,
-//!    `msiexec /i <msi> /passive /promptrestart AUTOLAUNCHAPP=True`, the
+//! 3. [`install`] hands over: `msiexec /i <msi> /passive` in the scope of
+//!    this copy (for one user, or `ALLUSERS=1`), the
 //!    AppImage or the portable exe replaced in place, or `pkexec dpkg -i` /
 //!    `pkexec rpm -U`. On success the process exits (the installer or the
 //!    new copy starts the app again).
@@ -64,7 +63,6 @@ pub type Result<T> = std::result::Result<T, UpdateError>;
 /// step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallKind {
-    Nsis,
     Msi,
     /// The standalone exe (Windows, no installer).
     Portable,
@@ -74,12 +72,11 @@ pub enum InstallKind {
 }
 
 impl InstallKind {
-    /// From the bundler's marker (`NSS`, `MSI`, `APP`, `DEB`, `RPM`, `UNK`)
+    /// From the install-type marker (`MSI`, `APP`, `DEB`, `RPM`, `UNK`)
     /// and the OS. `None` where this build can't update itself (an
     /// unpackaged Linux binary, other systems).
     pub fn from_marker(marker: &str, os: &str) -> Option<Self> {
         match (os, marker) {
-            ("windows", "NSS") => Some(Self::Nsis),
             ("windows", "MSI") => Some(Self::Msi),
             ("windows", "UNK") => Some(Self::Portable),
             ("linux", "APP") => Some(Self::AppImage),
@@ -94,16 +91,11 @@ impl InstallKind {
         Self::from_marker(crate::bundle::bundle_type(), std::env::consts::OS)
     }
 
-    /// The latest.json keys to try, in order. Like the Tauri plugin:
-    /// `{os}-x86_64-{installer}` first, then `{os}-x86_64` (which points at
-    /// the NSIS setup and the AppImage). The generic key is skipped for deb
-    /// and rpm, where it would be an AppImage the package manager can't
-    /// install. MSI may fall back to the setup.exe: the file type decides how
-    /// it is run, as in the plugin.
+    /// The latest.json keys to try, in order. The generic `linux-x86_64`
+    /// is the AppImage, so only an AppImage may use it.
     pub fn manifest_keys(self) -> Vec<&'static str> {
         match self {
-            Self::Nsis => vec!["windows-x86_64-nsis", "windows-x86_64"],
-            Self::Msi => vec!["windows-x86_64-msi", "windows-x86_64"],
+            Self::Msi => vec!["windows-x86_64-msi"],
             Self::Portable => vec!["windows-x86_64-portable"],
             Self::AppImage => vec!["linux-x86_64-appimage", "linux-x86_64"],
             Self::Deb => vec!["linux-x86_64-deb"],
@@ -324,7 +316,7 @@ fn file_type(bytes: &[u8]) -> FileType {
 pub fn install(update: VerifiedUpdate) -> Result<()> {
     let ty = file_type(&update.bytes);
     let expected = match update.info.kind {
-        InstallKind::Nsis | InstallKind::Msi => ty == FileType::Exe || ty == FileType::Msi,
+        InstallKind::Msi => ty == FileType::Msi,
         InstallKind::Portable => ty == FileType::Exe,
         InstallKind::AppImage => ty == FileType::AppImage,
         InstallKind::Deb => ty == FileType::Deb,
@@ -336,7 +328,7 @@ pub fn install(update: VerifiedUpdate) -> Result<()> {
             update.info.kind
         )));
     }
-    platform::install(update, ty)
+    platform::install(update)
 }
 
 /// A fresh folder in the temp directory for the downloaded installer.
@@ -393,39 +385,60 @@ mod platform {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
-    pub(super) fn install(update: VerifiedUpdate, ty: FileType) -> Result<()> {
+    pub(super) fn install(update: VerifiedUpdate) -> Result<()> {
         let info = &update.info;
         if info.kind == InstallKind::Portable {
             return replace_portable(&update);
         }
-        let ext = if ty == FileType::Msi { "msi" } else { "exe" };
         let dir = temp_dir_for(&info.version)?;
-        let path = dir.join(format!("Prismatic-{}-installer.{ext}", info.version));
+        let path = dir.join(format!("Prismatic-{}-installer.msi", info.version));
         std::fs::write(&path, &update.bytes)?;
-        let (file, params) = installer_command(&path, ty);
+        let (file, params) = msiexec_command(&path, installed_per_machine());
         shell_execute(&file, &params)?;
         std::process::exit(0);
     }
 
-    /// The program and parameters tauri-plugin-updater 2.10.0 uses in its
-    /// default passive mode.
-    pub(super) fn installer_command(path: &Path, ty: FileType) -> (String, String) {
-        if ty == FileType::Msi {
-            let msiexec = std::env::var("SYSTEMROOT").map_or_else(
-                |_| "msiexec.exe".to_string(),
-                |root| format!("{root}\\System32\\msiexec.exe"),
-            );
-            let params = format!(
-                "/i \"{}\" /passive /promptrestart AUTOLAUNCHAPP=True LAUNCHAPPARGS=\"\"",
-                path.display()
-            );
-            (msiexec, params)
+    /// `msiexec` and its parameters. The MSI installs for one user unless told
+    /// otherwise, and refuses a second copy in the other scope, so an update
+    /// has to name the scope of this copy. AUTOLAUNCHAPP starts the app again.
+    pub(super) fn msiexec_command(msi: &Path, per_machine: bool) -> (String, String) {
+        let msiexec = std::env::var("SYSTEMROOT").map_or_else(
+            |_| "msiexec.exe".to_string(),
+            |root| format!("{root}\\System32\\msiexec.exe"),
+        );
+        let scope = if per_machine {
+            "ALLUSERS=1"
         } else {
-            (
-                path.display().to_string(),
-                "/P /R /UPDATE /ARGS".to_string(),
+            "ALLUSERS=2 MSIINSTALLPERUSER=1"
+        };
+        let params = format!(
+            "/i \"{}\" /passive /promptrestart {scope} AUTOLAUNCHAPP=1",
+            msi.display()
+        );
+        (msiexec, params)
+    }
+
+    /// Whether the MSI installed this copy for everyone: it records its
+    /// folder under HKLM then, and under HKCU otherwise.
+    fn installed_per_machine() -> bool {
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+        };
+        let (key, name) = (wide(r"Software\Prismatic"), wide("InstallDir"));
+        // SAFETY: the strings are NUL-terminated and outlive the call; no data
+        // is requested, only whether the value exists.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
             )
-        }
+        };
+        status == 0
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -436,7 +449,7 @@ mod platform {
     }
 
     /// ShellExecute (not CreateProcess) so a per-machine install can ask for
-    /// elevation, as the plugin does.
+    /// elevation.
     fn shell_execute(file: &str, params: &str) -> Result<()> {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
@@ -481,7 +494,7 @@ mod platform {
     use super::*;
     use std::process::Command;
 
-    pub(super) fn install(update: VerifiedUpdate, _ty: FileType) -> Result<()> {
+    pub(super) fn install(update: VerifiedUpdate) -> Result<()> {
         // Resolve before replacing: afterwards /proc/self/exe reads "(deleted)".
         let exe = std::env::current_exe()?;
         match update.info.kind {

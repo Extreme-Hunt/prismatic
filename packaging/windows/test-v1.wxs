@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A stand-in for the 1.0.0 MSI, for install-msi-smoke.ps1: the same UpgradeCode, per-machine
+     scope, folder and HKCU record as the real one, with any file as its exe. Never released. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Prismatic" Manufacturer="extremehunt" Version="1.0.0" UpgradeCode="53D511D8-45B5-5BBA-B5C7-C1399E477853" Scope="perMachine" Compressed="yes" Language="1033">
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLDIR" Name="Prismatic">
+        <Component Id="Path" Guid="1CCA8142-9A6A-5813-B867-D67A00B2A3C2">
+          <File Id="Path" Name="prismatic.exe" Source="$(var.Exe)" KeyPath="yes" />
+        </Component>
+        <Component Id="RegistryEntries" Guid="B8F220DC-25F4-534E-8627-F8724AE40F44">
+          <RegistryValue Root="HKCU" Key="Software\extremehunt\Prismatic" Name="InstallDir" Value="[INSTALLDIR]" Type="string" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+  </Package>
+</Wix>

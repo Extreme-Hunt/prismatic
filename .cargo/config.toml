@@ -2,5 +2,5 @@
 rustflags = ["-C", "target-feature=+aes,+sse2"]
 
 [alias]
-# Release tooling: `cargo xtask bundle|sign|latest-json|verify` (see xtask/src/main.rs).
+# Release tooling: `cargo xtask stamp|sign|latest-json|verify` (see xtask/src/main.rs).
 xtask = "run --package xtask --"

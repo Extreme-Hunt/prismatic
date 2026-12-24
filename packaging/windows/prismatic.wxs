@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adapted from ReasonCraft (https://github.com/Extreme-Hunt/ReasonCraft, packaging/windows/reasoncraft.wxs
+     at da8fcf6), itself adapted from WordCraft (https://github.com/storytold/wordcraft), used under
+     MIT OR Apache-2.0; changed: Prismatic's identity and GUIDs, no file type, its own licence page
+     and bitmaps, and AUTOLAUNCHAPP for the in-app updater.
+
+     One dual-scope package: per user by default into %LOCALAPPDATA%\Programs\Prismatic, per
+     machine ("Everyone") into Program Files\Prismatic. install-policy.wxi chooses the scope and
+     refuses a second copy in the other scope; check-install-policy.ps1 checks the compiled result.
+     The UpgradeCode is the one of the 1.0.0 MSI, so this package replaces it. It and the component
+     GUID never change (install-policy.json records them).
+
+     Variables: Version (numeric X.Y.Z), BinDir, IconPath, LicenseRtf, ArtDir, AppNoticesDir. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Prismatic" Manufacturer="extremehunt" Version="$(var.Version)" UpgradeCode="53D511D8-45B5-5BBA-B5C7-C1399E477853" Scope="perUserOrMachine" Compressed="yes" Language="1033">
+    <SummaryInformation Description="Prismatic save editor" Manufacturer="extremehunt" />
+    <?include $(sys.SOURCEFILEDIR)install-policy.wxi?>
+    <!-- Same-version upgrades let successive pre-releases of one X.Y.Z replace each other
+         (MSI versions are numeric, so 2.1.0-rc.1 and 2.1.0-rc.2 are both 2.1.0). -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Prismatic is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="PrismaticIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="PrismaticIcon.ico" />
+    <!-- Apps & features: the "more information" and "help" links. -->
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Extreme-Hunt/prismatic" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Extreme-Hunt/prismatic/issues" />
+
+    <!-- Installer UI: WixUI_Minimal is welcome + licence, progress, then a finish page, which offers
+         to launch Prismatic (ticked) through WixShellExec (WixToolset.Util.wixext). -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.ArtDir)\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.ArtDir)\dialog.bmp" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch Prismatic" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#PrismaticExe]" />
+    <CustomAction Id="LaunchPrismatic" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
+    <UI>
+      <ui:WixUI Id="WixUI_Minimal" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchPrismatic" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+
+    <!-- The in-app updater installs with /passive, which has no finish page, and passes AUTOLAUNCHAPP
+         (crates/prismatic/src/updater) to get the app back, as the signed-in user. -->
+    <Property Id="AUTOLAUNCHAPP" Secure="yes" />
+    <CustomAction Id="RelaunchPrismatic" FileRef="PrismaticExe" ExeCommand="" Impersonate="yes" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="RelaunchPrismatic" After="InstallFinalize" Condition="AUTOLAUNCHAPP AND NOT Installed" />
+    </InstallExecuteSequence>
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Prismatic" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="Prismatic" Level="1">
+      <ComponentGroupRef Id="AppNotices" />
+      <ComponentGroupRef Id="PrismaticFiles" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <!-- LICENSE and the third-party licences. -->
+    <ComponentGroup Id="AppNotices" Directory="INSTALLFOLDER">
+      <Files Include="$(var.AppNoticesDir)\**" />
+    </ComponentGroup>
+    <ComponentGroup Id="PrismaticFiles" Directory="INSTALLFOLDER">
+      <Component Id="PrismaticApp" Guid="07D260A3-EBE5-47A7-BB09-515DDBD25360">
+        <File Id="PrismaticExe" Source="$(var.BinDir)\prismatic.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Prismatic" Description="A save editor for single-player games" WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="PrismaticIcon.ico" IconIndex="0" />
+        </File>
+        <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\prismatic.exe" Value="[#PrismaticExe]" Type="string" />
+        <!-- The updater reads this under HKLM to tell a per-machine copy. -->
+        <RegistryValue Root="HKMU" Key="Software\Prismatic" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
