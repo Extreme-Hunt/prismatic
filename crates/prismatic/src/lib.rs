@@ -32,11 +32,11 @@
 pub mod actions;
 pub mod app;
 pub mod assets;
-pub mod bundle;
 pub mod dialogs;
 pub mod editor;
 pub mod engine_meta;
 pub mod fonts;
+pub mod install;
 pub mod keymap;
 pub mod notify;
 pub mod prefs;

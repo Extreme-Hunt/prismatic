@@ -1,6 +1,8 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use prismatic::install::InstallKind;
+
 fn main() -> eframe::Result {
     // For the packaging checks: prints the version and the install type
     // without opening a window.
@@ -8,7 +10,7 @@ fn main() -> eframe::Result {
         println!(
             "Prismatic {} ({})",
             env!("CARGO_PKG_VERSION"),
-            prismatic::bundle::bundle_type()
+            InstallKind::label(InstallKind::current())
         );
         return Ok(());
     }

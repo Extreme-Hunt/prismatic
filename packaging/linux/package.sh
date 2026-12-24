@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Adapted from ReasonCraft (https://github.com/Extreme-Hunt/ReasonCraft, packaging/linux/package.sh at da8fcf6),
 # itself adapted from WordCraft (https://github.com/storytold/wordcraft), used under
-# MIT OR Apache-2.0; changed: x86_64 only, the version from crates/prismatic, one stamped binary per
-# package type (for the in-app updater), and no tar.gz or .zsync.
+# MIT OR Apache-2.0; changed: x86_64 only, the version from crates/prismatic, a package-type
+# file in the deb and rpm (for the in-app updater), and no tar.gz or .zsync.
 #
 # Build and package Prismatic for Linux:
 #
@@ -58,12 +58,10 @@ rm -rf "$WORK"
 # ---- stage an FHS tree per package type ---------------------------------------------------------
 fixed_times() { find "$1" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +; }
 
-# Stages the tree in $2 with a binary stamped as $1.
 stage() {
-  local kind="$1" dir="$2" size
+  local dir="$1" size
   install -Dm755 "$CARGO_TARGET_DIR/release/prismatic" "$dir/usr/bin/prismatic"
   strip "$dir/usr/bin/prismatic"
-  cargo xtask stamp "$kind" "$dir/usr/bin/prismatic"
   install -Dm644 "$HERE/$APP_ID.desktop" "$dir/usr/share/applications/$APP_ID.desktop"
   mkdir -p "$dir/usr/share/metainfo"
   sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%d)/g" \
@@ -83,7 +81,12 @@ stage() {
 # ---- .deb / .rpm --------------------------------------------------------------------------------
 for fmt in deb rpm; do
   STAGE="$WORK/$fmt"
-  stage "${fmt^^}" "$STAGE"
+  stage "$STAGE"
+  # Tells the updater which package this copy came from (crates/prismatic/src/install.rs).
+  install -d "$STAGE/usr/share/prismatic"
+  echo "$fmt" >"$STAGE/usr/share/prismatic/package-type"
+  chmod 644 "$STAGE/usr/share/prismatic/package-type"
+  fixed_times "$STAGE"
   sed "s|\${STAGE}|$STAGE|g" "$HERE/nfpm.yaml" >"$WORK/nfpm-$fmt.yaml"
   nfpm package -f "$WORK/nfpm-$fmt.yaml" -p "$fmt" -t "$DIST/$BASENAME.$fmt"
 done
@@ -120,7 +123,7 @@ fetch_pinned "https://github.com/AppImage/type2-runtime/releases/download/$RUNTI
   "$RUNTIME_SHA256" "$RUNTIME"
 
 APPDIR="$WORK/Prismatic.AppDir"
-stage APP "$APPDIR"
+stage "$APPDIR"
 ln -s usr/bin/prismatic "$APPDIR/AppRun"
 cp "$HERE/$APP_ID.desktop" "$APPDIR/$APP_ID.desktop"
 cp packaging/icons/128x128@2x.png "$APPDIR/$APP_ID.png"
@@ -131,8 +134,8 @@ fixed_times "$APPDIR"
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream --runtime-file "$RUNTIME" \
   "$APPDIR" "$DIST/$BASENAME.AppImage"
 
-# Smoke run of the packaged binary.
-"$APPDIR/usr/bin/prismatic" --version | tee "$WORK/version.txt"
-grep -qxF "Prismatic $VERSION (APP)" "$WORK/version.txt"
+# Smoke run.
+APPIMAGE_EXTRACT_AND_RUN=1 "$DIST/$BASENAME.AppImage" --version | tee "$WORK/version.txt"
+grep -qxF "Prismatic $VERSION (AppImage)" "$WORK/version.txt"
 echo "==> done"
 ls -lh "$DIST"

@@ -70,7 +70,7 @@
           <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Prismatic" Description="A save editor for single-player games" WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="PrismaticIcon.ico" IconIndex="0" />
         </File>
         <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\prismatic.exe" Value="[#PrismaticExe]" Type="string" />
-        <!-- The updater reads this under HKLM to tell a per-machine copy. -->
+        <!-- The app compares this with its own folder to tell how it was installed, and for whom. -->
         <RegistryValue Root="HKMU" Key="Software\Prismatic" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" />
       </Component>
     </ComponentGroup>

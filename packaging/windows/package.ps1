@@ -1,7 +1,7 @@
 # Adapted from ReasonCraft (https://github.com/Extreme-Hunt/ReasonCraft, packaging/windows/package.ps1 at da8fcf6),
 # itself adapted from WordCraft (https://github.com/storytold/wordcraft), used under MIT OR Apache-2.0;
-# changed: x64 only, no Authenticode signing, the version from crates/prismatic, the install-type
-# marker, and the standalone exe (which the in-app updater replaces in place) instead of a zip.
+# changed: x64 only, no Authenticode signing, the version from crates/prismatic,
+# and the standalone exe (which the in-app updater replaces in place) instead of a zip.
 
 <#
 .SYNOPSIS
@@ -63,7 +63,7 @@ Push-Location $Root
 try {
   if (-not $SkipBuild) {
     # Static CRT: no VC++ redistributable needed. This variable replaces the flags in
-    # .cargo/config.toml, so it repeats them. Unset again: the xtask below needs no static CRT.
+    # .cargo/config.toml, so it repeats them.
     $flagVar = 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS'
     $oldFlags = [Environment]::GetEnvironmentVariable($flagVar)
     [Environment]::SetEnvironmentVariable($flagVar, '-C target-feature=+aes,+sse2,+crt-static')
@@ -77,8 +77,6 @@ try {
   Remove-Item -Recurse -Force $Stage -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force -Path $Stage | Out-Null
   Copy-Item $Exe $Stage
-  # Tells the updater that this copy came from the MSI. The standalone exe keeps no marker.
-  Invoke-Native 'cargo xtask stamp MSI' { cargo xtask stamp MSI (Join-Path $Stage 'prismatic.exe') }
 
   $AppNotices = Join-Path $Stage 'app-notices'
   New-Item -ItemType Directory -Force -Path $AppNotices | Out-Null

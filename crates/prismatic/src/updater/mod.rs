@@ -4,7 +4,7 @@
 //!
 //! 1. [`check`] fetches [`MANIFEST_URL`] and compares its version with the
 //!    running one. The platform entry is chosen from how this copy was
-//!    installed ([`crate::bundle::bundle_type`]): `{os}-x86_64-{installer}`,
+//!    installed ([`InstallKind`]): `{os}-x86_64-{installer}`,
 //!    then `{os}-x86_64` where that is the same kind of file, and
 //!    `windows-x86_64-portable` for the standalone exe.
 //! 2. [`download_and_verify`] downloads the file and checks its minisign
@@ -59,43 +59,14 @@ pub enum UpdateError {
 
 pub type Result<T> = std::result::Result<T, UpdateError>;
 
-/// How this copy was installed, which decides the download and the install
-/// step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstallKind {
-    Msi,
-    /// The standalone exe (Windows, no installer).
-    Portable,
-    AppImage,
-    Deb,
-    Rpm,
-}
+pub use crate::install::InstallKind;
 
 impl InstallKind {
-    /// From the install-type marker (`MSI`, `APP`, `DEB`, `RPM`, `UNK`)
-    /// and the OS. `None` where this build can't update itself (an
-    /// unpackaged Linux binary, other systems).
-    pub fn from_marker(marker: &str, os: &str) -> Option<Self> {
-        match (os, marker) {
-            ("windows", "MSI") => Some(Self::Msi),
-            ("windows", "UNK") => Some(Self::Portable),
-            ("linux", "APP") => Some(Self::AppImage),
-            ("linux", "DEB") => Some(Self::Deb),
-            ("linux", "RPM") => Some(Self::Rpm),
-            _ => None,
-        }
-    }
-
-    /// This process's install kind.
-    pub fn current() -> Option<Self> {
-        Self::from_marker(crate::bundle::bundle_type(), std::env::consts::OS)
-    }
-
     /// The latest.json keys to try, in order. The generic `linux-x86_64`
     /// is the AppImage, so only an AppImage may use it.
     pub fn manifest_keys(self) -> Vec<&'static str> {
         match self {
-            Self::Msi => vec!["windows-x86_64-msi"],
+            Self::Msi { .. } => vec!["windows-x86_64-msi"],
             Self::Portable => vec!["windows-x86_64-portable"],
             Self::AppImage => vec!["linux-x86_64-appimage", "linux-x86_64"],
             Self::Deb => vec!["linux-x86_64-deb"],
@@ -198,13 +169,8 @@ fn agent(global_timeout: Option<Duration>) -> ureq::Agent {
 
 /// Is a newer version available for this installation?
 pub fn check() -> Result<Option<UpdateInfo>> {
-    let kind = InstallKind::current().ok_or_else(|| {
-        UpdateError::Unsupported(format!(
-            "{} build, install type {}",
-            std::env::consts::OS,
-            crate::bundle::bundle_type()
-        ))
-    })?;
+    let kind = InstallKind::current()
+        .ok_or_else(|| UpdateError::Unsupported(InstallKind::label(None).into()))?;
     let current = semver::Version::parse(CURRENT_VERSION)
         .map_err(|e| UpdateError::Manifest(format!("running version: {e}")))?;
     let text = agent(Some(Duration::from_secs(30)))
@@ -316,7 +282,7 @@ fn file_type(bytes: &[u8]) -> FileType {
 pub fn install(update: VerifiedUpdate) -> Result<()> {
     let ty = file_type(&update.bytes);
     let expected = match update.info.kind {
-        InstallKind::Msi => ty == FileType::Msi,
+        InstallKind::Msi { .. } => ty == FileType::Msi,
         InstallKind::Portable => ty == FileType::Exe,
         InstallKind::AppImage => ty == FileType::AppImage,
         InstallKind::Deb => ty == FileType::Deb,
@@ -387,13 +353,13 @@ mod platform {
 
     pub(super) fn install(update: VerifiedUpdate) -> Result<()> {
         let info = &update.info;
-        if info.kind == InstallKind::Portable {
+        let InstallKind::Msi { per_machine } = info.kind else {
             return replace_portable(&update);
-        }
+        };
         let dir = temp_dir_for(&info.version)?;
         let path = dir.join(format!("Prismatic-{}-installer.msi", info.version));
         std::fs::write(&path, &update.bytes)?;
-        let (file, params) = msiexec_command(&path, installed_per_machine());
+        let (file, params) = msiexec_command(&path, per_machine);
         shell_execute(&file, &params)?;
         std::process::exit(0);
     }
@@ -416,29 +382,6 @@ mod platform {
             msi.display()
         );
         (msiexec, params)
-    }
-
-    /// Whether the MSI installed this copy for everyone: it records its
-    /// folder under HKLM then, and under HKCU otherwise.
-    fn installed_per_machine() -> bool {
-        use windows_sys::Win32::System::Registry::{
-            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
-        };
-        let (key, name) = (wide(r"Software\Prismatic"), wide("InstallDir"));
-        // SAFETY: the strings are NUL-terminated and outlive the call; no data
-        // is requested, only whether the value exists.
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                key.as_ptr(),
-                name.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        status == 0
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -558,7 +501,7 @@ mod platform {
 #[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
     use super::*;
-    pub(super) fn install(_update: VerifiedUpdate, _ty: FileType) -> Result<()> {
+    pub(super) fn install(_update: VerifiedUpdate) -> Result<()> {
         Err(UpdateError::Unsupported(std::env::consts::OS.into()))
     }
 }

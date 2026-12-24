@@ -20,32 +20,16 @@ fn v(s: &str) -> semver::Version {
     semver::Version::parse(s).unwrap()
 }
 
+const MSI: InstallKind = InstallKind::Msi { per_machine: false };
+
 fn pick(kind: InstallKind) -> UpdateInfo {
     select_update(SAMPLE, &v("1.0.0"), kind).unwrap().unwrap()
 }
 
 #[test]
-fn markers_map_to_install_kinds() {
-    use InstallKind::*;
-    let cases = [
-        ("windows", "NSS", None),
-        ("windows", "MSI", Some(Msi)),
-        ("windows", "UNK", Some(Portable)),
-        ("linux", "APP", Some(AppImage)),
-        ("linux", "DEB", Some(Deb)),
-        ("linux", "RPM", Some(Rpm)),
-        ("linux", "UNK", None),
-        ("macos", "UNK", None),
-    ];
-    for (os, marker, kind) in cases {
-        assert_eq!(InstallKind::from_marker(marker, os), kind, "{os} {marker}");
-    }
-}
-
-#[test]
 fn each_install_kind_gets_its_own_file() {
     let file = |kind| pick(kind).url.rsplit('/').next().unwrap().to_string();
-    assert_eq!(file(InstallKind::Msi), "prismatic-2.0.0-windows-x64.msi");
+    assert_eq!(file(MSI), "prismatic-2.0.0-windows-x64.msi");
     assert_eq!(
         file(InstallKind::Portable),
         "prismatic-2.0.0-windows-x64-standalone.exe"
@@ -56,7 +40,7 @@ fn each_install_kind_gets_its_own_file() {
     );
     assert_eq!(file(InstallKind::Deb), "prismatic-2.0.0-linux-x86_64.deb");
     assert_eq!(file(InstallKind::Rpm), "prismatic-2.0.0-linux-x86_64.rpm");
-    assert_eq!(pick(InstallKind::Msi).signature, "S-msi");
+    assert_eq!(pick(MSI).signature, "S-msi");
     let info = pick(InstallKind::Deb);
     assert_eq!(info.version, v("2.0.0"));
     assert_eq!(info.notes, "Prismatic 2.0.0");
@@ -71,10 +55,7 @@ fn only_the_appimage_falls_back_to_the_generic_key() {
         "linux-x86_64":{"url":"https://h/x.AppImage","signature":"b"}}}"#;
     let one = |kind| select_update(only_generic, &v("2.0.0"), kind);
     // Never a setup program for a copy that the MSI installed.
-    assert!(matches!(
-        one(InstallKind::Msi),
-        Err(UpdateError::NoDownload { .. })
-    ));
+    assert!(matches!(one(MSI), Err(UpdateError::NoDownload { .. })));
     assert_eq!(
         one(InstallKind::AppImage).unwrap().unwrap().url,
         "https://h/x.AppImage"
@@ -96,7 +77,7 @@ fn only_the_appimage_falls_back_to_the_generic_key() {
 
 #[test]
 fn only_newer_versions_are_offered() {
-    let at = |current: &str| select_update(SAMPLE, &v(current), InstallKind::Msi).unwrap();
+    let at = |current: &str| select_update(SAMPLE, &v(current), MSI).unwrap();
     assert!(at("1.0.0").is_some());
     assert!(
         at("2.0.0-dev").is_some(),
@@ -106,7 +87,7 @@ fn only_newer_versions_are_offered() {
     assert!(at("2.0.1").is_none());
     assert!(at("10.0.0").is_none());
     let v_prefixed = SAMPLE.replace("\"version\": \"2.0.0\"", "\"version\": \"v2.0.0\"");
-    assert!(select_update(&v_prefixed, &v("1.9.9"), InstallKind::Msi)
+    assert!(select_update(&v_prefixed, &v("1.9.9"), MSI)
         .unwrap()
         .is_some());
 }
@@ -120,10 +101,7 @@ fn bad_manifests_are_errors() {
         r#"{"version":"two","platforms":{}}"#,
         r#"{"version":"2.0.0","platforms":{"windows-x86_64-msi":{"url":"http://h/x.msi","signature":"s"}}}"#,
     ] {
-        assert!(
-            select_update(bad, &current, InstallKind::Msi).is_err(),
-            "{bad}"
-        );
+        assert!(select_update(bad, &current, MSI).is_err(), "{bad}");
     }
     // `name` is accepted for the version, as in the plugin.
     let named = r#"{"name":"3.0.0","platforms":{"linux-x86_64-deb":{"url":"https://h/x.deb","signature":"s"}}}"#;
@@ -182,7 +160,7 @@ fn tampered_or_foreign_signatures_are_rejected() {
     tampered[0] ^= 0x20;
     let info = UpdateInfo {
         signature: signature.clone(),
-        ..pick(InstallKind::Msi)
+        ..pick(MSI)
     };
     assert!(matches!(
         verify_download(info.clone(), tampered, &pk),
