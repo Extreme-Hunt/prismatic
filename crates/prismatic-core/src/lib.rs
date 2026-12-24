@@ -6,6 +6,7 @@ pub mod browse;
 pub mod diff;
 pub mod engines;
 pub mod error;
+pub mod file;
 pub mod platform;
 pub mod session;
 pub mod sqlite_edit;

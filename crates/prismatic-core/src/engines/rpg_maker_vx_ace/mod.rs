@@ -1,4 +1,5 @@
 use crate::error::{format_err, Result};
+use crate::file;
 pub mod names;
 
 use crate::engines::types::*;
@@ -1004,9 +1005,7 @@ impl EnginePlugin for RpgMakerVxaPlugin {
         }
 
         out.extend(contents_bytes);
-        fs::write(save_path, &out).map_err(|e| format!("Failed to write save: {e}"))?;
-
-        Ok(())
+        file::replace(save_path, &out)
     }
 
     fn write_scope(&self) -> WriteScope {

@@ -4,6 +4,7 @@ use crate::engines::types::*;
 use crate::engines::utils::has_extension;
 use crate::engines::EnginePlugin;
 use crate::error::{CoreError, Result};
+use crate::file;
 use chrono::Local;
 use std::fs;
 use std::io::Read;
@@ -402,8 +403,7 @@ impl EnginePlugin for RenpyPlugin {
                 .map_err(|e| format!("Failed to finish ZIP: {e}"))?;
         }
 
-        fs::write(save_path, buf).map_err(|e| format!("Failed to write save file: {e}"))?;
-        Ok(())
+        file::replace(save_path, &buf)
     }
 
     fn write_scope(&self) -> WriteScope {

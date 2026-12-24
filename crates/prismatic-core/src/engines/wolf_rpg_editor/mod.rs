@@ -1,4 +1,5 @@
 use crate::error::{format_err, Result};
+use crate::file;
 pub mod crypto;
 pub mod reader;
 pub mod vardb;
@@ -206,8 +207,7 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         // Re-encrypt
         crypto::encrypt(&mut out);
 
-        fs::write(save_path, &out).map_err(|e| format!("Failed to write: {e}"))?;
-        Ok(())
+        file::replace(save_path, &out)
     }
 
     fn write_scope(&self) -> WriteScope {

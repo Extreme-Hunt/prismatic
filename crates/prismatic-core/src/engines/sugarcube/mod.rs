@@ -2,6 +2,7 @@ use crate::engines::types::*;
 use crate::engines::utils::has_extension;
 use crate::engines::EnginePlugin;
 use crate::error::{format_err, Result};
+use crate::file;
 use std::path::Path;
 
 pub struct SugarCubePlugin;
@@ -89,10 +90,7 @@ impl EnginePlugin for SugarCubePlugin {
             .map_err(|e| format!("failed to serialize JSON: {e}"))?;
 
         let compressed = compress_save(&json_str)?;
-        std::fs::write(save_path, compressed)
-            .map_err(|e| format!("failed to write {}: {e}", save_path.display()))?;
-
-        Ok(())
+        file::replace(save_path, compressed.as_ref())
     }
 
     fn write_scope(&self) -> WriteScope {

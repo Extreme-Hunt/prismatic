@@ -17,7 +17,8 @@ pub struct LoadedSave {
     pub raw: serde_json::Value,
 }
 
-/// Back up the save, then write `data` to it with `engine`. Returns the
+/// Back up the save, then write `data` to it with `engine`. If that fails, the
+/// save keeps its old content ([`crate::file::replace`]). Returns the
 /// backup path. This is [`Session::write_save`] without the session, for
 /// writing on a background thread.
 pub fn write_with_backup(

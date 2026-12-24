@@ -4,6 +4,7 @@ use crate::engines::types::*;
 use crate::engines::utils::has_extension;
 use crate::engines::{sync, EnginePlugin};
 use crate::error::{format_err, CoreError, Result};
+use crate::file;
 use chrono::Local;
 use std::fs;
 use std::io::{Read, Write};
@@ -712,8 +713,7 @@ impl EnginePlugin for RpgMakerMvPlugin {
         Self::apply_edits(&mut raw, data);
 
         let encoded = Self::encode_save(save_path, &raw)?;
-        fs::write(save_path, encoded).map_err(|e| format!("Failed to write save file: {e}"))?;
-        Ok(())
+        file::replace(save_path, encoded.as_ref())
     }
 
     fn write_scope(&self) -> WriteScope {
@@ -871,8 +871,7 @@ impl EnginePlugin for RpgMakerMvPlugin {
                 } else {
                     content
                 };
-                fs::write(&plugins_js_path, new_content)
-                    .map_err(|e| format!("Failed to update plugins.js: {e}"))?;
+                file::replace(&plugins_js_path, new_content.as_bytes())?;
             }
         }
 
@@ -934,8 +933,7 @@ impl EnginePlugin for RpgMakerMvPlugin {
                     .replace(&format!(",{DEBUG_PLUGIN_ENTRY}"), "")
                     .replace(&format!("{DEBUG_PLUGIN_ENTRY},"), "")
                     .replace(DEBUG_PLUGIN_ENTRY, "");
-                fs::write(&plugins_js_path, new_content)
-                    .map_err(|e| format!("Failed to update plugins.js: {e}"))?;
+                file::replace(&plugins_js_path, new_content.as_bytes())?;
             }
         }
 

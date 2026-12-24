@@ -1,4 +1,5 @@
 use crate::error::Result;
+use crate::file;
 pub mod amf3;
 
 use crate::engines::types::*;
@@ -122,10 +123,7 @@ impl EnginePlugin for FlashSolPlugin {
         };
 
         let bytes = amf3::write_sol(&sol);
-        std::fs::write(save_path, &bytes)
-            .map_err(|e| format!("failed to write {}: {e}", save_path.display()))?;
-
-        Ok(())
+        file::replace(save_path, &bytes)
     }
 
     fn write_scope(&self) -> WriteScope {

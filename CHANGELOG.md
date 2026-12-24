@@ -59,6 +59,9 @@ From 2.0.0 on, Prismatic checks for updates on its own.
 
 ### Fixed
 
+- A crash or a full disk while saving can no longer leave a half-written save:
+  the new file is written next to the old one and then takes its place.
+- Restoring the oldest of ten backups no longer deletes it instead.
 - Wolf RPG Editor games were never auto-detected.
 - The folder picker accepted folders the engine could not read: RPG Maker
   MV/MZ, VX Ace, Ren'Py, Pixel Game Maker MV and Wolf now ask for the game

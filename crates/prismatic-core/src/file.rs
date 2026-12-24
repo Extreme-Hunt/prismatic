@@ -1,0 +1,195 @@
+//! Replacing a file without ever leaving a half-written one.
+
+use crate::error::{CoreError, Result};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+/// Write `bytes` to `path`, creating it if needed. A crash or a full disk
+/// leaves either the old content or the new one, never a mix: the bytes go to
+/// a temporary file in the same folder, which then takes the place of `path`.
+pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    // A link stays a link: the file it points to is replaced.
+    let target = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let temp = temp_path(&target);
+    let result = write_and_rename(&temp, &target, bytes);
+    if result.is_err() {
+        fs::remove_file(&temp).ok();
+    }
+    result.map_err(|e| CoreError::io("Failed to write", path, e))
+}
+
+/// `.<name>.<process id>.tmp`: no engine takes it for a save.
+fn temp_path(target: &Path) -> PathBuf {
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    target.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+}
+
+fn write_and_rename(temp: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let permissions = match fs::metadata(target) {
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    // Renaming over a write-protected file works on Unix, but whoever
+    // protected it didn't want it changed.
+    if permissions.as_ref().is_some_and(|p| p.readonly()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the file is read-only",
+        ));
+    }
+    let mut file = fs::File::create(temp)?;
+    file.write_all(bytes)?;
+    // On disk before the rename, or a power cut could leave an empty file.
+    file.sync_all()?;
+    drop(file);
+    if let Some(permissions) = permissions {
+        fs::set_permissions(temp, permissions)?;
+    }
+    rename(temp, target)
+}
+
+#[cfg(not(windows))]
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+/// Virus scanners and sync clients open a file for a moment after it changes,
+/// and Windows refuses to replace it meanwhile, so try for half a second.
+#[cfg(windows)]
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 0..10 {
+        match fs::rename(from, to) {
+            Err(e) if e.raw_os_error().is_some_and(is_in_use) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+    fs::rename(from, to)
+}
+
+/// ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION.
+#[cfg(windows)]
+fn is_in_use(code: i32) -> bool {
+    matches!(code, 5 | 32 | 33)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("replace_{name}_{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        /// The names in the folder, to see that no temporary file stays.
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<_> = fs::read_dir(&self.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    #[test]
+    fn creates_and_replaces() {
+        let dir = Dir::new("basic");
+        let path = dir.0.join("file1.rpgsave");
+        replace(&path, b"a longer first version").unwrap();
+        replace(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert_eq!(dir.names(), ["file1.rpgsave"]);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_old_file() {
+        let dir = Dir::new("failed");
+        let path = dir.0.join("save.dat");
+        fs::write(&path, b"old").unwrap();
+        // Something in the way of the temporary file.
+        let temp = temp_path(&path.canonicalize().unwrap());
+        fs::create_dir(&temp).unwrap();
+        let error = replace(&path, b"new").unwrap_err().to_string();
+        assert!(error.contains("save.dat"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temporary_file() {
+        let dir = Dir::new("rename");
+        let path = dir.0.join("save.dat");
+        fs::create_dir_all(path.join("not empty")).unwrap();
+        assert!(replace(&path, b"new").is_err());
+        assert_eq!(dir.names(), ["save.dat"]);
+    }
+
+    #[test]
+    fn a_read_only_file_is_refused() {
+        let dir = Dir::new("read_only");
+        let path = dir.0.join("save.dat");
+        fs::write(&path, b"old").unwrap();
+        let writable = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        let error = replace(&path, b"new").unwrap_err().to_string();
+        fs::set_permissions(&path, writable).unwrap();
+        assert!(error.contains("read-only"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(dir.names(), ["save.dat"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_and_permissions_are_kept() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = Dir::new("unix");
+        let (path, link) = (dir.0.join("save.dat"), dir.0.join("link.dat"));
+        fs::write(&path, b"old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        symlink(&path, &link).unwrap();
+        replace(&link, b"new").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_use_is_kept_and_a_short_lock_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = Dir::new("locked");
+        let path = dir.0.join("save.dat");
+        fs::write(&path, b"old").unwrap();
+        let lock = || fs::File::options().read(true).share_mode(1).open(&path);
+
+        let held = lock().unwrap();
+        assert!(replace(&path, b"new").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(dir.names(), ["save.dat"]);
+        drop(held);
+
+        let held = lock().unwrap();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                drop(held);
+            });
+            replace(&path, b"new").unwrap();
+        });
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+}
