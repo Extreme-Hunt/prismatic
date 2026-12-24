@@ -94,7 +94,7 @@ jobs:
       - name: Install and run the deb
         run: |
           apt-get install -y --no-install-recommends ./dist/release/*.deb
-          prismatic --version
+          prismatic --version | tee /dev/stderr | grep -q "(DEB)$"
 
       - uses: actions/upload-artifact@v7
         with:

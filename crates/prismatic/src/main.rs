@@ -2,9 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() -> eframe::Result {
-    // For the packaging checks: prints the version without opening a window.
+    // For the packaging checks: prints the version and the install type
+    // without opening a window.
     if std::env::args().nth(1).as_deref() == Some("--version") {
-        println!("Prismatic {}", env!("CARGO_PKG_VERSION"));
+        println!(
+            "Prismatic {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            prismatic::bundle::bundle_type()
+        );
         return Ok(());
     }
     let icon = eframe::icon_data::from_png_bytes(prismatic::assets::APP_ICON_PNG)

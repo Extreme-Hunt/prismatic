@@ -73,7 +73,7 @@ function Assert-Runs([string] $Folder) {
   $null = $process.Handle
   if (-not $process.WaitForExit(60000)) { $process.Kill(); throw 'prismatic.exe --version did not exit within a minute.' }
   $line = "$(Get-Content -Raw -LiteralPath $out)".Trim()
-  if ($process.ExitCode -ne 0 -or $line -notmatch '^Prismatic \d+\.\d+\.\d+') { throw "prismatic.exe --version exited $($process.ExitCode): '$line'." }
+  if ($process.ExitCode -ne 0 -or $line -notmatch '^Prismatic \d+\.\d+\.\d+\S* \(MSI\)$') { throw "prismatic.exe --version exited $($process.ExitCode): '$line'." }
   Write-Output "  runs from ${Folder}: $line"
 }
 

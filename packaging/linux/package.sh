@@ -132,6 +132,7 @@ ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream --runtime-file "$R
   "$APPDIR" "$DIST/$BASENAME.AppImage"
 
 # Smoke run of the packaged binary.
-"$APPDIR/usr/bin/prismatic" --version
+"$APPDIR/usr/bin/prismatic" --version | tee "$WORK/version.txt"
+grep -qxF "Prismatic $VERSION (APP)" "$WORK/version.txt"
 echo "==> done"
 ls -lh "$DIST"

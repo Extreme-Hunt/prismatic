@@ -7,24 +7,25 @@
 //! `RPM` or `APP` (AppImage). An unstamped binary (the standalone exe, or
 //! `cargo run`) keeps `UNK`.
 
-// `#[used]` keeps the static in the binary even though nothing names it at
-// link time, and `static mut` stops the compiler from treating the string as
-// a constant it may fold or merge (see tauri-apps/tauri#13812).
+// The bytes themselves, not a `&str`: nothing else in the binary may spell
+// the whole marker (a separate prefix constant did, when the linker placed it
+// before an "UNK"), or `stamp` can't tell which one is read.
 #[used]
-static mut BUNDLE_TYPE_MARKER: &str = "__PRISMATIC_BUNDLE_TYPE_UNK";
-
-const PREFIX: &str = "__PRISMATIC_BUNDLE_TYPE_";
+static BUNDLE_TYPE_MARKER: [u8; 27] = *b"__PRISMATIC_BUNDLE_TYPE_UNK";
 
 /// The install type stamped in: `"MSI"`, `"DEB"`, `"RPM"`, `"APP"`, or
 /// `"UNK"` when the binary was not packaged.
 pub fn bundle_type() -> &'static str {
-    // SAFETY: the static is never written by Rust code; only `xtask
-    // stamp` changes its bytes on disk, before the program runs.
-    let marker: &'static str = unsafe { *std::ptr::addr_of!(BUNDLE_TYPE_MARKER) };
-    // black_box: read the bytes at run time instead of a value known at
-    // compile time, so a stamped binary reports its real type.
-    let marker = std::hint::black_box(marker);
-    marker.strip_prefix(PREFIX).unwrap_or("UNK")
+    // SAFETY: a valid, aligned, initialised static. Volatile, so the bytes are
+    // read at run time and not taken from the unstamped source.
+    let marker = unsafe { std::ptr::read_volatile(&BUNDLE_TYPE_MARKER) };
+    match &marker[24..] {
+        b"MSI" => "MSI",
+        b"DEB" => "DEB",
+        b"RPM" => "RPM",
+        b"APP" => "APP",
+        _ => "UNK",
+    }
 }
 
 /// How this copy was installed, in words (Settings › About).

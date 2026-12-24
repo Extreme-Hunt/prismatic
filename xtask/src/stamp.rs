@@ -70,6 +70,6 @@ mod tests {
     fn the_app_declares_this_marker() {
         let source = include_str!("../../crates/prismatic/src/bundle.rs");
         let marker = String::from_utf8([PREFIX, UNSTAMPED].concat()).unwrap();
-        assert!(source.contains(&format!("BUNDLE_TYPE_MARKER: &str = \"{marker}\"")));
+        assert!(source.contains(&format!("BUNDLE_TYPE_MARKER: [u8; 27] = *b\"{marker}\"")));
     }
 }
