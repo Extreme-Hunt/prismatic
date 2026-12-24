@@ -1817,9 +1817,9 @@ dependencies = [
 
 [[package]]
 name = "gxhash"
-version = "3.5.0"
+version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3ce1bab7aa741d4e7042b2aae415b78741f267a98a7271ea226cd5ba6c43d7d"
+checksum = "d793d5e759fdfe83c58f92985978a8fc5c142f83635e0aa5e714cbae0123447a"
 dependencies = [
  "rustversion",
 ]
@@ -3426,7 +3426,7 @@ dependencies = [
  "flate2",
  "lz-str",
  "marshal-rs",
- "quick-xml 0.42.0",
+ "quick-xml 0.43.0",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3483,9 +3483,9 @@ dependencies = [
 
 [[package]]
 name = "quick-xml"
-version = "0.42.0"
+version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
 dependencies = [
  "memchr",
  "serde",

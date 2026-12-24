@@ -19,5 +19,5 @@ lz-str = "0.2"
 zip = "9"
 uesave = "0.7"
 rusqlite = { version = "0.44", features = ["bundled"] }
-quick-xml = { version = "0.42", features = ["serialize"] }
+quick-xml = { version = "0.43", features = ["serialize"] }
 dirs = "7"
