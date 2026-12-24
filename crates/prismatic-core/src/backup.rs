@@ -1,4 +1,5 @@
-use crate::error::Result;
+use crate::error::{CoreError, Result};
+use crate::file;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -30,7 +31,11 @@ impl BackupManager {
             n += 1;
         }
 
-        fs::copy(save_path, &backup_path).map_err(|e| format!("Failed to create backup: {e}"))?;
+        fs::copy(save_path, &backup_path).map_err(|e| {
+            // An incomplete copy must not be offered as a backup.
+            fs::remove_file(&backup_path).ok();
+            format!("Failed to create backup: {e}")
+        })?;
         // Some platforms copy the source's modification time; backups are
         // listed and pruned by it, so stamp the backup with the time it was taken.
         fs::File::options()
@@ -84,11 +89,13 @@ impl BackupManager {
     }
 
     pub fn restore_backup(backup_path: &Path, save_path: &Path) -> Result<()> {
+        // Read first: backing up the current file can prune the oldest backup.
+        let backup = fs::read(backup_path)
+            .map_err(|e| CoreError::io("Failed to read backup", backup_path, e))?;
         if save_path.exists() {
             Self::create_backup(save_path)?;
         }
-        fs::copy(backup_path, save_path).map_err(|e| format!("Failed to restore backup: {e}"))?;
-        Ok(())
+        file::replace(save_path, &backup)
     }
 
     fn backup_dir_for(save_path: &Path) -> Result<PathBuf> {
@@ -303,6 +310,26 @@ mod tests {
             "should return empty vec when no backups exist"
         );
 
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn restoring_the_oldest_backup_works_when_the_list_is_full() {
+        let dir = make_test_dir("restore_oldest");
+        let save_path = dir.join("save.dat");
+        for i in 0..MAX_BACKUPS {
+            write_file(&save_path, format!("version {i}").as_bytes());
+            let backup = BackupManager::create_backup(&save_path).unwrap();
+            let age = Duration::from_secs(60 * (MAX_BACKUPS - i) as u64);
+            let file = fs::File::options().write(true).open(backup).unwrap();
+            file.set_modified(SystemTime::now() - age).unwrap();
+        }
+        let backups = BackupManager::list_backups(&save_path).unwrap();
+        let oldest = PathBuf::from(&backups.last().unwrap().path);
+
+        // Backing up the current save first removes this one from the list.
+        BackupManager::restore_backup(&oldest, &save_path).unwrap();
+        assert_eq!(fs::read(&save_path).unwrap(), b"version 0");
         fs::remove_dir_all(&dir).ok();
     }
 

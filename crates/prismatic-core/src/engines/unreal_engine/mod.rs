@@ -1,6 +1,7 @@
 use crate::engines::types::*;
 use crate::engines::EnginePlugin;
 use crate::error::Result;
+use crate::file;
 use std::io::Cursor;
 use std::path::Path;
 
@@ -114,10 +115,7 @@ impl EnginePlugin for UnrealPlugin {
         save.write(&mut buf)
             .map_err(|e| format!("failed to write GVAS: {e}"))?;
 
-        std::fs::write(save_path, buf.into_inner())
-            .map_err(|e| format!("failed to write {}: {e}", save_path.display()))?;
-
-        Ok(())
+        file::replace(save_path, &buf.into_inner())
     }
 
     fn write_scope(&self) -> WriteScope {

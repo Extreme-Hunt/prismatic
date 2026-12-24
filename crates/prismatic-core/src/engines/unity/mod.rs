@@ -1,6 +1,7 @@
 use crate::engines::types::*;
 use crate::engines::EnginePlugin;
 use crate::error::{format_err, Result};
+use crate::file;
 use std::path::Path;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["json", "xml", "es3"];
@@ -134,10 +135,7 @@ impl EnginePlugin for UnityPlugin {
             _ => return Err(format_err!("unsupported extension: {ext}")),
         };
 
-        std::fs::write(save_path, output)
-            .map_err(|e| format!("failed to write {}: {e}", save_path.display()))?;
-
-        Ok(())
+        file::replace(save_path, output.as_bytes())
     }
 
     fn write_scope(&self) -> WriteScope {

@@ -1,4 +1,5 @@
 use crate::error::{format_err, Result};
+use crate::file;
 pub mod crypto;
 pub mod names;
 
@@ -252,8 +253,7 @@ impl EnginePlugin for PgmmvPlugin {
             .into_bytes();
 
         let encrypted = crypto::encrypt_resource(&json_bytes, &key)?;
-        fs::write(save_path, encrypted).map_err(|e| format!("Failed to write save file: {e}"))?;
-        Ok(())
+        file::replace(save_path, &encrypted)
     }
 
     fn write_scope(&self) -> WriteScope {
