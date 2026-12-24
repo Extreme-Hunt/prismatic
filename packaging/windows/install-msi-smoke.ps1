@@ -92,7 +92,13 @@ try {
   if (Test-Path -LiteralPath $userDir) { throw "Uninstalling left $userDir behind." }
 
   Write-Output '== over the 1.0.0 MSI'
-  wix build (Join-Path $PSScriptRoot 'test-v1.wxs') -arch x64 -d "Exe=$(Join-Path $env:SystemRoot 'System32\where.exe')" -pdbtype none -o $v1
+  # With 1.0.0's file version: Windows Installer keeps an exe that is newer than the package's.
+  $v1Source = Join-Path $work 'v1.cs'
+  $v1Exe = Join-Path $work 'v1.exe'
+  Set-Content -LiteralPath $v1Source -Value '[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")] class V1 { static void Main() { } }'
+  & (Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo "/out:$v1Exe" $v1Source
+  if ($LASTEXITCODE -ne 0) { throw 'Building the 1.0.0 stand-in exe failed.' }
+  wix build (Join-Path $PSScriptRoot 'test-v1.wxs') -arch x64 -d "Exe=$v1Exe" -pdbtype none -o $v1
   if ($LASTEXITCODE -ne 0) { throw 'Building the 1.0.0 stand-in failed.' }
   Invoke-Msiexec 'v1' "/i `"$v1`""
   Invoke-Msiexec 'v1-per-user' "/i `"$Msi`" $perUser" 1603
