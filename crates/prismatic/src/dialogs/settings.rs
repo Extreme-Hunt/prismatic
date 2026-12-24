@@ -21,6 +21,7 @@ use super::{Dialog, DialogResult};
 use crate::actions::AppAction;
 use crate::app::Cx;
 use crate::fonts;
+use crate::install::InstallKind;
 use crate::keymap::{self, Blocked, Command, Keymap, Proposal};
 use crate::prefs::{self, Prefs, ThemeMode, UpdateMode};
 use crate::theme::{self, palette, AccentFit, Palette};
@@ -1026,8 +1027,7 @@ fn about(ui: &mut Ui, p: &Palette) {
         ui.add_space(8.0);
         ui.vertical(|ui| {
             ui.label(widgets::title(p, "Prismatic"));
-            let kind =
-                crate::bundle::install_label(crate::bundle::bundle_type(), std::env::consts::OS);
+            let kind = InstallKind::label(InstallKind::current());
             ui.label(
                 RichText::new(format!(
                     "Version {} · {kind}",

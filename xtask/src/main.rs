@@ -2,20 +2,14 @@
 //! for `cargo run -p xtask --`).
 //!
 //! ```text
-//! stamp <MSI|DEB|RPM|APP> <binary>
-//!     Record the package type in a copy of the prismatic binary (packaging/ runs it).
-//! sign <file>...
-//!     Write <file>.sig like `tauri signer sign`. Reads UPDATER_SIGNING_KEY
-//!     and UPDATER_SIGNING_KEY_PASSWORD (empty for none) from the environment.
 //! latest-json --version V --base-url URL --assets-dir D [--notes-file F] [--out F]
 //!     The update manifest for the signed assets in D (default out: D/latest.json).
-//! verify <file> <sig>
-//!     Check a signature against packaging/updater.pub.
+//! verify <file> <sig> [--public-key F]
+//!     Check a signature against packaging/updater.pub (or F).
 //! ```
 
 mod latest_json;
-mod sign;
-mod stamp;
+mod verify;
 
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
@@ -29,32 +23,19 @@ fn main() {
 
 fn run(args: Vec<String>) -> Result<()> {
     let Some((command, rest)) = args.split_first() else {
-        bail!("usage: cargo xtask <stamp|sign|latest-json|verify> ... (see xtask/src/main.rs)");
+        bail!("usage: cargo xtask <latest-json|verify> ... (see xtask/src/main.rs)");
     };
     let mut opts = Opts::parse(rest)?;
     match command.as_str() {
-        "stamp" => {
-            let [kind, binary] = opts.positional.as_slice() else {
-                bail!("usage: cargo xtask stamp <MSI|DEB|RPM|APP> <binary>");
-            };
-            let (kind, binary) = (kind.clone(), PathBuf::from(binary));
-            opts.positional.clear();
-            opts.finish()?;
-            stamp::command(&kind, &binary)
-        }
-        "sign" => {
-            let files: Vec<PathBuf> = opts.positional.drain(..).map(PathBuf::from).collect();
-            opts.finish()?;
-            sign::sign_command(&files)
-        }
         "verify" => {
+            let public_key = opts.take("--public-key").map(PathBuf::from);
             let [file, sig] = opts.positional.as_slice() else {
-                bail!("usage: cargo xtask verify <file> <sig>");
+                bail!("usage: cargo xtask verify <file> <sig> [--public-key F]");
             };
             let (file, sig) = (PathBuf::from(file), PathBuf::from(sig));
             opts.positional.clear();
             opts.finish()?;
-            sign::verify_command(&file, &sig)
+            verify::command(&file, &sig, public_key.as_deref())
         }
         "latest-json" => {
             let assets_dir = PathBuf::from(opts.require("--assets-dir")?);

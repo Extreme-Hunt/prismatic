@@ -1,7 +1,9 @@
 name: Build
 
-# Builds the app and its installers on Windows and Linux as a check (no
-# signing, nothing published). Installers are kept as workflow artifacts.
+# Builds the app and its installers on Windows and Linux and checks them.
+# release.yml calls this workflow, so a release holds what every pull request
+# tests. Nothing is signed or published here: the job that signs runs none of
+# the code that this one does. The installers are kept as workflow artifacts.
 
 on:
   push:
@@ -9,6 +11,7 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -43,16 +46,12 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/package.ps1
 
-      - name: Check the install-type markers
-        shell: bash
-        run: .github/scripts/check-markers.sh dist/release
-
       - name: Install, update and uninstall the MSI
         shell: pwsh
         run: |
           $env:DIST = Join-Path $env:RUNNER_TEMP 'update'
           ./packaging/windows/package.ps1 -SkipBuild
-          ./packaging/windows/install-msi-smoke.ps1 -Msi (Get-Item dist/release/*.msi) -UpdateMsi (Get-Item $env:DIST/*.msi)
+          ./packaging/windows/install-msi-smoke.ps1 -Msi (Get-Item dist/release/*.msi) -UpdateMsi (Get-Item $env:DIST/*.msi) -Standalone (Get-Item dist/release/*-standalone.exe)
 
       - uses: actions/upload-artifact@v7
         with:
@@ -87,14 +86,21 @@ jobs:
       - name: Build the deb, rpm and AppImage
         run: packaging/linux/package.sh
 
-      - name: Check the install-type markers
-        run: .github/scripts/check-markers.sh dist/release
+      - name: Check the signing script
+        run: .github/scripts/sign-test.sh
 
       # Resolves the dependencies in nfpm.yaml and runs the installed app.
       - name: Install and run the deb
         run: |
           apt-get install -y --no-install-recommends ./dist/release/*.deb
-          prismatic --version | tee /dev/stderr | grep -q "(DEB)$"
+          prismatic --version | tee /dev/stderr | grep -q "(Debian package)$"
+
+      # Into an empty root, which shows that rpm accepts the package.
+      - name: Install and run the rpm
+        run: |
+          root=$(mktemp -d)
+          rpm --root "$root" -i --nodeps --noscripts dist/release/*.rpm
+          "$root/usr/bin/prismatic" --version | tee /dev/stderr | grep -q "(RPM package)$"
 
       - uses: actions/upload-artifact@v7
         with:

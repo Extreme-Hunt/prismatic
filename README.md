@@ -130,14 +130,14 @@ prismatic/
 │   ├── prismatic/        # The app (eframe/egui): screens, editor, dialogs, preferences, updater
 │   ├── prismatic-core/   # No UI: the ten engines, debug patches, backups, diff, folder scan, SQLite
 │   └── marshal-rs/       # Ruby Marshal reader and writer (vendored, WTFPL)
-├── xtask/                # cargo xtask: install-type stamps, signing, latest.json
+├── xtask/                # cargo xtask: latest.json and signature checks
 ├── packaging/            # Installer scripts and artwork, icons, updater public key
 └── .github/              # CI, build and release workflows
 ```
 
 ## Releasing
 
-Releases are built, signed and published by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a version tag is pushed. The packages are built by [`packaging/windows/package.ps1`](packaging/windows/package.ps1) (WiX 5) and [`packaging/linux/package.sh`](packaging/linux/package.sh) (nfpm and appimagetool), which also run locally. Then come `cargo xtask sign`, `cargo xtask latest-json` and `cargo xtask verify` (see [`xtask/src/main.rs`](xtask/src/main.rs)).
+Releases are built, signed and published by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a version tag is pushed. The packages are built and tested by [`build.yml`](.github/workflows/build.yml), the workflow that also checks every pull request, with [`packaging/windows/package.ps1`](packaging/windows/package.ps1) (WiX 5) and [`packaging/linux/package.sh`](packaging/linux/package.sh) (nfpm and appimagetool), which also run locally. A separate job signs them with [`sign.sh`](.github/scripts/sign.sh); it is the only one that gets the key, and it compiles nothing. Then come `cargo xtask latest-json` and `cargo xtask verify` (see [`xtask/src/main.rs`](xtask/src/main.rs)).
 
 One-time setup (repository owner): under **Settings → Secrets and variables → Actions**, add two repository secrets:
 

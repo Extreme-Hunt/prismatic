@@ -21,6 +21,8 @@ param(
   [Parameter(Mandatory = $true)] [string] $Msi,
   # A second build of the package (each has its own product code), to update to.
   [Parameter(Mandatory = $true)] [string] $UpdateMsi,
+  # Must not take itself for the installed copy beside it.
+  [Parameter(Mandatory = $true)] [string] $Standalone,
   [switch] $AllowInstall
 )
 $ErrorActionPreference = 'Stop'
@@ -68,24 +70,26 @@ function Get-InstalledVersions {
 function Assert-Log([string] $What, [string] $Pattern, [string] $Message) {
   if (-not (Select-String -LiteralPath (Join-Path $work "$What.log") -Pattern $Pattern -Quiet)) { throw $Message }
 }
-function Assert-Runs([string] $Folder) {
+# Runs --version and checks how the app says it was installed.
+function Assert-Runs([string] $Exe, [string] $Installed) {
   $out = Join-Path $work 'stdout.txt'
-  $process = Start-Process -FilePath (Join-Path $Folder 'prismatic.exe') -ArgumentList '--version' -PassThru -NoNewWindow -RedirectStandardOutput $out
+  $process = Start-Process -FilePath $Exe -ArgumentList '--version' -PassThru -NoNewWindow -RedirectStandardOutput $out
   $null = $process.Handle
   if (-not $process.WaitForExit(60000)) { $process.Kill(); throw 'prismatic.exe --version did not exit within a minute.' }
   $line = "$(Get-Content -Raw -LiteralPath $out)".Trim()
-  if ($process.ExitCode -ne 0 -or $line -notmatch '^Prismatic \d+\.\d+\.\d+\S* \(MSI\)$') { throw "prismatic.exe --version exited $($process.ExitCode): '$line'." }
-  Write-Output "  runs from ${Folder}: $line"
+  if ($process.ExitCode -ne 0 -or $line -notmatch "^Prismatic \d+\.\d+\.\d+\S* \($Installed\)`$") { throw "prismatic.exe --version exited $($process.ExitCode): '$line'." }
+  Write-Output "  ${Exe}: $line"
 }
 
 $v1 = Join-Path $work 'v1.msi'
 try {
   Write-Output '== per user'
   Invoke-Msiexec 'install' "/i `"$Msi`" $perUser"
-  Assert-Runs $userDir
-  if (Test-Path 'HKLM:\Software\Prismatic') { throw 'A per-user install must not register under HKLM (the updater would take it for per-machine).' }
+  Assert-Runs (Resolve-Path -LiteralPath $Standalone).Path 'standalone exe'
+  Assert-Runs (Join-Path $userDir 'prismatic.exe') 'installed with the MSI for one user'
+  if (Test-Path 'HKLM:\Software\Prismatic') { throw 'A per-user install must not register under HKLM (the app would take itself for per-machine).' }
   Invoke-Msiexec 'update' "/i `"$UpdateMsi`" $perUser"
-  Assert-Runs $userDir
+  Assert-Runs (Join-Path $userDir 'prismatic.exe') 'installed with the MSI for one user'
   if (@(Get-InstalledVersions).Count -ne 1) { throw 'Expected one registered product after the update.' }
   Assert-Log 'update' 'Doing action: RelaunchPrismatic' 'The update did not start Prismatic again (AUTOLAUNCHAPP).'
   Invoke-Msiexec 'uninstall' "/x `"$UpdateMsi`""
@@ -106,8 +110,8 @@ try {
   Invoke-Msiexec 'v1-upgrade' "/i `"$Msi`" $perMachine"
   $versions = @(Get-InstalledVersions)
   if ($versions.Count -ne 1 -or $versions[0] -eq '1.0.0') { throw "Expected only the new version, found: $($versions -join ', ')." }
-  Assert-Runs $machineDir
-  if (-not (Get-ItemProperty 'HKLM:\Software\Prismatic').InstallDir) { throw 'A per-machine install must record InstallDir under HKLM (the updater reads it).' }
+  Assert-Runs (Join-Path $machineDir 'prismatic.exe') 'installed with the MSI for everyone'
+  if (-not (Get-ItemProperty 'HKLM:\Software\Prismatic').InstallDir) { throw 'A per-machine install must record InstallDir under HKLM (the app reads it).' }
   Invoke-Msiexec 'v1-uninstall' "/x `"$Msi`""
   if (Test-Path -LiteralPath $machineDir) { throw "Uninstalling left $machineDir behind." }
 
