@@ -11,11 +11,9 @@ updates:
         patterns:
           - "*"
     # Pinned on purpose (see xtask/Cargo.toml): these match the versions that
-    # built and signed 1.0.0, so installers upgrade it in place and update
-    # signatures stay compatible. Change them by hand, never in a bulk bump.
+    # signed 1.0.0, so update signatures stay compatible. Change them by hand,
+    # never in a bulk bump.
     ignore:
-      - dependency-name: tauri-bundler
-      - dependency-name: tauri-utils
       - dependency-name: minisign
       - dependency-name: minisign-verify
 

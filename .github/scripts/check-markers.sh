@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks that the prismatic binary inside each installer in <dir> carries its
-# install-type marker (patched by tauri-bundler), so the updater picks the
-# right download: NSIS -> NSS, MSI -> MSI, deb -> DEB, rpm -> RPM,
-# AppImage -> APP, and the standalone exe stays UNK.
+# install-type marker (`cargo xtask stamp`), so the updater picks the right
+# download: MSI -> MSI, deb -> DEB, rpm -> RPM, AppImage -> APP, and the
+# standalone exe stays UNK.
 set -euo pipefail
 
 dir=$(cd "$1" && pwd)
@@ -13,10 +13,10 @@ checked=0
 
 expect() { # <name> <marker> <path to search>
   checked=$((checked + 1))
-  if grep -rqaF "__TAURI_BUNDLE_TYPE_VAR_$2" "$3"; then
+  if grep -rqaF "__PRISMATIC_BUNDLE_TYPE_$2" "$3"; then
     echo "ok: $1 has marker $2"
   else
-    echo "::error::$1: the packaged binary lacks __TAURI_BUNDLE_TYPE_VAR_$2"
+    echo "::error::$1: the packaged binary lacks __PRISMATIC_BUNDLE_TYPE_$2"
     failed=1
   fi
 }
@@ -27,10 +27,6 @@ for file in "$dir"/*; do
   mkdir -p "$out"
   case "$name" in
     *.sig | *.json) ;;
-    *-setup.exe)
-      7z x -y -o"$out" "$file" > /dev/null
-      expect "$name" NSS "$out"
-      ;;
     *.msi)
       # The MSI holds a cabinet; unpack both layers.
       7z x -y -o"$out/msi" "$file" > /dev/null
@@ -39,7 +35,7 @@ for file in "$dir"/*; do
       done
       expect "$name" MSI "$out/files"
       ;;
-    *_standalone.exe)
+    *-standalone.exe)
       expect "$name" UNK "$file"
       ;;
     *.deb)
@@ -47,7 +43,9 @@ for file in "$dir"/*; do
       expect "$name" DEB "$out/usr/bin/prismatic"
       ;;
     *.rpm)
-      (cd "$out" && rpm2cpio "$file" | cpio -idm --quiet)
+      # Installed into an empty root (needs root), which also shows that rpm
+      # accepts the package.
+      rpm --root "$out" -i --nodeps --noscripts "$file"
       expect "$name" RPM "$out/usr/bin/prismatic"
       ;;
     *.AppImage)

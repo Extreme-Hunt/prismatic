@@ -7,14 +7,12 @@ const SAMPLE: &str = r#"{
   "notes": "Prismatic 2.0.0",
   "pub_date": "2026-12-22T12:00:00Z",
   "platforms": {
-    "windows-x86_64": { "signature": "S-setup", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/Prismatic_2.0.0_x64-setup.exe" },
-    "windows-x86_64-nsis": { "signature": "S-setup", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/Prismatic_2.0.0_x64-setup.exe" },
-    "windows-x86_64-msi": { "signature": "S-msi", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/Prismatic_2.0.0_x64_en-US.msi" },
-    "windows-x86_64-portable": { "signature": "S-portable", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/Prismatic_v2.0.0_standalone.exe" },
-    "linux-x86_64": { "signature": "S-appimage", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/Prismatic_2.0.0_amd64.AppImage" },
-    "linux-x86_64-appimage": { "signature": "S-appimage", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/Prismatic_2.0.0_amd64.AppImage" },
-    "linux-x86_64-deb": { "signature": "S-deb", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/Prismatic_2.0.0_amd64.deb" },
-    "linux-x86_64-rpm": { "signature": "S-rpm", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/Prismatic-2.0.0-1.x86_64.rpm" }
+    "windows-x86_64-msi": { "signature": "S-msi", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/prismatic-2.0.0-windows-x64.msi" },
+    "windows-x86_64-portable": { "signature": "S-portable", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/prismatic-2.0.0-windows-x64-standalone.exe" },
+    "linux-x86_64": { "signature": "S-appimage", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/prismatic-2.0.0-linux-x86_64.AppImage" },
+    "linux-x86_64-appimage": { "signature": "S-appimage", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/prismatic-2.0.0-linux-x86_64.AppImage" },
+    "linux-x86_64-deb": { "signature": "S-deb", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/prismatic-2.0.0-linux-x86_64.deb" },
+    "linux-x86_64-rpm": { "signature": "S-rpm", "url": "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0/prismatic-2.0.0-linux-x86_64.rpm" }
   }
 }"#;
 
@@ -30,7 +28,7 @@ fn pick(kind: InstallKind) -> UpdateInfo {
 fn markers_map_to_install_kinds() {
     use InstallKind::*;
     let cases = [
-        ("windows", "NSS", Some(Nsis)),
+        ("windows", "NSS", None),
         ("windows", "MSI", Some(Msi)),
         ("windows", "UNK", Some(Portable)),
         ("linux", "APP", Some(AppImage)),
@@ -47,18 +45,17 @@ fn markers_map_to_install_kinds() {
 #[test]
 fn each_install_kind_gets_its_own_file() {
     let file = |kind| pick(kind).url.rsplit('/').next().unwrap().to_string();
-    assert_eq!(file(InstallKind::Nsis), "Prismatic_2.0.0_x64-setup.exe");
-    assert_eq!(file(InstallKind::Msi), "Prismatic_2.0.0_x64_en-US.msi");
+    assert_eq!(file(InstallKind::Msi), "prismatic-2.0.0-windows-x64.msi");
     assert_eq!(
         file(InstallKind::Portable),
-        "Prismatic_v2.0.0_standalone.exe"
+        "prismatic-2.0.0-windows-x64-standalone.exe"
     );
     assert_eq!(
         file(InstallKind::AppImage),
-        "Prismatic_2.0.0_amd64.AppImage"
+        "prismatic-2.0.0-linux-x86_64.AppImage"
     );
-    assert_eq!(file(InstallKind::Deb), "Prismatic_2.0.0_amd64.deb");
-    assert_eq!(file(InstallKind::Rpm), "Prismatic-2.0.0-1.x86_64.rpm");
+    assert_eq!(file(InstallKind::Deb), "prismatic-2.0.0-linux-x86_64.deb");
+    assert_eq!(file(InstallKind::Rpm), "prismatic-2.0.0-linux-x86_64.rpm");
     assert_eq!(pick(InstallKind::Msi).signature, "S-msi");
     let info = pick(InstallKind::Deb);
     assert_eq!(info.version, v("2.0.0"));
@@ -67,20 +64,17 @@ fn each_install_kind_gets_its_own_file() {
 }
 
 #[test]
-fn falls_back_to_the_generic_key_like_the_plugin() {
-    // A manifest with only the generic keys (what tauri-action used to write).
+fn only_the_appimage_falls_back_to_the_generic_key() {
+    // A manifest with only the generic keys (what 1.0.0's release had).
     let only_generic = r#"{"version":"2.1.0","platforms":{
         "windows-x86_64":{"url":"https://h/setup.exe","signature":"a"},
         "linux-x86_64":{"url":"https://h/x.AppImage","signature":"b"}}}"#;
     let one = |kind| select_update(only_generic, &v("2.0.0"), kind);
-    assert_eq!(
-        one(InstallKind::Nsis).unwrap().unwrap().url,
-        "https://h/setup.exe"
-    );
-    assert_eq!(
-        one(InstallKind::Msi).unwrap().unwrap().url,
-        "https://h/setup.exe"
-    );
+    // Never a setup program for a copy that the MSI installed.
+    assert!(matches!(
+        one(InstallKind::Msi),
+        Err(UpdateError::NoDownload { .. })
+    ));
     assert_eq!(
         one(InstallKind::AppImage).unwrap().unwrap().url,
         "https://h/x.AppImage"
@@ -102,7 +96,7 @@ fn falls_back_to_the_generic_key_like_the_plugin() {
 
 #[test]
 fn only_newer_versions_are_offered() {
-    let at = |current: &str| select_update(SAMPLE, &v(current), InstallKind::Nsis).unwrap();
+    let at = |current: &str| select_update(SAMPLE, &v(current), InstallKind::Msi).unwrap();
     assert!(at("1.0.0").is_some());
     assert!(
         at("2.0.0-dev").is_some(),
@@ -112,7 +106,7 @@ fn only_newer_versions_are_offered() {
     assert!(at("2.0.1").is_none());
     assert!(at("10.0.0").is_none());
     let v_prefixed = SAMPLE.replace("\"version\": \"2.0.0\"", "\"version\": \"v2.0.0\"");
-    assert!(select_update(&v_prefixed, &v("1.9.9"), InstallKind::Nsis)
+    assert!(select_update(&v_prefixed, &v("1.9.9"), InstallKind::Msi)
         .unwrap()
         .is_some());
 }
@@ -124,10 +118,10 @@ fn bad_manifests_are_errors() {
         "not json",
         r#"{"platforms":{}}"#,
         r#"{"version":"two","platforms":{}}"#,
-        r#"{"version":"2.0.0","platforms":{"windows-x86_64-nsis":{"url":"http://h/x.exe","signature":"s"}}}"#,
+        r#"{"version":"2.0.0","platforms":{"windows-x86_64-msi":{"url":"http://h/x.msi","signature":"s"}}}"#,
     ] {
         assert!(
-            select_update(bad, &current, InstallKind::Nsis).is_err(),
+            select_update(bad, &current, InstallKind::Msi).is_err(),
             "{bad}"
         );
     }
@@ -158,7 +152,7 @@ fn sign(sk: &minisign::SecretKey, data: &[u8]) -> String {
         None,
         sk,
         data,
-        Some("timestamp:1766400000\tfile:Prismatic_2.0.0_amd64.deb"),
+        Some("timestamp:1766400000\tfile:prismatic-2.0.0-linux-x86_64.deb"),
         Some("signature from tauri secret key"),
     )
     .unwrap();
@@ -188,7 +182,7 @@ fn tampered_or_foreign_signatures_are_rejected() {
     tampered[0] ^= 0x20;
     let info = UpdateInfo {
         signature: signature.clone(),
-        ..pick(InstallKind::Nsis)
+        ..pick(InstallKind::Msi)
     };
     assert!(matches!(
         verify_download(info.clone(), tampered, &pk),
@@ -268,16 +262,17 @@ fn replace_file_swaps_contents_and_keeps_permissions() {
 
 #[cfg(windows)]
 #[test]
-fn windows_installer_arguments_match_the_plugin() {
+fn updates_name_the_scope_of_the_installed_copy() {
     let path = Path::new(r"C:\Temp\Prismatic-2.0.0-installer.msi");
-    let (file, params) = platform::installer_command(path, FileType::Msi);
+    let (file, params) = platform::msiexec_command(path, false);
     assert!(file.to_ascii_lowercase().ends_with("msiexec.exe"));
     assert_eq!(
         params,
-        r#"/i "C:\Temp\Prismatic-2.0.0-installer.msi" /passive /promptrestart AUTOLAUNCHAPP=True LAUNCHAPPARGS="""#
+        r#"/i "C:\Temp\Prismatic-2.0.0-installer.msi" /passive /promptrestart ALLUSERS=2 MSIINSTALLPERUSER=1 AUTOLAUNCHAPP=1"#
     );
-    let exe = Path::new(r"C:\Temp\Prismatic-2.0.0-installer.exe");
-    let (file, params) = platform::installer_command(exe, FileType::Exe);
-    assert_eq!(file, exe.display().to_string());
-    assert_eq!(params, "/P /R /UPDATE /ARGS");
+    let (_, params) = platform::msiexec_command(path, true);
+    assert_eq!(
+        params,
+        r#"/i "C:\Temp\Prismatic-2.0.0-installer.msi" /passive /promptrestart ALLUSERS=1 AUTOLAUNCHAPP=1"#
+    );
 }

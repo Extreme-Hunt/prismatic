@@ -2,8 +2,8 @@
 //! for `cargo run -p xtask --`).
 //!
 //! ```text
-//! bundle --target <msi|nsis|deb|rpm|appimage|all-for-host>[,...] [--binary-dir D] [--out-dir D]
-//!     Installers for target/release/prismatic (build it first).
+//! stamp <MSI|DEB|RPM|APP> <binary>
+//!     Record the package type in a copy of the prismatic binary (packaging/ runs it).
 //! sign <file>...
 //!     Write <file>.sig like `tauri signer sign`. Reads UPDATER_SIGNING_KEY
 //!     and UPDATER_SIGNING_KEY_PASSWORD (empty for none) from the environment.
@@ -12,24 +12,15 @@
 //! verify <file> <sig>
 //!     Check a signature against packaging/updater.pub.
 //! ```
-//!
-//! `XTASK_LOG=debug` also prints the output of the tools the bundler runs
-//! (WiX, NSIS, linuxdeploy).
 
-mod bundle;
 mod latest_json;
 mod sign;
+mod stamp;
 
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
 
 fn main() {
-    let level = match std::env::var("XTASK_LOG").as_deref() {
-        Ok("debug") => log::LevelFilter::Debug,
-        _ => log::LevelFilter::Info,
-    };
-    log::set_logger(&LOGGER).ok();
-    log::set_max_level(level);
     if let Err(e) = run(std::env::args().skip(1).collect()) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
@@ -38,18 +29,18 @@ fn main() {
 
 fn run(args: Vec<String>) -> Result<()> {
     let Some((command, rest)) = args.split_first() else {
-        bail!("usage: cargo xtask <bundle|sign|latest-json|verify> ... (see xtask/src/main.rs)");
+        bail!("usage: cargo xtask <stamp|sign|latest-json|verify> ... (see xtask/src/main.rs)");
     };
     let mut opts = Opts::parse(rest)?;
     match command.as_str() {
-        "bundle" => {
-            let args = bundle::Args {
-                targets: opts.all("--target"),
-                binary_dir: opts.take("--binary-dir").map(PathBuf::from),
-                out_dir: opts.take("--out-dir").map(PathBuf::from),
+        "stamp" => {
+            let [kind, binary] = opts.positional.as_slice() else {
+                bail!("usage: cargo xtask stamp <MSI|DEB|RPM|APP> <binary>");
             };
+            let (kind, binary) = (kind.clone(), PathBuf::from(binary));
+            opts.positional.clear();
             opts.finish()?;
-            bundle::command(&args)
+            stamp::command(&kind, &binary)
         }
         "sign" => {
             let files: Vec<PathBuf> = opts.positional.drain(..).map(PathBuf::from).collect();
@@ -114,16 +105,12 @@ impl Opts {
         Ok(Self { named, positional })
     }
 
-    fn all(&mut self, name: &str) -> Vec<String> {
-        let (hits, rest) = std::mem::take(&mut self.named)
+    fn take(&mut self, name: &str) -> Option<String> {
+        let (mut hits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.named)
             .into_iter()
             .partition(|(n, _)| n == name);
         self.named = rest;
-        hits.into_iter().map(|(_, v)| v).collect()
-    }
-
-    fn take(&mut self, name: &str) -> Option<String> {
-        self.all(name).pop()
+        hits.pop().map(|(_, v)| v)
     }
 
     fn require(&mut self, name: &str) -> Result<String> {
@@ -140,20 +127,4 @@ impl Opts {
         }
         Ok(())
     }
-}
-
-/// Prints the bundler's progress (it logs through `log`).
-struct Logger;
-static LOGGER: Logger = Logger;
-
-impl log::Log for Logger {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::max_level()
-    }
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            eprintln!("[{}] {}", record.level(), record.args());
-        }
-    }
-    fn flush(&self) {}
 }

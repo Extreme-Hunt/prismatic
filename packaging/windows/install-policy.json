@@ -1,0 +1,12 @@
+{
+  "id": "prismatic",
+  "name": "Prismatic",
+  "upgradeCode": "53D511D8-45B5-5BBA-B5C7-C1399E477853",
+  "components": {
+    "PrismaticApp": "07D260A3-EBE5-47A7-BB09-515DDBD25360"
+  },
+  "registry": [
+    ["-1", "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\prismatic.exe", "", "[#PrismaticExe]"],
+    ["-1", "Software\\Prismatic", "InstallDir", "[INSTALLFOLDER]"]
+  ]
+}

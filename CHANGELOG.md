@@ -8,9 +8,15 @@ All notable changes to Prismatic are listed here. The format follows
 
 ### Updating from 1.0.0
 
-1.0.0 looks for updates only when asked: open **Settings → Check for updates**
-once and it installs 2.0.0 over itself. From 2.0.0 on, Prismatic checks for
-updates on its own.
+- **Linux:** open **Settings → Check for updates** once and 1.0.0 installs 2.0.0
+  over itself.
+- **Windows, installed with the MSI:** download the 2.0.0 MSI, open it and
+  choose Everyone; it replaces 1.0.0.
+- **Windows, installed with `setup.exe`:** uninstall 1.0.0 in Settings › Apps,
+  then install the 2.0.0 MSI.
+- **Windows, standalone exe:** download the new standalone exe.
+
+From 2.0.0 on, Prismatic checks for updates on its own.
 
 ### Changed
 
@@ -24,6 +30,9 @@ updates on its own.
 - The start screen leads with Open a game folder (with engine detection) and
   your recent games; the engine grid sits below and can be reordered with the
   mouse or the keyboard.
+- The MSI installs for you alone, without administrator rights, or for
+  everyone.
+- The Linux packages need glibc 2.35 or later (Ubuntu 22.04, Debian 12).
 - Settings start fresh: settings from 1.x (theme, shortcuts, engine order,
   remembered folders) are not carried over.
 
@@ -77,12 +86,13 @@ updates on its own.
 
 ### Removed
 
+- The Windows `setup.exe`; use the MSI or the standalone exe.
 - The Tauri/WebView app and its Svelte front end.
 - The Node.js toolchain (pnpm, Turborepo, ESLint, Prettier); building needs
   only Rust.
 
 ## 1.0.0
 
-First release, built with Tauri and Svelte (2026-03-21). Its release was removed after the move to egui; installed copies still update to 2.0.0.
+First release, built with Tauri and Svelte (2026-03-21). Its release was removed after the move to egui; see 2.0.0 for how to update.
 
 [2.0.0]: https://github.com/Extreme-Hunt/prismatic/releases/tag/v2.0.0

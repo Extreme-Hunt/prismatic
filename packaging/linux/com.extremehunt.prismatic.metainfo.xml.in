@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata (software centres). Template: package.sh substitutes @VERSION@ and @DATE@. -->
+<component type="desktop-application">
+  <id>com.extremehunt.prismatic</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Prismatic</name>
+  <summary>A save editor for single-player games</summary>
+  <developer id="com.extremehunt">
+    <name>extremehunt</name>
+  </developer>
+  <url type="homepage">https://github.com/Extreme-Hunt/prismatic</url>
+  <url type="bugtracker">https://github.com/Extreme-Hunt/prismatic/issues</url>
+  <description>
+    <p>
+      Pick the game's engine, or let Prismatic detect it, and point it at the game or save folder. Open a save, edit the structured sections or the raw tree, and see every pending change before you save. Every write is preceded by a backup, and every change can be undone.
+    </p>
+  </description>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The editor with a save open and its pending changes</caption>
+      <image>https://raw.githubusercontent.com/Extreme-Hunt/prismatic/master/.github/assets/screenshot.png</image>
+    </screenshot>
+  </screenshots>
+  <launchable type="desktop-id">com.extremehunt.prismatic.desktop</launchable>
+  <icon type="stock">com.extremehunt.prismatic</icon>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <provides>
+    <binary>prismatic</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

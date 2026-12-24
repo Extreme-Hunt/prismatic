@@ -47,19 +47,18 @@ Get the latest release from the [Releases page](https://github.com/Extreme-Hunt/
 
 **Windows** (64-bit, Windows 10 or later):
 
-- `…-setup.exe`: installer. Installs for you alone (no administrator rights) or for everyone.
-- `….msi`: Windows Installer package, installs for everyone.
-- `…_standalone.exe`: no installation; run it from any folder.
+- `….msi`: installer. Installs for you alone (no administrator rights) or for everyone.
+- `…-standalone.exe`: no installation; run it from any folder.
 
 **Linux** (x86_64):
 
-- `….deb` for Debian, Ubuntu and derivatives: `sudo apt install ./Prismatic_*.deb`
-- `….rpm` for Fedora, openSUSE and derivatives: `sudo dnf install ./Prismatic-*.rpm`
-- `….AppImage` for any distribution: `chmod +x Prismatic_*.AppImage`, then run it.
+- `….deb` for Debian, Ubuntu and derivatives: `sudo apt install ./prismatic-*.deb`
+- `….rpm` for Fedora, openSUSE and derivatives: `sudo dnf install ./prismatic-*.rpm`
+- `….AppImage` for any distribution with glibc 2.35 or later: `chmod +x prismatic-*.AppImage`, then run it.
 
 Prismatic checks for updates at startup and verifies each download against the release signature. **Settings → General → Updates** chooses Automatic (download in the background, then offer to restart), Notify (offer the update) or Off.
 
-**Updating from 1.0.0:** 1.0.0 looks for updates only when asked. Use **Settings → Check for updates** once and it installs 2.0.0 over itself; from 2.0.0 on, Prismatic checks on its own. Settings from 1.x are not carried over. See the [changelog](CHANGELOG.md).
+**Updating from 1.0.0:** on Linux, use **Settings → Check for updates** once and 1.0.0 installs 2.0.0 over itself. On Windows, download the MSI and open it: it replaces a 1.0.0 installed with the MSI (choose *Everyone*), and asks you to uninstall one installed with `setup.exe` first. From 2.0.0 on, Prismatic checks for updates on its own. Settings from 1.x are not carried over. See the [changelog](CHANGELOG.md).
 
 ## Where saves usually live
 
@@ -131,14 +130,14 @@ prismatic/
 │   ├── prismatic/        # The app (eframe/egui): screens, editor, dialogs, preferences, updater
 │   ├── prismatic-core/   # No UI: the ten engines, debug patches, backups, diff, folder scan, SQLite
 │   └── marshal-rs/       # Ruby Marshal reader and writer (vendored, WTFPL)
-├── xtask/                # cargo xtask: installers, signing, latest.json
-├── packaging/            # Installer artwork, licence, icons, updater public key
+├── xtask/                # cargo xtask: install-type stamps, signing, latest.json
+├── packaging/            # Installer scripts and artwork, icons, updater public key
 └── .github/              # CI, build and release workflows
 ```
 
 ## Releasing
 
-Releases are built, signed and published by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a version tag is pushed. The same steps run locally as `cargo xtask bundle`, `cargo xtask sign`, `cargo xtask latest-json` and `cargo xtask verify` (see [`xtask/src/main.rs`](xtask/src/main.rs)).
+Releases are built, signed and published by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a version tag is pushed. The packages are built by [`packaging/windows/package.ps1`](packaging/windows/package.ps1) (WiX 5) and [`packaging/linux/package.sh`](packaging/linux/package.sh) (nfpm and appimagetool), which also run locally. Then come `cargo xtask sign`, `cargo xtask latest-json` and `cargo xtask verify` (see [`xtask/src/main.rs`](xtask/src/main.rs)).
 
 One-time setup (repository owner): under **Settings → Secrets and variables → Actions**, add two repository secrets:
 
@@ -152,7 +151,7 @@ To release:
 1. Set `version` in [`crates/prismatic/Cargo.toml`](crates/prismatic/Cargo.toml), for example `2.0.0`, and make sure `CHANGELOG.md` has a `## [2.0.0]` section; it becomes the release notes.
 2. Tag and push: `git tag v2.0.0 && git push origin v2.0.0`. The tag must match the version.
 
-The workflow builds the MSI, the NSIS setup and the standalone exe on Windows and the deb, rpm and AppImage on Linux, signs them, publishes the release as the latest one, and uploads `latest.json` last.
+The workflow builds the MSI and the standalone exe on Windows and the deb, rpm and AppImage on Linux, signs them, publishes the release as the latest one, and uploads `latest.json` last.
 
 ## Licence
 

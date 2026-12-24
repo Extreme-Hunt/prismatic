@@ -34,7 +34,7 @@ RPG Maker MV/MZ, RPG Maker VX Ace, Ren'Py, Wolf RPG Editor, Unity (JSON/XML/ES3)
 
 ## Delivery constraints
 
-- Keep the installers (MSI, NSIS, deb, rpm, AppImage) and the standalone Windows exe. *(confirmed)*
+- Keep the installers (MSI, deb, rpm, AppImage) and the standalone Windows exe; no setup.exe. *(confirmed, user request 2026-12-24)*
 - Keep auto-update: existing 1.0.0 installs must be able to update to the egui version through the published `latest.json` and its minisign signature. *(confirmed)*
 - App identifier `com.extremehunt.prismatic`, product name "Prismatic", GPL-3.0. *(repository observation)*
 
