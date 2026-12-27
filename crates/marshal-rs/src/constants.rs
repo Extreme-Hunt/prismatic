@@ -1,63 +1,37 @@
-#[derive(Debug, PartialEq, Clone, Copy)]
-#[repr(u8)]
-pub enum Constants {
-    True = b'T',
-    False = b'F',
-    Null = b'0',
-    Int = b'i',
-    Symbol = b':',
-    SymbolLink = b';',
-    ObjectLink = b'@',
-    InstanceVar = b'I',
-    ExtendedObject = b'e',
-    Array = b'[',
-    BigInt = b'l',
-    Class = b'c',
-    Module = b'm',
-    ModuleOld = b'M',
-    Data = b'd',
-    Float = b'f',
-    HashMap = b'{',
-    HashMapDefault = b'}',
-    Object = b'o',
-    Regexp = b'/',
-    String = b'"',
-    Struct = b'S',
-    UserClass = b'C',
-    UserDefined = b'u',
-    UserMarshal = b'U',
-    SignPositive = b'+',
-    SignNegative = b'-',
+//! Type tags of Ruby's Marshal format, version 4.8.
 
-    RegexpIgnore = 1,
-    RegexpExtended = 2,
-    RegexpMultiline = 4,
-}
+pub const VERSION: [u8; 2] = [4, 8];
 
-impl std::ops::BitAnd<Constants> for u8 {
-    type Output = u8;
+pub const NIL: u8 = b'0';
+pub const TRUE: u8 = b'T';
+pub const FALSE: u8 = b'F';
+pub const FIXNUM: u8 = b'i';
+pub const BIGNUM: u8 = b'l';
+pub const FLOAT: u8 = b'f';
+pub const SYMBOL: u8 = b':';
+pub const SYMBOL_LINK: u8 = b';';
+pub const OBJECT_LINK: u8 = b'@';
+pub const IVARS: u8 = b'I';
+pub const EXTENDED: u8 = b'e';
+pub const USER_CLASS: u8 = b'C';
+pub const STRING: u8 = b'"';
+pub const REGEXP: u8 = b'/';
+pub const ARRAY: u8 = b'[';
+pub const HASH: u8 = b'{';
+pub const HASH_WITH_DEFAULT: u8 = b'}';
+pub const OBJECT: u8 = b'o';
+pub const STRUCT: u8 = b'S';
+pub const CLASS: u8 = b'c';
+pub const MODULE: u8 = b'm';
+pub const OLD_MODULE: u8 = b'M';
+pub const DATA: u8 = b'd';
+pub const USER_DEFINED: u8 = b'u';
+pub const USER_MARSHAL: u8 = b'U';
 
-    fn bitand(self, rhs: Constants) -> Self::Output {
-        self & (rhs as u8)
-    }
-}
+/// The instance variable that says a string is UTF-8 (true) or US-ASCII (false).
+pub const UTF8_IVAR: &str = "E";
+/// The instance variable that names any other encoding.
+pub const ENCODING_IVAR: &str = "encoding";
 
-impl PartialEq<Constants> for u8 {
-    fn eq(&self, other: &Constants) -> bool {
-        *self == *other as u8
-    }
-}
-
-impl From<Constants> for u8 {
-    fn from(val: Constants) -> Self {
-        val as u8
-    }
-}
-
-// Required constants
-pub const UTF8_ENCODING_SYMBOL: &str = "E";
-pub const NON_UTF8_ENCODING_SYMBOL: &str = "encoding";
-pub const DEFAULT_SYMBOL: &str = "__ruby_default__";
-pub const MARSHAL_VERSION: &[u8; 2] = &0x0408u16.to_be_bytes(); // The latest and probably final version of Ruby Marshal is 4.8
-
-pub const NUMBER_PADDING: u8 = 5;
+/// Ruby writes integers outside `-2^30..2^30` as bignums.
+pub const FIXNUM_RANGE: std::ops::Range<i64> = -(1 << 30)..(1 << 30);
