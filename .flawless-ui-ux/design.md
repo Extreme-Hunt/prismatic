@@ -73,6 +73,8 @@ Selected rows use the accent mixed into the canvas (27% dark, 14% light). The ac
 
 egui-phosphor (regular weight), only where an icon is clearer or a word doesn't fit: search, undo, redo, settings, close, zoom. Icon-only buttons have a tooltip and an accessible name. The engine logos are the existing SVGs.
 
+**App icon and mark:** one beam goes into a solid floppy and three come out (red, yellow, violet). In the app it has no tile: a light floppy on the dark theme, a dark one on the light theme (`crates/prismatic/assets/logo-dark.svg`, `logo-light.svg`). The app icon is the light floppy on a `#14161b` tile (`logo.svg`); 32 and 16 px have their own drawings in `packaging/icons`, so their edges sit on whole pixels. The PNGs, `icon.ico` and the installer bitmaps are rendered from these files.
+
 ## Copy
 
 Plain and specific: "Saved 14:20. Backup kept in save_backups." / "Couldn't read this save: <reason>." No exclamation marks and no reassurance slogans.

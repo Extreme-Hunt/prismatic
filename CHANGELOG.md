@@ -26,6 +26,7 @@ From 2.0.0 on, Prismatic checks for updates on its own.
   left, the game and the save are lists in the top bar, and the party shows
   the characters side by side. Dark is the default; a light theme is in
   Settings › Appearance.
+- A new, simpler app icon that stays clear at small sizes.
 - Changed values turn amber and say what they were. A bar along the bottom
   lists every edit as before → after before you save, each with its own undo.
 - The start screen leads with Open a game folder (with engine detection) and

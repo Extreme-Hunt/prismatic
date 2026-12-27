@@ -950,7 +950,7 @@ impl EditorScreen {
             let home = ui
                 .add(
                     egui::Button::image(
-                        egui::Image::new(crate::assets::app_mark_small(p.mode))
+                        egui::Image::new(crate::assets::app_mark(p.mode))
                             .fit_to_exact_size(egui::vec2(24.0, 24.0))
                             .show_loading_spinner(false),
                     )

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- The app icon fitted to 32 px: edges sit on whole pixels. -->
+  <rect width="32" height="32" rx="6" fill="#14161b" />
+  <g stroke-width="2" stroke-linecap="round">
+    <path d="M3 16h5" stroke="#e8e8f2" />
+    <path d="M22 16l6-7" stroke="#ef4444" />
+    <path d="M22 16h6" stroke="#eab308" />
+    <path d="M22 16l6 7" stroke="#8b5cf6" />
+  </g>
+  <rect x="8" y="7" width="14" height="18" rx="2" fill="#d0d0e4" />
+  <rect x="12" y="7" width="6" height="6" fill="#4a4a6c" />
+  <rect x="10" y="16" width="10" height="7" rx="1" fill="#e8e8f2" />
+</svg>
