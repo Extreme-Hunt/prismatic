@@ -1,3 +1,7 @@
+# Pull requests for newer versions of the crates and of the GitHub Actions,
+# once a week. Compatible updates of crates merge by themselves
+# (workflows/dependabot-auto-merge.yml); the rest waits for a person. Fixes for
+# known security problems come on their own, whatever the schedule.
 version: 2
 
 updates:
@@ -6,22 +10,32 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    groups:
-      rust-dependencies:
-        patterns:
-          - "*"
+    # A bad version is usually found and taken back within days.
+    cooldown:
+      default-days: 7
     # Pinned on purpose (see xtask/Cargo.toml): these match the versions that
     # signed 1.0.0, so update signatures stay compatible. Change them by hand,
     # never in a bulk bump.
     ignore:
       - dependency-name: minisign
       - dependency-name: minisign-verify
+    groups:
+      # These only work together, and the tests don't see how the window looks.
+      window:
+        patterns: ["eframe", "egui*", "emath", "epaint", "winit"]
+      # A 0.x minor breaks its users, so minors have a group of their own:
+      # one that waits doesn't hold up the patches.
+      patch:
+        update-types: [patch]
+      minor:
+        update-types: [minor]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
-      github-actions:
-        patterns:
-          - "*"
+      actions:
+        patterns: ["*"]
