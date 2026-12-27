@@ -170,3 +170,56 @@ fn raw_tree_on_a_large_save() {
     timed(&mut h, 100, |h, _| h.key_press(Key::F3)).report("searching, next match each frame");
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// What an edit, an undo and a save cost the UI thread on a save of about
+/// 4 MB, without drawing anything.
+#[test]
+#[ignore = "measurement; run by hand with --release"]
+fn editing_a_large_save() {
+    use prismatic::editor::model::{Document, Sync};
+    use prismatic_core::engines::{unity::UnityPlugin, EnginePlugin};
+    use std::sync::Arc;
+
+    let root = common::temp_dir("perf_model");
+    let path = root.join("slot1.json");
+    let records: Vec<Value> = (0..60_000)
+        .map(|i| json!({"id": i, "x": i, "name": format!("record {i}"), "p": [i, i + 1, i + 2]}))
+        .collect();
+    std::fs::write(&path, json!({"gold": 1, "records": records}).to_string()).unwrap();
+    let data = UnityPlugin.parse_save(&path, &root).unwrap();
+    std::fs::remove_dir_all(&root).ok();
+
+    let ms = |what: &str, t: Instant| {
+        println!("{what}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    };
+    let sync = Sync {
+        plugin: Arc::new(UnityPlugin),
+        names: Arc::default(),
+    };
+    let t = Instant::now();
+    let mut doc = Document::new(data, Some(sync), 100);
+    ms("getting it ready (background)", t);
+    let edit = |doc: &Document, gold| doc.command("/raw/gold", json!(gold), "Gold").unwrap();
+    let c = edit(&doc, 2);
+    let t = Instant::now();
+    doc.apply(c).unwrap();
+    ms("one edit", t);
+    let t = Instant::now();
+    doc.undo();
+    ms("undo", t);
+    doc.redo();
+    let t = Instant::now();
+    let snapshot = doc.snapshot();
+    ms("starting a save", t);
+    let t = Instant::now();
+    let snapshot = snapshot.detach();
+    ms("copying what was written (background)", t);
+    let t = Instant::now();
+    let before = doc.mark_saved(snapshot);
+    ms("finishing a save", t);
+    drop(before);
+    let c = edit(&doc, 3);
+    let t = Instant::now();
+    doc.apply(c).unwrap();
+    ms("the next edit", t);
+}

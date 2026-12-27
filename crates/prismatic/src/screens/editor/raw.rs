@@ -294,7 +294,8 @@ impl State {
     /// Stop editing and return the edit, as leaving the field would.
     pub fn take_edit(&mut self, doc: &Document) -> Option<EditCommand> {
         let (ptr, text) = self.editing.take()?;
-        doc.command(&ptr, rawtree::parse_edit(&text), &edit_label(doc, &ptr))
+        let new = rawtree::edited(doc.get(&ptr).unwrap_or(&Value::Null), &text);
+        doc.command(&ptr, new, &edit_label(doc, &ptr))
     }
 }
 

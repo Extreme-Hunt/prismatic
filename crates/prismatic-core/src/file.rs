@@ -2,8 +2,10 @@
 
 use crate::error::{CoreError, Result};
 use std::fs;
-use std::io::{self, Write};
+use std::hash::Hasher;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Write `bytes` to `path`, creating it if needed. A crash or a full disk
 /// leaves either the old content or the new one, never a mix: the bytes go to
@@ -19,10 +21,47 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     result.map_err(|e| CoreError::io("Failed to write", path, e))
 }
 
-/// `.<name>.<process id>.tmp`: no engine takes it for a save.
+/// A number that changes when the file's contents do, to see whether something
+/// else wrote to it. Only comparable within one run of the app.
+pub fn fingerprint(path: &Path) -> Result<u64> {
+    let read = || -> io::Result<u64> {
+        let mut file = fs::File::open(path)?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => return Ok(hasher.finish()),
+                Ok(n) => hasher.write(&buffer[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    };
+    read().map_err(|e| CoreError::io("Failed to read", path, e))
+}
+
+/// An error if `path` is write-protected. Renaming over such a file works on
+/// Unix, but whoever protected it didn't want it changed.
+pub fn check_writable(path: &Path) -> Result<()> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.permissions().readonly() => {
+            Err(CoreError::io("Failed to write", path, read_only()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn read_only() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "the file is read-only")
+}
+
+/// `.<name>.<process id>.<n>.tmp`: no engine takes it for a save, and two
+/// writes at the same time don't share one.
 fn temp_path(target: &Path) -> PathBuf {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
-    target.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    target.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()))
 }
 
 fn write_and_rename(temp: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -31,13 +70,8 @@ fn write_and_rename(temp: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> 
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    // Renaming over a write-protected file works on Unix, but whoever
-    // protected it didn't want it changed.
     if permissions.as_ref().is_some_and(|p| p.readonly()) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the file is read-only",
-        ));
+        return Err(read_only());
     }
     let mut file = fs::File::create(temp)?;
     file.write_all(bytes)?;
@@ -119,11 +153,38 @@ mod tests {
         let path = dir.0.join("save.dat");
         fs::write(&path, b"old").unwrap();
         // Something in the way of the temporary file.
-        let temp = temp_path(&path.canonicalize().unwrap());
+        let target = path.canonicalize().unwrap();
+        let temp = temp_path(&target);
         fs::create_dir(&temp).unwrap();
-        let error = replace(&path, b"new").unwrap_err().to_string();
-        assert!(error.contains("save.dat"), "{error}");
+        assert!(write_and_rename(&temp, &target, b"new").is_err());
         assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
+
+    #[test]
+    fn writes_at_the_same_time_leave_one_whole_version() {
+        let dir = Dir::new("parallel");
+        let path = dir.0.join("save.dat");
+        let versions: Vec<Vec<u8>> = (0..4u8).map(|i| vec![i; 200_000]).collect();
+        std::thread::scope(|s| {
+            for v in &versions {
+                s.spawn(|| replace(&path, v));
+            }
+        });
+        assert!(versions.contains(&fs::read(&path).unwrap()));
+        assert_eq!(dir.names(), ["save.dat"]);
+    }
+
+    #[test]
+    fn a_fingerprint_follows_the_contents() {
+        let dir = Dir::new("fingerprint");
+        let path = dir.0.join("save.dat");
+        fs::write(&path, b"one").unwrap();
+        let one = fingerprint(&path).unwrap();
+        fs::write(&path, b"two").unwrap();
+        assert_ne!(fingerprint(&path).unwrap(), one);
+        fs::write(&path, b"one").unwrap();
+        assert_eq!(fingerprint(&path).unwrap(), one);
+        assert!(fingerprint(&dir.0.join("missing")).is_err());
     }
 
     #[test]
@@ -131,7 +192,8 @@ mod tests {
         let dir = Dir::new("rename");
         let path = dir.0.join("save.dat");
         fs::create_dir_all(path.join("not empty")).unwrap();
-        assert!(replace(&path, b"new").is_err());
+        let error = replace(&path, b"new").unwrap_err().to_string();
+        assert!(error.contains("save.dat"), "{error}");
         assert_eq!(dir.names(), ["save.dat"]);
     }
 

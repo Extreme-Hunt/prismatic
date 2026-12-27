@@ -47,8 +47,8 @@ impl Change {
         };
         Self {
             label: change.label.clone(),
-            old: text(doc.original_tree(), change.original.as_ref()),
-            new: text(doc.tree(), change.current.as_ref()),
+            old: text(doc.original_sections(), change.original.as_ref()),
+            new: text(doc.sections(), change.current.as_ref()),
             problem: None,
             undo: EditorAction::UndoOne(change.pointer.clone()),
         }

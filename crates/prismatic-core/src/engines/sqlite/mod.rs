@@ -1,7 +1,7 @@
 use crate::engines::types::*;
 use crate::engines::EnginePlugin;
 use crate::error::Result;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
@@ -31,8 +31,15 @@ pub fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// Open a database for reading and writing. Unlike `Connection::open`, a file
+/// that isn't there is an error, not a new empty database.
+pub(crate) fn open_existing(path: &Path) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Connection::open_with_flags(path, flags)
+}
+
 impl SqlitePlugin {
-    fn is_sqlite_file(path: &Path) -> bool {
+    pub(crate) fn is_sqlite_file(path: &Path) -> bool {
         let Ok(mut file) = fs::File::open(path) else {
             return false;
         };
@@ -66,9 +73,8 @@ impl SqlitePlugin {
                     col_type: row.get::<_, String>(2)?,
                 })
             })
-            .map_err(|e| format!("failed to query columns for {table_name}: {e}"))?
-            .filter_map(|r| r.ok())
-            .collect();
+            .and_then(Iterator::collect)
+            .map_err(|e| format!("failed to query columns for {table_name}: {e}"))?;
 
         Ok(cols)
     }
@@ -82,9 +88,8 @@ impl SqlitePlugin {
 
         let table_names: Vec<String> = stmt
             .query_map([], |row| row.get(0))
-            .map_err(|e| format!("failed to read table names: {e}"))?
-            .filter_map(|r| r.ok())
-            .collect();
+            .and_then(Iterator::collect)
+            .map_err(|e| format!("failed to read table names: {e}"))?;
 
         let mut tables = Vec::new();
         for name in table_names {
@@ -166,7 +171,7 @@ impl EnginePlugin for SqlitePlugin {
     }
 
     fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData> {
-        let conn = Connection::open(save_path)
+        let conn = open_existing(save_path)
             .map_err(|e| format!("failed to open SQLite db {}: {e}", save_path.display()))?;
 
         let tables = Self::get_table_metadata(&conn)?;

@@ -33,7 +33,7 @@ use egui::{Align, Id, Key, Layout, Rect, RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use prismatic_core::engines::sqlite::TableMeta;
-use prismatic_core::sqlite_edit::{self, TableQueryResult};
+use prismatic_core::sqlite_edit::{self, CellChange, TableQueryResult};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -47,7 +47,7 @@ type PageKey = (String, usize, usize, u64);
 
 enum JobKind {
     Save {
-        count: usize,
+        changes: Vec<CellChange>,
         then: Option<AppAction>,
     },
     Insert {
@@ -95,7 +95,8 @@ pub struct State {
     generation: u64,
     loading: Option<(PageKey, Task<Result<TableQueryResult, String>>)>,
     loaded: Option<(PageKey, TableQueryResult)>,
-    error: Option<String>,
+    /// The page that couldn't be read, and why.
+    error: Option<(PageKey, String)>,
     /// Row counts read since the save was parsed (after adds and deletes).
     counts: HashMap<String, i64>,
     editing: Option<Editing>,
@@ -220,6 +221,11 @@ impl State {
         }
     }
 
+    #[cfg(test)]
+    pub fn set_cell(&mut self, table: &str, rowid: i64, column: &str, old: &Value, new: Value) {
+        self.pending.set(table, rowid, column, old, new);
+    }
+
     /// Drop the pending edits and read the page again.
     pub fn discard(&mut self) {
         self.pending.clear();
@@ -227,20 +233,24 @@ impl State {
         self.generation += 1;
     }
 
+    /// The database was read again, so the counts from before are old.
+    pub fn recount(&mut self) {
+        self.counts.clear();
+    }
+
     pub fn save(&mut self, ctx: &egui::Context, db: &Path, then: Option<AppAction>) -> bool {
         if self.job.is_some() || self.pending.is_empty() {
             return false;
         }
         let changes = self.pending.changes();
-        let count = changes.len();
-        let db = db.to_path_buf();
+        let (db, written) = (db.to_path_buf(), changes.clone());
         let task = tasks::spawn(ctx, "sqlite-save", move |_| {
-            sqlite_edit::update_rows(&db, &changes)
+            sqlite_edit::update_rows(&db, &written)
                 .map(|n| n as i64)
                 .map_err(|e| e.to_string())
         });
         self.job = Some(Job {
-            kind: JobKind::Save { count, then },
+            kind: JobKind::Save { changes, then },
             task,
         });
         true
@@ -292,8 +302,8 @@ impl State {
                         self.error = None;
                         self.loaded = Some((key, page));
                     }
-                    Some(Err(e)) => self.error = Some(e),
-                    None => self.error = Some("reading stopped unexpectedly".into()),
+                    Some(Err(e)) => self.error = Some((key, e)),
+                    None => self.error = Some((key, "reading stopped unexpectedly".into())),
                 }
             }
         }
@@ -313,12 +323,13 @@ impl State {
             }
         };
         Some(match (job.kind, result) {
-            (JobKind::Save { count, then }, Ok(_)) => {
-                self.pending.clear();
+            (JobKind::Save { changes, then }, Ok(_)) => {
+                // Not all of them: a cell may have been edited meanwhile.
+                self.pending.mark_saved(&changes);
                 Done {
                     message: Ok(format!(
                         "Saved {}. Backup kept in save_backups.",
-                        plural(count, "change", "changes")
+                        plural(changes.len(), "change", "changes")
                     )),
                     wrote: true,
                     then,
@@ -459,7 +470,8 @@ pub fn ui(
     // Read the page when the table, page, page size or data changed.
     let key: PageKey = (table.clone(), state.page, page_size, state.generation);
     let have = state.loaded.as_ref().is_some_and(|(k, _)| *k == key)
-        || state.loading.as_ref().is_some_and(|(k, _)| *k == key);
+        || state.loading.as_ref().is_some_and(|(k, _)| *k == key)
+        || state.error.as_ref().is_some_and(|(k, _)| *k == key);
     if !have {
         let (db2, t, offset) = (PathBuf::from(db), table.clone(), state.page * page_size);
         let task = tasks::spawn(ui.ctx(), "sqlite-page", move |_| {
@@ -576,7 +588,7 @@ pub fn ui(
         });
     });
 
-    if let Some(e) = &state.error {
+    if let Some((_, e)) = state.error.as_ref().filter(|(k, _)| *k == key) {
         ui.label(RichText::new(format!("Couldn't read {table}: {e}.")).color(p.danger));
         return;
     }

@@ -775,6 +775,7 @@ fn leaves_or_writes(action: &AppAction) -> bool {
             action,
             EditorAction::SelectSave(_)
                 | EditorAction::Save
+                | EditorAction::Overwrite(_)
                 | EditorAction::SaveThen(_)
                 | EditorAction::Reload
         ),

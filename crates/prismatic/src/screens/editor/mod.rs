@@ -27,6 +27,8 @@
 //!   their own; a restore runs here and reads the save again.
 //! - **Debug patch:** the rail's switch ([`EditorScreen::debug_controls`]).
 
+#[cfg(test)]
+mod background_tests;
 pub mod backups;
 pub mod batch_bar;
 pub mod cells;
@@ -44,7 +46,7 @@ use crate::actions::{AppAction, EditorAction};
 use crate::app::Cx;
 use crate::dialogs::confirm::{ButtonKind, Confirm, ConfirmButton};
 use crate::dialogs::disk_changes::DiskChanges;
-use crate::editor::model::{Document, EditCommand, Sync};
+use crate::editor::model::{Document, EditCommand, Snapshot, Sync};
 use crate::engine_meta::{self, DebugInfo};
 use crate::fonts::role;
 use crate::keymap::Command;
@@ -55,9 +57,10 @@ use crate::widgets;
 use egui::{Align, Id, Key, Layout, Margin, RichText, Ui};
 use egui_phosphor::regular as icon;
 use prismatic_core::diff::compute_diff;
-use prismatic_core::engines::types::{EngineInfo, NameMap, PatchInfo, SaveData, SaveFile};
+use prismatic_core::engines::types::{EngineInfo, PatchInfo, SaveData, SaveFile, WriteScope};
 use prismatic_core::engines::EnginePlugin;
-use serde_json::Value;
+use prismatic_core::file;
+use prismatic_core::session::{write_if_unchanged, Written};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -133,10 +136,12 @@ enum Saves {
     Failed(String),
 }
 
-/// A parsed save with the names to show it with.
+/// A save as read from disk.
 struct Loaded {
-    data: SaveData,
-    names: NameMap,
+    doc: Document,
+    /// The file's fingerprint from before it was read; `None` for a database,
+    /// where a save only writes the edited cells.
+    fingerprint: Option<u64>,
 }
 
 enum Opened {
@@ -146,14 +151,16 @@ enum Opened {
 }
 
 struct SaveJob {
-    task: Task<Result<PathBuf, String>>,
-    snapshot: Value,
+    /// What happened, and what was written.
+    task: Task<Result<(Written, Snapshot), String>>,
     then: Option<AppAction>,
 }
 
 struct ReloadJob {
-    task: Task<Result<Loaded, String>>,
-    old_disk: Value,
+    /// The save, and what changed in it on disk.
+    task: Task<Result<(Loaded, Option<DiskChanges>), String>>,
+    /// The document's revision when it started.
+    revision: u64,
 }
 
 /// The debug patch, as found on disk.
@@ -182,6 +189,10 @@ pub struct EditorScreen {
     /// old list stays usable meanwhile.
     refresh: Option<Task<Result<Vec<SaveFile>, String>>>,
     selected: Option<usize>,
+    /// The file `opened` was read from, and so the one to write to.
+    path: Option<PathBuf>,
+    /// The file's fingerprint when it was last read or written.
+    fingerprint: Option<u64>,
     opened: Option<Opened>,
     tab: Tab,
     view: View,
@@ -197,6 +208,9 @@ pub struct EditorScreen {
     raw: raw::State,
     tables: tables::State,
     saving: Option<SaveJob>,
+    /// What was asked for while the save was being written, for when it is
+    /// done: until then its result belongs to the open save.
+    queued: Option<EditorAction>,
     reloading: Option<ReloadJob>,
     /// Typed text the save can't take. It counts as unsaved.
     refused: Vec<cells::Refused>,
@@ -241,6 +255,8 @@ impl EditorScreen {
             saves,
             refresh: None,
             selected: None,
+            path: None,
+            fingerprint: None,
             opened: None,
             tab: Tab::Party,
             view: View::Section,
@@ -254,6 +270,7 @@ impl EditorScreen {
             raw: raw::State::new(renpy),
             tables: tables::State::default(),
             saving: None,
+            queued: None,
             reloading: None,
             refused: Vec::new(),
             deferred: None,
@@ -359,7 +376,28 @@ impl EditorScreen {
     }
 
     pub fn is_saving(&self) -> bool {
-        self.saving.is_some() || self.tables.is_saving()
+        self.saving.is_some() || self.tables.is_saving() || self.restoring.is_some()
+    }
+
+    /// Something is writing to the open save.
+    fn is_writing(&self) -> bool {
+        self.saving.is_some() || self.tables.is_busy() || self.restoring.is_some()
+    }
+
+    /// Go on after a write that worked: `then`, or what was asked meanwhile.
+    fn after_write(&mut self, then: Option<AppAction>, cx: &mut Cx<'_>) {
+        let queued = self.queued.take();
+        let unsaved = self.unsaved_count() > 0;
+        match (then, queued) {
+            // Edits made during the save are saved before moving on.
+            (Some(then), _) if unsaved => cx
+                .actions
+                .push(AppAction::Editor(EditorAction::SaveThen(Box::new(then)))),
+            (Some(then), _) => cx.actions.push(then),
+            (None, Some(EditorAction::Save)) if !unsaved => {}
+            (None, Some(action)) => cx.actions.push(AppAction::Editor(action)),
+            (None, None) => {}
+        }
     }
 
     /// A SQLite database: the grid instead of sections.
@@ -389,8 +427,10 @@ impl EditorScreen {
             Err((text, Some(retry))) => cx.notify.error_with_action(text, "Try again", retry),
             Err((text, None)) => cx.notify.error(text),
         }
-        if let Some(then) = done.then {
-            cx.actions.push(then);
+        if done.wrote {
+            self.after_write(done.then, cx);
+        } else {
+            self.queued = None;
         }
     }
 
@@ -417,7 +457,10 @@ impl EditorScreen {
                 None => {}
             }
         }
-        if let Some(task) = &mut self.refresh {
+        // Not while something waits for a write: it may name a save by its
+        // position in the list.
+        let waiting = self.queued.is_some();
+        if let Some(task) = self.refresh.as_mut().filter(|_| !waiting) {
             let result = task.poll().result;
             if result.is_some() || task.is_finished() {
                 self.refresh = None;
@@ -586,15 +629,21 @@ impl EditorScreen {
         match result {
             Ok(loaded) => {
                 self.open_document(loaded, cx);
+                // The question said that unsaved edits are discarded.
+                self.tables.discard();
+                self.tables.recount();
                 cx.clear_drafts = true;
+                self.after_write(None, cx);
                 cx.notify.flash(
                     format!("Restored the backup from {when}. The file it replaced was backed up."),
                     FlashKind::Success,
                 );
             }
-            Err(e) => cx
-                .notify
-                .error(format!("Couldn't restore the backup from {when}: {e}.")),
+            Err(e) => {
+                self.queued = None;
+                cx.notify
+                    .error(format!("Couldn't restore the backup from {when}: {e}."));
+            }
         }
     }
 
@@ -633,15 +682,9 @@ impl EditorScreen {
     }
 
     fn open_document(&mut self, loaded: Loaded, cx: &mut Cx<'_>) {
-        let sync = Sync {
-            plugin: Arc::clone(&self.plugin),
-            names: Arc::new(loaded.names),
-        };
-        let doc = Document::new(
-            loaded.data,
-            Some(sync),
-            cx.prefs.undo_history_depth as usize,
-        );
+        let mut doc = loaded.doc;
+        doc.set_depth(cx.prefs.undo_history_depth as usize);
+        self.fingerprint = loaded.fingerprint;
         let tabs = self.tabs(doc.data());
         if !tabs.contains(&self.tab) {
             self.tab = tabs.first().copied().unwrap_or(Tab::Party);
@@ -665,25 +708,62 @@ impl EditorScreen {
         };
         let name = self.selected_save_name().unwrap_or("the save").to_string();
         match result {
-            Ok(_backup) => {
+            Ok((Written::ChangedOnDisk, _)) => {
+                self.queued = None;
+                let dialog = self.changed_on_disk(&name, job.then);
+                cx.open_dialog(Box::new(dialog), None);
+            }
+            Ok((Written::Saved { fingerprint, .. }, written)) => {
+                self.fingerprint = fingerprint;
                 if let Some(doc) = self.document_mut() {
-                    doc.mark_saved(job.snapshot);
+                    let before = doc.mark_saved(written);
+                    std::thread::spawn(move || drop(before));
                 }
                 self.last_saved = Some(clock_now());
                 self.refresh_backups(ctx);
                 cx.notify
                     .flash(saved_text(self.last_saved.as_deref()), FlashKind::Success);
                 self.refresh = Some(list_saves(ctx, &self.plugin, &self.game_dir));
-                if let Some(then) = job.then {
-                    cx.actions.push(then);
-                }
+                self.after_write(job.then, cx);
             }
-            Err(e) => cx.notify.error_with_action(
-                format!("Couldn't save {name}: {e}. Your changes are still here."),
-                "Try again",
-                AppAction::Editor(EditorAction::Save),
-            ),
+            Err(e) => {
+                self.queued = None;
+                cx.notify.error_with_action(
+                    format!("Couldn't save {name}: {e}. Your changes are still here."),
+                    "Try again",
+                    AppAction::Editor(EditorAction::Save),
+                );
+            }
         }
+    }
+
+    /// What to do about a save that something else wrote to since it was
+    /// opened. Nothing has been written yet.
+    fn changed_on_disk(&self, name: &str, then: Option<AppAction>) -> Confirm {
+        let n = self.unsaved_count();
+        let s = if n == 1 { "" } else { "s" };
+        let editor = AppAction::Editor;
+        Confirm::new(
+            format!("{name} changed on disk"),
+            format!(
+                "The game or another program wrote to it after you opened it. Overwrite replaces that version and keeps it in save_backups. Reload shows it and discards your {n} unsaved change{s}."
+            ),
+            vec![
+                ConfirmButton::cancel(),
+                ConfirmButton::new(
+                    "Reload and discard",
+                    ButtonKind::Danger,
+                    // This is the question about discarding already.
+                    Some(AppAction::Proceed(Box::new(editor(EditorAction::Reload)))),
+                ),
+                ConfirmButton::new(
+                    "Overwrite",
+                    ButtonKind::Primary,
+                    Some(editor(EditorAction::Overwrite(then.map(Box::new)))),
+                ),
+            ],
+            0,
+        )
     }
 
     fn poll_reload(&mut self, cx: &mut Cx<'_>) {
@@ -701,24 +781,33 @@ impl EditorScreen {
         };
         let name = self.selected_save_name().unwrap_or("the save").to_string();
         match result {
-            Ok(loaded) => {
-                let diff = compute_diff(&job.old_disk, &loaded.data.raw, "");
-                let names = loaded.names.clone();
+            Ok(_) if self.edited_since(job.revision) => cx.notify.info_with_action(
+                format!("{name} wasn't reloaded, because you changed it meanwhile."),
+                "Reload",
+                AppAction::Editor(EditorAction::Reload),
+            ),
+            Ok((loaded, changes)) => {
                 self.open_document(loaded, cx);
+                self.tables.recount();
                 cx.clear_drafts = true;
-                if diff.is_empty() {
-                    cx.notify.flash(
+                match changes {
+                    None => cx.notify.flash(
                         format!("Reloaded {name}. Nothing changed on disk."),
                         FlashKind::Info,
-                    );
-                } else {
-                    cx.open_dialog(Box::new(DiskChanges::new(&name, &diff, Some(&names))), None);
+                    ),
+                    Some(changes) => cx.open_dialog(Box::new(changes), None),
                 }
             }
             Err(e) => cx.notify.error(format!(
                 "Couldn't reload {name}: {e}. The open copy is unchanged."
             )),
         }
+    }
+
+    /// The document has unsaved edits made after `revision`.
+    fn edited_since(&self, revision: u64) -> bool {
+        self.document()
+            .is_some_and(|d| d.revision() != revision && d.pending_count() > 0)
     }
 
     fn load(&mut self, ctx: &egui::Context, index: usize) -> bool {
@@ -737,7 +826,10 @@ impl EditorScreen {
         }
         self.backups = Some(backups::Backups::new(ctx, PathBuf::from(&save.path)));
         self.selected = Some(index);
-        let task = parse_task(ctx, &self.plugin, PathBuf::from(&save.path), &self.game_dir);
+        let path = PathBuf::from(&save.path);
+        self.path = Some(path.clone());
+        let (plugin, dir) = (Arc::clone(&self.plugin), self.game_dir.clone());
+        let task = tasks::spawn(ctx, "parse-save", move |_| read_save(&plugin, &path, &dir));
         self.opened = Some(Opened::Parsing(task));
         self.reloading = None;
         true
@@ -746,18 +838,37 @@ impl EditorScreen {
     /// Handle an editor action. The app has already asked about unsaved
     /// changes where an action would discard them.
     pub fn handle(&mut self, ctx: &egui::Context, action: EditorAction, cx: &mut Cx<'_>) {
+        if self.is_writing() {
+            match action {
+                // A save that is waiting to go on already covers this one.
+                EditorAction::Save if self.queued.is_some() => return,
+                EditorAction::SelectSave(_)
+                | EditorAction::Save
+                | EditorAction::SaveThen(_)
+                | EditorAction::Overwrite(_)
+                | EditorAction::Reload
+                | EditorAction::RestoreBackup { .. } => {
+                    self.queued = Some(action);
+                    return;
+                }
+                // The row numbers may mean other rows afterwards.
+                EditorAction::DeleteRows { .. } => return,
+                _ => {}
+            }
+        }
         match action {
             EditorAction::SelectSave(i) => {
                 if self.load(ctx, i) {
                     cx.clear_drafts = true;
                 }
             }
-            EditorAction::Save => self.save(ctx, None, cx),
+            EditorAction::Save => self.save(ctx, None, self.fingerprint, cx),
+            EditorAction::Overwrite(then) => self.save(ctx, then.map(|a| *a), None, cx),
             EditorAction::SaveThen(then) => {
                 if self.unsaved_count() == 0 {
                     cx.actions.push(*then);
                 } else {
-                    self.save(ctx, Some(*then), cx);
+                    self.save(ctx, Some(*then), self.fingerprint, cx);
                 }
             }
             EditorAction::Reload => self.reload(ctx),
@@ -850,7 +961,7 @@ impl EditorScreen {
                 column,
             }),
             EditorAction::RestoreBackup { path, when } => {
-                let Some(save) = self.selected_save().map(|s| PathBuf::from(&s.path)) else {
+                let Some(save) = self.path.clone() else {
                     return;
                 };
                 let plugin = Arc::clone(&self.plugin);
@@ -858,26 +969,29 @@ impl EditorScreen {
                 let task = tasks::spawn(ctx, "restore-backup", move |_| {
                     prismatic_core::backup::BackupManager::restore_backup(&path, &save)
                         .map_err(|e| e.to_string())?;
-                    let data = plugin.parse_save(&save, &dir).map_err(|e| e.to_string())?;
-                    let names = plugin.resolve_names(&dir).unwrap_or_default();
-                    Ok(Loaded { data, names })
+                    read_save(&plugin, &save, &dir)
                 });
                 self.reloading = None;
                 self.restoring = Some((task, when));
             }
             EditorAction::DeleteRows { table, rowids } => {
-                if let Some(db) = self.selected_save().map(|s| PathBuf::from(&s.path)) {
+                if let Some(db) = self.path.clone() {
                     self.tables.delete(ctx, &db, table, rowids);
                 }
             }
         }
     }
 
-    fn save(&mut self, ctx: &egui::Context, then: Option<AppAction>, cx: &mut Cx<'_>) {
-        if self.saving.is_some() {
-            return;
-        }
-        let Some(path) = self.selected_save().map(|s| PathBuf::from(&s.path)) else {
+    /// Write the unsaved edits. `read` is the fingerprint the file should
+    /// still have; `None` writes over whatever is there.
+    fn save(
+        &mut self,
+        ctx: &egui::Context,
+        then: Option<AppAction>,
+        read: Option<u64>,
+        cx: &mut Cx<'_>,
+    ) {
+        let Some(path) = self.path.clone() else {
             return;
         };
         if self.is_sqlite() {
@@ -907,34 +1021,40 @@ impl EditorScreen {
             return;
         }
         let snapshot = doc.snapshot();
-        let data = doc.save_data();
         let plugin = Arc::clone(&self.plugin);
         let task = tasks::spawn(ctx, "write-save", move |_| {
-            prismatic_core::session::write_with_backup(plugin.as_ref(), &path, &data)
-                .map_err(|e| e.to_string())
+            let written = write_if_unchanged(plugin.as_ref(), &path, snapshot.data(), read)
+                .map_err(|e| e.to_string())?;
+            Ok((written, snapshot.detach()))
         });
-        self.saving = Some(SaveJob {
-            task,
-            snapshot,
-            then,
-        });
+        // It would show the file from before this save.
+        self.reloading = None;
+        self.saving = Some(SaveJob { task, then });
     }
 
     fn reload(&mut self, ctx: &egui::Context) {
         // The app has asked about pending cell edits already.
         self.tables.discard();
-        let Some(path) = self.selected_save().map(|s| PathBuf::from(&s.path)) else {
+        let Some(path) = self.path.clone() else {
             return;
         };
-        let Some(old_disk) = self.document().map(|d| d.disk_raw().clone()) else {
+        let Some((old, revision)) = self.document().map(|d| (d.disk(), d.revision())) else {
             // Not open yet (or it failed): just read it again.
             if let Some(i) = self.selected {
                 self.load(ctx, i);
             }
             return;
         };
-        let task = parse_task(ctx, &self.plugin, path, &self.game_dir);
-        self.reloading = Some(ReloadJob { task, old_disk });
+        let name = self.selected_save_name().unwrap_or("the save").to_string();
+        let (plugin, dir) = (Arc::clone(&self.plugin), self.game_dir.clone());
+        let task = tasks::spawn(ctx, "reload-save", move |_| {
+            let loaded = read_save(&plugin, &path, &dir)?;
+            let diff = compute_diff(&old.raw, &loaded.doc.disk().raw, "");
+            let changes =
+                (!diff.is_empty()).then(|| DiskChanges::new(&name, &diff, loaded.doc.names()));
+            Ok((loaded, changes))
+        });
+        self.reloading = Some(ReloadJob { task, revision });
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
@@ -1478,6 +1598,12 @@ impl EditorScreen {
             self.save_list(ui, cx, p);
             return;
         };
+        // Its edits would be lost when the restored save opens.
+        if self.restoring.is_some() {
+            sheet::heading(ui, &name, |_| {});
+            widgets::busy(ui, "Restoring the backup…");
+            return;
+        }
         match &self.opened {
             Some(Opened::Parsing(_)) | None => {
                 sheet::heading(ui, &name, |_| {});
@@ -1748,19 +1874,20 @@ fn list_saves(
     })
 }
 
-fn parse_task(
-    ctx: &egui::Context,
-    plugin: &Arc<dyn EnginePlugin>,
-    path: PathBuf,
-    dir: &Path,
-) -> Task<Result<Loaded, String>> {
-    let plugin = Arc::clone(plugin);
-    let dir = dir.to_path_buf();
-    tasks::spawn(ctx, "parse-save", move |_| {
-        let data = plugin.parse_save(&path, &dir).map_err(|e| e.to_string())?;
-        let names = plugin.resolve_names(&dir).unwrap_or_default();
-        Ok(Loaded { data, names })
-    })
+/// Read a save and get it ready for editing, on a background thread.
+fn read_save(plugin: &Arc<dyn EnginePlugin>, path: &Path, dir: &Path) -> Result<Loaded, String> {
+    // Before reading: a write in between is then noticed when saving.
+    let fingerprint = (plugin.write_scope() != WriteScope::NONE)
+        .then(|| file::fingerprint(path).ok())
+        .flatten();
+    let data = plugin.parse_save(path, dir).map_err(|e| e.to_string())?;
+    let sync = Sync {
+        plugin: Arc::clone(plugin),
+        names: Arc::new(plugin.resolve_names(dir).unwrap_or_default()),
+    };
+    // The editor sets the undo depth from the preferences.
+    let doc = Document::new(data, Some(sync), 1);
+    Ok(Loaded { doc, fingerprint })
 }
 
 /// The time now as "09:41", local.
