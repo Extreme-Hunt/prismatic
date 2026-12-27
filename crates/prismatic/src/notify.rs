@@ -1,7 +1,7 @@
-//! The status line and toasts.
+//! Confirmations and toasts.
 //!
-//! Following the design record: confirmations ("Opened …") go to the status
-//! line for a few seconds ([`Notifications::flash`]); only errors the user
+//! Following the design record: confirmations ("Opened …") go to the bottom
+//! bar for a few seconds ([`Notifications::flash`]); only errors the user
 //! has to act on become toasts ([`Notifications::error`]). A toast with an
 //! action stays until dismissed; others go after the preference's duration.
 //! The one non-error toast is an offer the user may take up later, such as
@@ -49,7 +49,7 @@ pub struct Notifications {
 }
 
 impl Notifications {
-    /// A short confirmation in the status line.
+    /// A short confirmation in the bottom bar.
     pub fn flash(&mut self, text: impl Into<String>, kind: FlashKind) {
         self.flash = Some(Flash {
             text: text.into(),
@@ -109,7 +109,7 @@ impl Notifications {
         &self.toasts
     }
 
-    /// The current status-line confirmation, if it hasn't expired.
+    /// The current confirmation, if it hasn't expired.
     pub fn current_flash(&mut self, now: f64, duration_secs: f64) -> Option<&Flash> {
         let flash = self.flash.as_mut()?;
         let shown = *flash.shown_at.get_or_insert(now);
@@ -120,7 +120,37 @@ impl Notifications {
         self.flash.as_ref()
     }
 
-    /// Draw the toasts in the bottom-right corner, above the status line.
+    /// Draw the confirmation in the bottom-left corner, for screens without
+    /// a bar that shows it.
+    pub fn show_flash(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        duration_secs: f64,
+        bottom_offset: f32,
+    ) {
+        let now = ctx.input(|i| i.time);
+        let Some(flash) = self.current_flash(now, duration_secs) else {
+            return;
+        };
+        ctx.request_repaint_after_secs(0.5);
+        egui::Area::new(egui::Id::unique("flash"))
+            .anchor(Align2::LEFT_BOTTOM, egui::vec2(16.0, -bottom_offset - 16.0))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.raised)
+                    .stroke(egui::Stroke::new(1.0, p.control_outline))
+                    .corner_radius(crate::theme::RADIUS)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(&flash.text).color(p.text));
+                    });
+            });
+    }
+
+    /// Draw the toasts in the bottom-right corner, above the bottom bar.
     pub fn show_toasts(
         &mut self,
         ctx: &egui::Context,
@@ -168,8 +198,8 @@ fn toast_ui(ui: &mut Ui, p: &Palette, toast: &Toast) -> Option<Option<AppAction>
     let mut outcome = None;
     egui::Frame::new()
         .fill(p.raised)
-        .stroke(egui::Stroke::new(1.0, p.divider))
-        .corner_radius(8)
+        .stroke(egui::Stroke::new(1.0, p.control_outline))
+        .corner_radius(crate::theme::RADIUS)
         .inner_margin(egui::Margin {
             left: 14,
             right: 8,
@@ -178,26 +208,10 @@ fn toast_ui(ui: &mut Ui, p: &Palette, toast: &Toast) -> Option<Option<AppAction>
         })
         .show(ui, |ui| {
             ui.set_width(360.0);
-            // The left edge carries the error (or accent) colour; the icon
-            // and words carry the meaning.
             let (edge, glyph) = match toast.kind {
                 ToastKind::Error => (p.danger, icon::WARNING_CIRCLE),
-                ToastKind::Info => (p.accent, icon::INFO),
+                ToastKind::Info => (p.focus, icon::INFO),
             };
-            let r = ui.max_rect();
-            ui.painter().rect_filled(
-                egui::Rect::from_min_max(
-                    egui::pos2(r.left() - 14.0, r.top() - 10.0),
-                    egui::pos2(r.left() - 11.0, r.bottom() + 10.0),
-                ),
-                egui::CornerRadius {
-                    nw: 8,
-                    sw: 8,
-                    ne: 0,
-                    se: 0,
-                },
-                edge,
-            );
             ui.horizontal_top(|ui| {
                 widgets::icon(ui, glyph, edge, 16.0);
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {

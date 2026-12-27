@@ -6,7 +6,7 @@
 //! Each function returns the step's label ("Set quantity to 99 for 4
 //! items") and its commands, or `None` when nothing would change. Every
 //! command carries the same per-value label a single edit would, so the
-//! changes pane reads the same either way.
+//! changes bar reads the same either way.
 
 use crate::editor::model::{Address, Document, EditCommand, InventoryKind};
 use crate::screens::editor::cells::group;
@@ -86,37 +86,35 @@ pub fn party(doc: &Document, ids: &[u32], action: PartyAction) -> Option<Step> {
     finish(label, commands)
 }
 
-/// `quantity` for the selected items of one inventory list. Quantity 0
-/// removes an item from the save ("Remove selected").
+/// `quantity` for the selected items, whichever lists they are in.
+/// Quantity 0 removes an item from the save ("Remove selected").
 pub fn set_quantity(
     doc: &Document,
-    kind: InventoryKind,
-    ids: &[u32],
+    selected: &[(InventoryKind, Vec<u32>)],
     quantity: u32,
 ) -> Option<Step> {
     let inv = doc.data().inventory.as_ref()?;
-    let list = match kind {
-        InventoryKind::Items => &inv.items,
-        InventoryKind::Weapons => &inv.weapons,
-        InventoryKind::Armors => &inv.armors,
-    };
     let mut commands = Vec::new();
-    for &id in ids {
-        let (Some(item), Some(base)) = (
-            list.iter().find(|i| i.id == id),
-            doc.pointer_for(Address::Item(kind, id)),
-        ) else {
-            continue;
+    let mut count = 0;
+    for (kind, ids) in selected {
+        let list = match kind {
+            InventoryKind::Items => &inv.items,
+            InventoryKind::Weapons => &inv.weapons,
+            InventoryKind::Armors => &inv.armors,
         };
-        let label = format!("{} quantity", item.name);
-        commands.extend(doc.command(&format!("{base}/quantity"), json!(quantity), &label));
+        count += ids.len();
+        for &id in ids {
+            let (Some(item), Some(base)) = (
+                list.iter().find(|i| i.id == id),
+                doc.pointer_for(Address::Item(*kind, id)),
+            ) else {
+                continue;
+            };
+            let label = format!("{} quantity", item.name);
+            commands.extend(doc.command(&format!("{base}/quantity"), json!(quantity), &label));
+        }
     }
-    let noun = match kind {
-        InventoryKind::Items => ("item", "items"),
-        InventoryKind::Weapons => ("weapon", "weapons"),
-        InventoryKind::Armors => ("armor", "armors"),
-    };
-    let what = plural(ids.len(), noun.0, noun.1);
+    let what = plural(count, "item", "items");
     let label = if quantity == 0 {
         format!("Remove {what}")
     } else {
@@ -275,7 +273,8 @@ mod tests {
     #[test]
     fn set_quantity_is_one_undo_step() {
         let mut d = doc();
-        let (label, commands) = set_quantity(&d, InventoryKind::Items, &[1, 4, 7, 9], 99).unwrap();
+        let (label, commands) =
+            set_quantity(&d, &[(InventoryKind::Items, vec![1, 4, 7, 9])], 99).unwrap();
         assert_eq!(label, "Set quantity to 99 for 4 items");
         assert_eq!(commands.len(), 3, "Tent already has 99");
         assert_eq!(commands[1].label, "Ether quantity");
@@ -292,12 +291,12 @@ mod tests {
     #[test]
     fn selection_is_by_id_whatever_the_order() {
         let d = doc();
-        let (_, commands) = set_quantity(&d, InventoryKind::Items, &[7], 0).unwrap();
+        let (_, commands) = set_quantity(&d, &[(InventoryKind::Items, vec![7])], 0).unwrap();
         assert_eq!(commands[0].pointer, "/inventory/items/2/quantity");
-        let (label, _) = set_quantity(&d, InventoryKind::Items, &[7, 1], 0).unwrap();
+        let (label, _) = set_quantity(&d, &[(InventoryKind::Items, vec![7, 1])], 0).unwrap();
         assert_eq!(label, "Remove 2 items");
         // Unknown ids are skipped; nothing to change gives no step.
-        assert!(set_quantity(&d, InventoryKind::Items, &[9, 42], 99).is_none());
+        assert!(set_quantity(&d, &[(InventoryKind::Items, vec![9, 42])], 99).is_none());
     }
 
     #[test]

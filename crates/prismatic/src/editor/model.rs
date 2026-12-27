@@ -40,7 +40,7 @@ pub struct EditCommand {
     pub pointer: String,
     pub old: Option<Value>,
     pub new: Option<Value>,
-    /// What people see in the changes pane and the Undo tooltip, such as
+    /// What people see in the changes bar and the Undo tooltip, such as
     /// "Gold" or "Potion quantity".
     pub label: String,
 }

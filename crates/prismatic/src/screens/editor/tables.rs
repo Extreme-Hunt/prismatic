@@ -1,5 +1,6 @@
-//! The SQLite grid: the database's tables with their row counts, and the
-//! chosen table a page at a time (page size from the preferences).
+//! The SQLite grid: the database's tables with their row counts in the
+//! section rail, and the chosen table a page at a time (page size from the
+//! preferences).
 //!
 //! - Click a cell (or focus it and press Enter) to edit it; Enter keeps the
 //!   value, Esc cancels. Edited cells are tinted and marked until saved.
@@ -8,25 +9,27 @@
 //!   editing Tab keeps the value and moves on. Focus returns to the cell
 //!   after Enter or Esc.
 //! - Edits wait in [`Pending`] across tables and pages and count as unsaved
-//!   changes: the top bar's Save and Ctrl+S write them with `update_rows`,
-//!   and the app asks before anything would discard them. The grid's own
-//!   bar shows the count with Discard and Save. They aren't listed in the
-//!   changes pane, which is hidden for SQLite: adding and deleting rows
-//!   write at once, so the database has no undo history to show there.
+//!   changes: Save and Ctrl+S write them with `update_rows`, and the app
+//!   asks before anything would discard them. The bottom bar lists them
+//!   like any other change. Adding and deleting rows write at once, so
+//!   there is no undo history here, only undoing a cell that isn't saved.
 //! - "Add row" and "Delete N rows" (after a confirmation naming the count)
 //!   write straight away; every write backs the database up first.
 
 use super::cells;
+use super::changes::Change;
+use super::sheet;
 use crate::actions::{AppAction, EditorAction};
 use crate::dialogs::confirm::{ButtonKind, Confirm, ConfirmButton};
 use crate::dialogs::Dialog;
 use crate::editor::sqlite::{
     cell_text, edit_text, is_blob, page_count, page_label, parse_cell, Pending,
 };
+use crate::fonts::role;
 use crate::tasks::{self, Task};
-use crate::theme::{mix, palette, Palette};
-use crate::widgets::{self, PrimaryButton};
-use egui::{Align, Id, Key, Layout, Margin, RichText, Sense, Ui};
+use crate::theme::{palette, Palette};
+use crate::widgets;
+use egui::{Align, Id, Key, Layout, Rect, RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use prismatic_core::engines::sqlite::TableMeta;
@@ -36,8 +39,6 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-const ROW_H: f32 = 30.0;
-const LIST_W: f32 = 220.0;
 /// Cell text longer than this is cut, with the whole value in a tooltip.
 const CELL_CHARS: usize = 60;
 
@@ -174,6 +175,32 @@ impl State {
                 ..
             })
         )
+    }
+
+    /// The pending edits, for the bottom bar. A cell of a table that isn't
+    /// showing names its table.
+    pub fn changes(&self) -> Vec<Change> {
+        self.pending
+            .cells()
+            .map(|(table, rowid, column, original, new)| Change {
+                label: if self.table.as_deref() == Some(table) {
+                    format!("Row {rowid}, {column}")
+                } else {
+                    format!("{table} row {rowid}, {column}")
+                },
+                old: cell_text(original),
+                new: cell_text(new),
+                undo: EditorAction::UndoCell {
+                    table: table.to_string(),
+                    rowid,
+                    column: column.to_string(),
+                },
+            })
+            .collect()
+    }
+
+    pub fn undo_cell(&mut self, table: &str, rowid: i64, column: &str) {
+        self.pending.remove(table, rowid, column);
     }
 
     /// Drop the pending edits and read the page again.
@@ -327,17 +354,76 @@ pub fn tables_of(raw: &Value) -> Vec<TableMeta> {
     Vec::<TableMeta>::deserialize(raw).unwrap_or_default()
 }
 
-/// The grid. `query` filters the table list.
+/// The tables, as lines of the section rail. `query` filters them.
+pub fn rail(
+    ui: &mut Ui,
+    state: &mut State,
+    tables: &[TableMeta],
+    query: &str,
+    active: bool,
+) -> bool {
+    let p = palette(ui.ctx());
+    let q = query.trim().to_lowercase();
+    let shown: Vec<&TableMeta> = tables
+        .iter()
+        .filter(|t| q.is_empty() || t.name.to_lowercase().contains(&q))
+        .collect();
+    if shown.is_empty() && !q.is_empty() {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(16, 6))
+            .show(ui, |ui| {
+                let text = format!("No tables match \u{201c}{}\u{201d}.", query.trim());
+                ui.add(egui::Label::new(widgets::meta(&p, text)).wrap());
+            });
+    }
+    let mut picked = false;
+    for t in shown {
+        let count = state.counts.get(&t.name).copied().unwrap_or(t.row_count);
+        let edits = state.pending.count_in(&t.name);
+        let selected = active && state.table.as_deref() == Some(t.name.as_str());
+        let rows = if count == 1 {
+            "1 row".to_string()
+        } else {
+            format!("{} rows", cells::group(count))
+        };
+        let mut name = format!("{}, {rows}", t.name);
+        if edits > 0 {
+            name.push_str(&format!(
+                ", {edits} unsaved change{}",
+                if edits == 1 { "" } else { "s" }
+            ));
+        }
+        let r = widgets::rail_item(
+            ui,
+            Id::unique(("sqlite_table", &t.name)),
+            &t.name,
+            Some(&cells::group(count)),
+            selected,
+            &name,
+        );
+        if r.clicked() {
+            picked = true;
+            if state.table.as_deref() != Some(t.name.as_str()) {
+                state.table = Some(t.name.clone());
+                state.page = 0;
+                state.selected.clear();
+                state.editing = None;
+            }
+        }
+    }
+    picked
+}
+
+/// The chosen table, a page at a time.
 pub fn ui(
     ui: &mut Ui,
     state: &mut State,
     tables: &[TableMeta],
     db: &Path,
     page_size: usize,
-    query: &str,
     dialogs: &mut Vec<(Box<dyn Dialog>, Option<Id>)>,
 ) {
-    let p = palette(ui.ctx());
+    let p = &*palette(ui.ctx());
     if tables.is_empty() {
         ui.label(RichText::new("This database has no tables.").color(p.text));
         return;
@@ -365,121 +451,6 @@ pub fn ui(
         state.loading = Some((key.clone(), task));
     }
 
-    let height = ui.available_height();
-    ui.horizontal_top(|ui| {
-        // Table list.
-        ui.allocate_ui_with_layout(
-            egui::vec2(LIST_W, height),
-            Layout::top_down(Align::Min),
-            |ui| {
-                ui.set_width(LIST_W);
-                table_list(ui, &p, state, tables, query);
-            },
-        );
-        ui.add_space(16.0);
-        ui.vertical(|ui| {
-            grid(ui, &p, state, tables, db, page_size, &key, dialogs);
-        });
-    });
-}
-
-fn table_list(ui: &mut Ui, p: &Palette, state: &mut State, tables: &[TableMeta], query: &str) {
-    ui.label(widgets::label(p, "Tables"));
-    ui.add_space(4.0);
-    let q = query.trim().to_lowercase();
-    let shown: Vec<&TableMeta> = tables
-        .iter()
-        .filter(|t| q.is_empty() || t.name.to_lowercase().contains(&q))
-        .collect();
-    if shown.is_empty() {
-        ui.label(widgets::meta(
-            p,
-            format!("No tables match \u{201c}{}\u{201d}.", query.trim()),
-        ));
-        return;
-    }
-    egui::ScrollArea::vertical()
-        .id_salt("sqlite_tables")
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            for t in shown {
-                let count = state.counts.get(&t.name).copied().unwrap_or(t.row_count);
-                let edits = state.pending.count_in(&t.name);
-                let selected = state.table.as_deref() == Some(t.name.as_str());
-                let (rect, r) =
-                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
-                let rows = if count == 1 {
-                    "1 row".to_string()
-                } else {
-                    format!("{} rows", cells::group(count))
-                };
-                let mut name = format!("{}, {rows}", t.name);
-                if edits > 0 {
-                    name.push_str(&format!(
-                        ", {edits} unsaved change{}",
-                        if edits == 1 { "" } else { "s" }
-                    ));
-                }
-                r.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name)
-                });
-                if ui.is_rect_visible(rect) {
-                    let painter = ui.painter();
-                    if selected {
-                        painter.rect_filled(rect, 4, p.selection_tint);
-                    } else if r.hovered() {
-                        painter.rect_filled(rect, 4, p.hover);
-                    }
-                    if edits > 0 {
-                        cells::modified_bar(ui, rect);
-                    }
-                    let count_g = painter.layout_no_wrap(
-                        cells::group(count),
-                        crate::fonts::role::numeric_meta().resolve(ui.style()),
-                        p.text_secondary,
-                    );
-                    let right = rect.right() - 8.0;
-                    painter.galley(
-                        egui::pos2(
-                            right - count_g.size().x,
-                            rect.center().y - count_g.size().y / 2.0,
-                        ),
-                        count_g.clone(),
-                        p.text_secondary,
-                    );
-                    let name_w = rect.width() - count_g.size().x - 28.0;
-                    let font = egui::TextStyle::Body.resolve(ui.style());
-                    let text = crate::screens::editor::truncate_start(ui, &t.name, &font, name_w);
-                    painter.with_clip_rect(rect).text(
-                        egui::pos2(rect.left() + 10.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        text,
-                        font,
-                        if selected { p.text } else { p.text_secondary },
-                    );
-                }
-                if r.clicked() && !selected {
-                    state.table = Some(t.name.clone());
-                    state.page = 0;
-                    state.selected.clear();
-                    state.editing = None;
-                }
-            }
-        });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn grid(
-    ui: &mut Ui,
-    p: &Palette,
-    state: &mut State,
-    tables: &[TableMeta],
-    db: &Path,
-    page_size: usize,
-    key: &PageKey,
-    dialogs: &mut Vec<(Box<dyn Dialog>, Option<Id>)>,
-) {
-    let table = key.0.clone();
     let meta = tables.iter().find(|t| t.name == table);
     let page = state
         .loaded
@@ -500,47 +471,10 @@ fn grid(
         state.page = pages - 1;
     }
 
-    // Title, paging.
-    ui.horizontal(|ui| {
-        ui.label(widgets::section(p, &table));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let next = ui
-                .add_enabled_ui(state.page + 1 < pages, |ui| {
-                    widgets::icon_button(ui, icon::CARET_RIGHT, "Next page")
-                })
-                .inner;
-            if next.clicked() {
-                state.page += 1;
-                state.editing = None;
-            }
-            let shown = page.as_ref().map_or(0, |pg| pg.rows.len());
-            ui.label(
-                RichText::new(page_label(state.page, page_size, shown, total))
-                    .color(p.text_secondary)
-                    .family(crate::fonts::tabular()),
-            );
-            let prev = ui
-                .add_enabled_ui(state.page > 0, |ui| {
-                    widgets::icon_button(ui, icon::CARET_LEFT, "Previous page")
-                })
-                .inner;
-            if prev.clicked() {
-                state.page -= 1;
-                state.editing = None;
-            }
-            if state.loading.is_some() || state.job.is_some() {
-                ui.spinner();
-            }
-        });
-    });
-    ui.add_space(6.0);
-
-    // Actions: add, delete; pending edits with Discard / Save.
-    ui.horizontal(|ui| {
+    sheet::heading(ui, &table, |ui| {
         let busy = state.job.is_some();
         let add = ui
-            .add_enabled(!busy, widgets::icon_text_button(icon::PLUS, "Add row"))
-            .accessible_name("Add row")
+            .add_enabled(!busy, egui::Button::new("Add row"))
             .on_hover_text("Adds a row of default values now, after a backup");
         if add.clicked() {
             state.insert(ui.ctx(), db, &table);
@@ -556,13 +490,11 @@ fn grid(
         let delete = ui
             .add_enabled(
                 n > 0 && !busy,
-                egui::Button::new(
-                    RichText::new(format!("{}  {what}…", icon::TRASH)).color(if n > 0 {
-                        p.danger
-                    } else {
-                        p.text_secondary
-                    }),
-                ),
+                egui::Button::new(RichText::new(format!("{what}…")).color(if n > 0 {
+                    p.danger
+                } else {
+                    p.text_secondary
+                })),
             )
             .accessible_name(format!("{what}…"))
             .on_disabled_hover_text("Select rows with their checkboxes first");
@@ -597,52 +529,35 @@ fn grid(
         if n > 0 && ui.button("Clear selection").clicked() {
             state.selected.clear();
         }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let next = ui
+                .add_enabled_ui(state.page + 1 < pages, |ui| {
+                    widgets::icon_button(ui, icon::CARET_RIGHT, "Next page")
+                })
+                .inner;
+            if next.clicked() {
+                state.page += 1;
+                state.editing = None;
+            }
+            let shown = page.as_ref().map_or(0, |pg| pg.rows.len());
+            ui.label(
+                RichText::new(page_label(state.page, page_size, shown, total))
+                    .color(p.text_secondary),
+            );
+            let prev = ui
+                .add_enabled_ui(state.page > 0, |ui| {
+                    widgets::icon_button(ui, icon::CARET_LEFT, "Previous page")
+                })
+                .inner;
+            if prev.clicked() {
+                state.page -= 1;
+                state.editing = None;
+            }
+            if state.loading.is_some() || state.job.is_some() {
+                ui.spinner();
+            }
+        });
     });
-
-    // Pending edits: a strip with the count, Discard and Save.
-    let pending = state.pending.len();
-    if pending > 0 {
-        ui.add_space(8.0);
-        let busy = state.job.is_some();
-        let frame = egui::Frame::new()
-            .fill(p.modified_tint)
-            .corner_radius(6)
-            .inner_margin(Margin {
-                left: 14,
-                right: 8,
-                top: 6,
-                bottom: 6,
-            })
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let s = if pending == 1 { "" } else { "s" };
-                    ui.label(
-                        RichText::new(format!("{pending} unsaved change{s}")).color(p.modified),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let saving = state.is_saving();
-                        let save = ui
-                            .add_enabled(
-                                !busy,
-                                PrimaryButton::new(if saving { "Saving…" } else { "Save" }),
-                            )
-                            .on_hover_text("Write the edits, keeping a backup");
-                        if save.clicked() {
-                            state.save(ui.ctx(), db, None);
-                        }
-                        if ui
-                            .add_enabled(!busy, egui::Button::new("Discard"))
-                            .clicked()
-                        {
-                            state.discard();
-                        }
-                    });
-                });
-            });
-        cells::modified_bar(ui, frame.response.rect);
-    }
-    ui.add_space(8.0);
 
     if let Some(e) = &state.error {
         ui.label(RichText::new(format!("Couldn't read {table}: {e}.")).color(p.danger));
@@ -669,56 +584,64 @@ fn rows(ui: &mut Ui, p: &Palette, state: &mut State, table: &str, page: &TableQu
         .filter_map(|r| r.values.first().and_then(Value::as_i64))
         .collect();
     let edit_columns: Vec<String> = columns.iter().skip(1).cloned().collect();
+    // Numbers line up on the right.
+    let numeric: Vec<bool> = (0..columns.len())
+        .map(|i| {
+            let mut values = page.rows.iter().filter_map(|r| r.values.get(i));
+            values.clone().any(Value::is_number) && values.all(|v| v.is_number() || v.is_null())
+        })
+        .collect();
     let scroll_to = state.scroll_to.take();
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    sheet::top_rule(ui, ui.available_width());
     egui::ScrollArea::horizontal()
         .id_salt(("sqlite_grid_h", table))
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            let values = columns.len().saturating_sub(1).max(1) as f32;
+            let share = ((ui.available_width() - 148.0) / values).clamp(140.0, 560.0);
             let mut builder = TableBuilder::new(ui)
                 .id_salt(("sqlite_grid", table))
                 .striped(false)
                 .cell_layout(Layout::left_to_right(Align::Center))
-                .column(Column::exact(36.0))
-                .column(Column::exact(72.0));
+                .auto_shrink([false, true])
+                .column(Column::exact(52.0))
+                .column(Column::exact(96.0));
             if let Some(row) = scroll_to {
                 builder = builder.scroll_to_row(row, None);
             }
-            for _ in 1..columns.len() {
-                builder = builder.column(
-                    Column::initial(160.0)
+            let count = columns.len().saturating_sub(1);
+            for i in 0..count {
+                builder = builder.column(if i + 1 == count {
+                    Column::remainder().at_least(120.0).clip(true)
+                } else {
+                    Column::initial(share)
                         .at_least(64.0)
                         .resizable(true)
-                        .clip(true),
-                );
+                        .clip(true)
+                });
             }
             builder
-                .header(28.0, |mut h| {
+                .header(sheet::HEAD_H, |mut h| {
                     h.col(|ui| {
                         let all = !page_ids.is_empty()
                             && page_ids.iter().all(|id| state.selected.contains(id));
-                        let mut on = all;
-                        let r = ui
-                            .checkbox(&mut on, "")
-                            .accessible_name("Select every row on this page");
-                        if r.changed() {
-                            if on {
-                                state.selected.extend(page_ids.iter().copied());
-                            } else {
-                                for id in &page_ids {
+                        if sheet::check_cell(ui, p, all, "Select every row on this page") {
+                            for id in &page_ids {
+                                if all {
                                     state.selected.remove(id);
+                                } else {
+                                    state.selected.insert(*id);
                                 }
                             }
                         }
                     });
-                    for c in columns {
-                        h.col(|ui| {
-                            ui.add_space(8.0);
-                            ui.add(egui::Label::new(widgets::label(p, c.as_str())).truncate());
-                        });
+                    for (i, c) in columns.iter().enumerate() {
+                        h.col(|ui| sheet::head(ui, p, c, i == 0 || numeric[i]));
                     }
                 })
                 .body(|body| {
-                    body.rows(ROW_H, page.rows.len(), |mut row| {
+                    body.rows(sheet::ROW_H, page.rows.len(), |mut row| {
                         let r = &page.rows[row.index()];
                         let Some(rowid) = r.values.first().and_then(Value::as_i64) else {
                             return;
@@ -726,24 +649,21 @@ fn rows(ui: &mut Ui, p: &Palette, state: &mut State, table: &str, page: &TableQu
                         let checked = state.selected.contains(&rowid);
                         row.set_selected(checked);
                         row.col(|ui| {
-                            let mut on = checked;
-                            let resp = ui
-                                .checkbox(&mut on, "")
-                                .accessible_name(format!("Select row {rowid}"));
-                            if resp.changed() {
-                                if on {
-                                    state.selected.insert(rowid);
-                                } else {
-                                    state.selected.remove(&rowid);
-                                }
+                            let name = format!("Select row {rowid}");
+                            if sheet::check_cell(ui, p, checked, &name)
+                                && !state.selected.remove(&rowid)
+                            {
+                                state.selected.insert(rowid);
                             }
                         });
                         row.col(|ui| {
-                            ui.add_space(8.0);
-                            ui.label(
+                            sheet::bottom_line(ui, p, ui.max_rect());
+                            sheet::text_cell(
+                                ui,
                                 RichText::new(rowid.to_string())
-                                    .color(p.text_secondary)
-                                    .family(crate::fonts::tabular()),
+                                    .text_style(role::numeric_meta())
+                                    .color(p.text_secondary),
+                                true,
                             );
                         });
                         let row_pos = page_ids.iter().position(|&id| id == rowid).unwrap_or(0);
@@ -756,7 +676,7 @@ fn rows(ui: &mut Ui, p: &Palette, state: &mut State, table: &str, page: &TableQu
                                 col: ci - 1,
                             };
                             row.col(|ui| {
-                                cell(ui, p, state, table, &nav, column, &original);
+                                cell(ui, p, state, table, &nav, column, &original, numeric[ci]);
                             });
                         }
                     });
@@ -764,6 +684,7 @@ fn rows(ui: &mut Ui, p: &Palette, state: &mut State, table: &str, page: &TableQu
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cell(
     ui: &mut Ui,
     p: &Palette,
@@ -772,6 +693,7 @@ fn cell(
     nav: &Nav<'_>,
     column: &str,
     original: &Value,
+    right: bool,
 ) {
     let rowid = nav.rowids[nav.row];
     let editing = state
@@ -780,16 +702,30 @@ fn cell(
         .is_some_and(|e| e.rowid == rowid && e.column == column);
     let pending = state.pending.get(table, rowid, column).cloned();
     let value = pending.clone().unwrap_or_else(|| original.clone());
-    let rect = ui.available_rect_before_wrap();
+    let rect = ui.max_rect();
+    sheet::bottom_line(ui, p, rect);
+    sheet::left_line(ui, p, rect);
+    // Leave the hairlines visible.
+    let inside = Rect::from_min_max(
+        rect.min + egui::vec2(1.0, 0.0),
+        rect.max - egui::vec2(0.0, 1.0),
+    );
 
     if editing {
         let Some(e) = state.editing.as_mut() else {
             return;
         };
         let id = Id::unique(("sqlite_edit", table, rowid, column));
-        let r = ui.add(
+        let r = ui.put(
+            inside,
             egui::TextEdit::singleline(&mut e.text)
                 .id(id)
+                .font(role::numeric())
+                .align(if right {
+                    egui::Align2::RIGHT_CENTER
+                } else {
+                    egui::Align2::LEFT_CENTER
+                })
                 // Tab is handled here (keep the value, next cell), not by
                 // egui's focus order.
                 .event_filter(egui::EventFilter {
@@ -799,7 +735,8 @@ fn cell(
                     escape: false,
                 })
                 .desired_width(f32::INFINITY)
-                .margin(Margin::symmetric(6, 3)),
+                .min_size(inside.size())
+                .margin(egui::Margin::symmetric(sheet::PAD as i8 + 1, 0)),
         );
         let r = r.accessible_name(format!("Edit {column} of row {rowid}"));
         if e.focus {
@@ -847,6 +784,9 @@ fn cell(
 
     let id = Id::unique(("sqlite_cell", table, rowid, column));
     let response = ui.interact(rect, id, Sense::click());
+    if response.gained_focus() {
+        ui.scroll_to_rect(rect, None);
+    }
     if state
         .focus_cell
         .as_ref()
@@ -904,38 +844,51 @@ fn cell(
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Cell, true, &name));
     if ui.is_rect_visible(rect) {
-        let painter = ui.painter_at(rect);
+        let painter = ui.painter_at(inside);
+        let mut left = inside.left();
         if changed {
-            painter.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 3, p.modified_tint);
-            cells::modified_bar(ui, rect);
+            painter.rect_filled(inside, 0, p.modified_tint);
+            left += sheet::was(ui, p, inside, &cell_text(original).replace('\n', " "));
         } else if response.hovered() && !read_only {
-            painter.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 3, p.hover);
+            painter.rect_filled(inside, 0, p.panel);
         }
         if response.has_focus() {
+            widgets::draws_own_ring(ui.ctx(), id);
             painter.rect_stroke(
-                rect.shrink(1.0),
-                3,
+                inside,
+                0,
                 egui::Stroke::new(2.0, p.focus),
                 egui::StrokeKind::Inside,
             );
         }
-        let color = if null || read_only {
-            p.text_secondary
-        } else if changed {
+        let color = if changed {
+            p.modified_ink
+        } else if null || read_only {
+            p.faint
+        } else {
             p.text
-        } else {
-            mix(p.text, p.text_secondary, 0.85)
         };
-        let font = if null {
-            egui::FontId::new(12.0, egui::FontFamily::Monospace)
+        let font = if changed {
+            role::numeric_strong()
         } else {
-            egui::TextStyle::Body.resolve(ui.style())
+            role::numeric()
         };
-        painter.text(
-            egui::pos2(rect.left() + 8.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
+        let mut job = egui::text::LayoutJob::simple_singleline(
             shown.replace('\n', " "),
-            font,
+            font.resolve(ui.style()),
+            color,
+        );
+        let room = inside.right() - left - 2.0 * sheet::PAD;
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
+        let galley = painter.layout_job(job);
+        let x = if right {
+            inside.right() - sheet::PAD - 1.0 - galley.size().x
+        } else {
+            left + sheet::PAD + 1.0
+        };
+        painter.galley(
+            egui::pos2(x, inside.center().y - galley.size().y / 2.0),
+            galley,
             color,
         );
     }

@@ -5,7 +5,7 @@
 //! - [`App`] (in `app`) owns everything: preferences, the core
 //!   [`prismatic_core::Session`], the current [`app::Screen`] (`Start` or
 //!   `Editor`), the [`dialogs::DialogStack`], [`notify::Notifications`]
-//!   (status line and toasts) and background tasks.
+//!   (confirmations and toasts) and background tasks.
 //! - Drawing code never mutates the app directly. Screens and dialogs get a
 //!   [`app::Cx`] (preferences, session, notifications, an action list) and
 //!   push [`actions::AppAction`]s, which the app applies after the frame.

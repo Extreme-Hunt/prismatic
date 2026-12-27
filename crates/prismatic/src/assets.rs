@@ -4,9 +4,9 @@ use egui::ImageSource;
 
 pub const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
-/// The app mark without the icon's dark tile, for the top bar. On the
-/// dark theme the floppy is drawn lighter and outlined, so it doesn't sink;
-/// at top-bar size both variants draw the beams thicker so they stay visible.
+/// The app mark without the icon's dark tile: a light floppy on the dark
+/// theme, a dark one on the light theme. It is drawn on a 24 px grid with
+/// its edges on whole pixels, so it stays crisp in the top bar.
 pub fn app_mark(mode: crate::prefs::ThemeMode) -> ImageSource<'static> {
     match mode {
         crate::prefs::ThemeMode::Light => ImageSource::Bytes {
@@ -16,27 +16,6 @@ pub fn app_mark(mode: crate::prefs::ThemeMode) -> ImageSource<'static> {
         crate::prefs::ThemeMode::Dark => ImageSource::Bytes {
             uri: "bytes://prismatic/logo-dark.svg".into(),
             bytes: include_bytes!("../assets/logo-dark.svg").as_slice().into(),
-        },
-    }
-}
-
-/// The app mark redrawn on a 24 px grid (one beam in, the floppy, three
-/// beams out, edges on whole pixels), for the top bar. The full mark turns
-/// to mush at that size. egui rasterizes it at the exact pixel size, so it
-/// stays crisp at any zoom.
-pub fn app_mark_small(mode: crate::prefs::ThemeMode) -> ImageSource<'static> {
-    match mode {
-        crate::prefs::ThemeMode::Light => ImageSource::Bytes {
-            uri: "bytes://prismatic/logo-small-light.svg".into(),
-            bytes: include_bytes!("../assets/logo-small-light.svg")
-                .as_slice()
-                .into(),
-        },
-        crate::prefs::ThemeMode::Dark => ImageSource::Bytes {
-            uri: "bytes://prismatic/logo-small-dark.svg".into(),
-            bytes: include_bytes!("../assets/logo-small-dark.svg")
-                .as_slice()
-                .into(),
         },
     }
 }

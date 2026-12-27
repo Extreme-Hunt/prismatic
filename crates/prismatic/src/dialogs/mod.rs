@@ -7,14 +7,12 @@
 //! - A dialog puts focus on its first useful control itself, using the
 //!   `first_frame` flag.
 //!
-//! Dialogs (Settings, the shortcuts overlay, Backups, Compare,
-//! confirmations) implement [`Dialog`] and are opened with
+//! Dialogs (confirmations, the shortcuts overlay, and the full-window pages
+//! Settings and the folder browser) implement [`Dialog`] and are opened with
 //! [`DialogStack::push`]. A dialog that uses Esc itself while in some state
 //! (Settings while capturing a shortcut) says so with
 //! [`Dialog::handles_escape`].
 
-pub mod backups;
-pub mod compare;
 pub mod confirm;
 pub mod disk_changes;
 pub mod folder_browser;
@@ -33,6 +31,11 @@ pub enum DialogResult {
 }
 
 pub trait Dialog {
+    /// True for a page that fills the window instead of a box over it.
+    fn page(&self) -> bool {
+        false
+    }
+
     /// Content width in points; the dialog shrinks on small windows.
     fn width(&self) -> f32 {
         560.0
@@ -52,6 +55,32 @@ pub trait Dialog {
     /// Draw the dialog's contents. `first_frame` is true the first time, so
     /// the dialog can put focus on its first useful control.
     fn ui(&mut self, ui: &mut Ui, cx: &mut Cx<'_>, first_frame: bool) -> DialogResult;
+}
+
+/// A dialog's side margins.
+const PAD_X: f32 = 22.0;
+
+/// The buttons at the bottom of a dialog, right to left, under a rule that
+/// runs from edge to edge.
+pub fn footer(ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
+    let p = palette(ui.ctx());
+    ui.add_space(16.0);
+    let y = ui.cursor().top();
+    let x = ui.max_rect().x_range();
+    ui.painter().hline(
+        x.min - PAD_X..=x.max + PAD_X,
+        y,
+        egui::Stroke::new(1.0, p.divider),
+    );
+    ui.add_space(12.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 36.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().interact_size.y = 36.0;
+            buttons(ui);
+        },
+    );
 }
 
 struct Entry {
@@ -92,6 +121,11 @@ impl DialogStack {
         self.entries.len()
     }
 
+    /// Whether the top dialog fills the window.
+    pub fn shows_page(&self) -> bool {
+        self.entries.last().is_some_and(|e| e.dialog.page())
+    }
+
     /// Close the top dialog and give focus back to its opener.
     pub fn close_top(&mut self, ctx: &egui::Context) {
         if let Some(entry) = self.entries.pop() {
@@ -127,6 +161,27 @@ impl DialogStack {
         let screen = ctx.content_rect();
         let mut closed = Vec::new();
         for entry in &mut self.entries {
+            let id = Id::unique(("prismatic_dialog", entry.serial));
+            let first_frame = !entry.shown;
+            entry.shown = true;
+            if entry.dialog.page() {
+                let area = egui::Modal::default_area(id)
+                    .anchor(egui::Align2::LEFT_TOP, egui::Vec2::ZERO)
+                    .fade_in(false);
+                let response = egui::Modal::new(id)
+                    .area(area)
+                    .frame(egui::Frame::new().fill(p.canvas))
+                    .backdrop_color(p.canvas)
+                    .show(ctx, |ui| {
+                        ui.set_min_size(screen.size());
+                        ui.set_max_size(screen.size());
+                        entry.dialog.ui(ui, cx, first_frame)
+                    });
+                if response.inner == DialogResult::Close {
+                    closed.push(entry.serial);
+                }
+                continue;
+            }
             let width = entry.dialog.width().min(screen.width() - 80.0).max(280.0);
             // 40 for the frame's margins, 40 to keep the backdrop visible.
             let height = entry
@@ -135,15 +190,11 @@ impl DialogStack {
                 .map(|h| h.min(screen.height() - 80.0).max(240.0));
             let frame = egui::Frame::new()
                 .fill(p.raised)
-                .stroke(egui::Stroke::new(1.0, p.divider))
-                .corner_radius(10)
-                .inner_margin(20)
+                .stroke(egui::Stroke::new(1.0, p.control_outline))
+                .corner_radius(4)
+                .inner_margin(egui::Margin::symmetric(PAD_X as i8, 20))
                 .shadow(ctx.global_style().visuals.window_shadow);
-            let first_frame = !entry.shown;
-            entry.shown = true;
-            let modal = egui::Modal::new(Id::unique(("prismatic_dialog", entry.serial)))
-                .frame(frame)
-                .backdrop_color(backdrop);
+            let modal = egui::Modal::new(id).frame(frame).backdrop_color(backdrop);
             let response = modal.show(ctx, |ui| {
                 ui.set_width(width);
                 if let Some(h) = height {

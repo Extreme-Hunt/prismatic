@@ -1,12 +1,13 @@
-//! Variables: search, a group filter, "Show unnamed", an "x of y" count,
-//! and values edited as JSON (see [`cells::parse_variable`]).
+//! Variables: a group filter, "Show unnamed" and one table of values edited
+//! as JSON (see [`cells::parse_variable`]). Text that isn't a value stays in
+//! its cell with the reason under it.
 
 use super::batch_bar::{self, BarState, BatchAction};
 use super::cells::{self, CellStyle};
+use super::sheet::{self, Edit};
 use super::Out;
 use crate::editor::batch;
 use crate::editor::model::{Address, Document};
-use crate::fonts::role;
 use crate::theme::palette;
 use crate::widgets;
 use egui::{Align, Id, Layout, RichText, Ui};
@@ -14,11 +15,16 @@ use egui_extras::{Column, TableBuilder};
 use prismatic_core::engines::types::Variable;
 use std::collections::HashSet;
 
+const MAX_WIDTH: f32 = 760.0;
+/// A row that explains why its value was refused.
+const ERROR_ROW_H: f32 = 76.0;
+
 pub struct State {
     group: Option<String>,
     show_unnamed: bool,
-    /// The last invalid value typed, shown above the table.
-    error: Option<(String, String)>,
+    /// Variables holding text that isn't a value; their rows are taller, to
+    /// say why.
+    errors: HashSet<u32>,
     /// Batch selection by variable id.
     selected: HashSet<u32>,
     bar: BarState,
@@ -29,7 +35,7 @@ impl Default for State {
         Self {
             group: None,
             show_unnamed: true,
-            error: None,
+            errors: HashSet::new(),
             selected: HashSet::new(),
             bar: BarState::default(),
         }
@@ -69,7 +75,14 @@ pub fn matches(v: &Variable, show_unnamed: bool, group: Option<&str>, query: &st
         || v.value.to_string().to_lowercase().contains(&q)
 }
 
-pub fn ui(ui: &mut Ui, doc: &Document, state: &mut State, query: &str, batch: bool, out: &mut Out) {
+pub fn ui(
+    ui: &mut Ui,
+    doc: &Document,
+    state: &mut State,
+    query: &str,
+    toggle: bool,
+    out: &mut Out,
+) {
     let p = palette(ui.ctx());
     let Some(vars) = doc.data().variables.as_ref() else {
         return;
@@ -85,77 +98,71 @@ pub fn ui(ui: &mut Ui, doc: &Document, state: &mut State, query: &str, batch: bo
         .iter()
         .filter(|v| matches(v, state.show_unnamed, state.group.as_deref(), query))
         .collect();
+    if toggle && editable {
+        batch_bar::toggle_all(&mut state.selected, shown.iter().map(|v| v.id));
+    }
 
-    ui.horizontal(|ui| {
+    let bar = sheet::heading(ui, "Variables", |ui| {
         if groups.len() > 1 || (groups.len() == 1 && vars.iter().any(|v| v.group.is_none())) {
             let current = state.group.clone().unwrap_or_else(|| "All groups".into());
             egui::ComboBox::from_id_salt("variable_group")
                 .selected_text(current)
+                .width(150.0)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut state.group, None, "All groups");
                     for g in &groups {
                         ui.selectable_value(&mut state.group, Some(g.to_string()), *g);
                     }
-                });
+                })
+                .response
+                .accessible_name("Group");
+            ui.add_space(8.0);
         }
-        ui.checkbox(&mut state.show_unnamed, "Show unnamed");
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        widgets::checkbox(ui, &mut state.show_unnamed, "Show unnamed");
+        if shown.len() < vars.len() {
+            ui.add_space(8.0);
             cells::count_label(ui, shown.len(), vars.len());
-        });
-    });
-    if !editable {
-        cells::note(
-            ui,
-            "This engine doesn't save edits to these variables, so they're shown read-only.",
-        );
-    } else if let Some((who, e)) = &state.error {
-        ui.label(RichText::new(format!("{who}: {e}")).color(p.danger));
-    } else {
-        cells::note(ui, "Values are JSON: 12, true, \"text\" or [1, 2]. Plain words are kept as text when the value is already text.");
-    }
-    ui.add_space(8.0);
-
-    let batch = batch && editable && !vars.is_empty();
-    if batch {
-        let shown_ids: HashSet<u32> = shown.iter().map(|v| v.id).collect();
-        let hidden = state
-            .selected
+        }
+        ui.add_space(8.0);
+        let visible = shown
             .iter()
-            .filter(|id| !shown_ids.contains(id))
+            .filter(|v| state.selected.contains(&v.id))
             .count();
-        let r = batch_bar::bar(
+        batch_bar::bar(
             ui,
             "variables",
             &mut state.bar,
             batch_bar::Counts {
                 selected: state.selected.len(),
-                hidden,
-                shown: shown.len(),
+                hidden: state.selected.len() - visible,
             },
             &ACTIONS,
             ("variable", "variables"),
+        )
+    });
+    if bar.clear {
+        state.selected.clear();
+    }
+    if let Some((action, value)) = bar.apply {
+        let mut ids: Vec<u32> = state.selected.iter().copied().collect();
+        ids.sort_unstable();
+        // Like 1.x: a number if it reads as one, else JSON, else text.
+        let value = match action {
+            0 => crate::editor::rawtree::parse_edit(&value),
+            _ => serde_json::json!(0),
+        };
+        match batch::set_variables(doc, &ids, value) {
+            Some(step) => out.groups.push(step),
+            None => out
+                .flash
+                .push("Nothing to change: the selected variables already have that value.".into()),
+        }
+    }
+    if !editable {
+        cells::note(
+            ui,
+            "This engine doesn't save edits to these variables, so they're shown read-only.",
         );
-        if r.select_shown {
-            state.selected.extend(shown_ids.iter().copied());
-        }
-        if r.clear {
-            state.selected.clear();
-        }
-        if let Some((action, value)) = r.apply {
-            let mut ids: Vec<u32> = state.selected.iter().copied().collect();
-            ids.sort_unstable();
-            // Like 1.x: a number if it reads as one, else JSON, else text.
-            let value = match action {
-                0 => crate::editor::rawtree::parse_edit(&value),
-                _ => serde_json::json!(0),
-            };
-            match batch::set_variables(doc, &ids, value) {
-                Some(step) => out.groups.push(step),
-                None => out.flash.push(
-                    "Nothing to change: the selected variables already have that value.".into(),
-                ),
-            }
-        }
     }
 
     if vars.is_empty() {
@@ -171,111 +178,111 @@ pub fn ui(ui: &mut Ui, doc: &Document, state: &mut State, query: &str, batch: bo
         return;
     }
 
-    let mut error = None;
+    let ctx = ui.ctx().clone();
+    state
+        .errors
+        .retain(|id| cells::has_error(&ctx, cell_id(*id)));
+    let errors = &mut state.errors;
     let selected = &mut state.selected;
     let edits = &mut out.edits;
-    ui.add_enabled_ui(editable, |ui| {
-        let value_w = (ui.available_width() * 0.42).clamp(160.0, 420.0);
-        let mut table = TableBuilder::new(ui)
-            .id_salt("variables")
-            .cell_layout(Layout::left_to_right(Align::Center));
-        if batch {
-            table = table.column(Column::exact(32.0));
+    sheet::table(ui, MAX_WIDTH, |ui| {
+        if !editable {
+            ui.disable();
         }
-        table
-            .column(Column::exact(64.0))
-            .column(Column::remainder().at_least(120.0).clip(true))
+        let value_w = (ui.available_width() * 0.42).max(160.0);
+        TableBuilder::new(ui)
+            .id_salt("variables")
+            .striped(false)
+            .auto_shrink([false, true])
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .column(Column::exact(46.0))
+            .column(Column::exact(70.0))
+            .column(Column::remainder().at_least(100.0).clip(true))
             .column(Column::exact(value_w))
-            .header(28.0, |mut h| {
-                if batch {
-                    h.col(|_| {});
-                }
+            .header(sheet::HEAD_H, |mut h| {
                 h.col(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(8.0);
-                        ui.label(widgets::label(&p, "ID"));
-                    });
-                });
-                h.col(|ui| {
-                    ui.add_space(8.0);
-                    ui.label(widgets::label(&p, "Name"));
-                });
-                h.col(|ui| {
-                    ui.add_space(6.0);
-                    ui.label(widgets::label(&p, "Value"));
-                });
-            })
-            .body(|body| {
-                body.rows(34.0, shown.len(), |mut row| {
-                    let v = shown[row.index()];
-                    let pointer = doc
-                        .pointer_for(Address::Variable(v.id))
-                        .map(|ptr| format!("{ptr}/value"));
-                    let modified = pointer.as_deref().is_some_and(|ptr| doc.differs(ptr));
-                    if batch {
-                        row.col(|ui| {
-                            if modified {
-                                cells::modified_bar(ui, ui.max_rect());
-                            }
-                            ui.add_space(8.0);
-                            if batch_bar::checkbox(ui, selected.contains(&v.id), &display_name(v))
-                                && !selected.remove(&v.id)
-                            {
+                    let all = shown.iter().all(|v| selected.contains(&v.id));
+                    if sheet::check_cell(ui, &p, all, "Select all variables shown") {
+                        for v in &shown {
+                            if all {
+                                selected.remove(&v.id);
+                            } else {
                                 selected.insert(v.id);
                             }
-                        });
+                        }
                     }
+                });
+                h.col(|ui| sheet::head(ui, &p, "ID", true));
+                h.col(|ui| sheet::head(ui, &p, "Name", false));
+                h.col(|ui| sheet::head(ui, &p, "Value", false));
+            })
+            .body(|body| {
+                let tall: Vec<bool> = if errors.is_empty() {
+                    Vec::new()
+                } else {
+                    shown.iter().map(|v| errors.contains(&v.id)).collect()
+                };
+                let mut add_row = |mut row: egui_extras::TableRow<'_, '_>| {
+                    let v = shown[row.index()];
+                    let on = selected.contains(&v.id);
+                    row.set_selected(on);
+                    let label = display_name(v);
                     row.col(|ui| {
-                        if modified && !batch {
-                            cells::modified_bar(ui, ui.max_rect());
+                        if sheet::check_cell(ui, &p, on, &format!("Select {label}"))
+                            && !selected.remove(&v.id)
+                        {
+                            selected.insert(v.id);
                         }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new(v.id.to_string())
-                                    .text_style(role::numeric())
-                                    .color(p.text_secondary),
-                            );
-                        });
+                    });
+                    row.col(|ui| sheet::id_cell(ui, &p, v.id));
+                    row.col(|ui| {
+                        sheet::name_cell(ui, &p, v.name.as_deref());
                     });
                     row.col(|ui| {
-                        ui.add_space(8.0);
-                        match v.name.as_deref().filter(|n| !n.is_empty()) {
-                            Some(n) => {
-                                ui.add(egui::Label::new(RichText::new(n).color(p.text)).truncate());
-                            }
-                            None => {
-                                ui.label(RichText::new("No name").color(p.text_secondary));
-                            }
-                        }
-                    });
-                    row.col(|ui| {
-                        let Some(ptr) = &pointer else {
+                        let rect = ui.max_rect();
+                        sheet::bottom_line(ui, &p, rect);
+                        sheet::left_line(ui, &p, rect);
+                        let Some(ptr) = doc
+                            .pointer_for(Address::Variable(v.id))
+                            .map(|ptr| format!("{ptr}/value"))
+                        else {
                             return;
                         };
-                        let label = display_name(v);
-                        let current = v.value.clone();
-                        let out = cells::cell(
+                        let cell = sheet::edit_cell(
                             ui,
-                            Id::unique(("var", v.id)),
-                            &cells::value_text(&v.value),
-                            CellStyle::json(value_w - 8.0),
-                            &label,
-                            &|t| cells::parse_variable(t, &current),
+                            rect,
+                            Edit {
+                                id: cell_id(v.id),
+                                display: &cells::value_text(&v.value),
+                                name: &label,
+                                style: CellStyle::json(0.0),
+                                old: cells::old_text(doc, &ptr),
+                            },
+                            &|t| cells::parse_variable(t, &v.value),
                         );
-                        if let Some(e) = out.error {
-                            error = Some((label.clone(), e));
+                        if cell.error.is_some() && errors.insert(v.id) {
+                            ui.ctx().request_repaint();
                         }
-                        if let Some(new) = out.committed {
-                            if let Some(c) = doc.command(ptr, new, &label) {
-                                edits.push(c);
-                            }
+                        if let Some(new) = cell.committed {
+                            edits.extend(doc.command(&ptr, new, &label));
                         }
                     });
-                });
+                };
+                // Rows are one height unless some explain an error.
+                if tall.is_empty() {
+                    body.rows(sheet::ROW_H, shown.len(), &mut add_row);
+                } else {
+                    let heights = tall
+                        .into_iter()
+                        .map(|t| if t { ERROR_ROW_H } else { sheet::ROW_H });
+                    body.heterogeneous_rows(heights, &mut add_row);
+                }
             });
     });
-    state.error = error;
+}
+
+fn cell_id(id: u32) -> Id {
+    Id::unique(("var", id))
 }
 
 #[cfg(test)]

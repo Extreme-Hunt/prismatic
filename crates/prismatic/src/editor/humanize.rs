@@ -1,5 +1,5 @@
 //! Words for paths and values: the "what changed on disk" list after a
-//! reload, and the values in the changes pane.
+//! reload, and the values in the changes bar.
 //!
 //! [`humanize_path`] is the port of 1.x's DiffView path cleaner. Raw paths
 //! come from `prismatic_core::diff::compute_diff` (`a.b[0].c`); it strips
@@ -12,7 +12,16 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 /// VX Ace / MV parameter indexes, in order.
-const PARAM_NAMES: [&str; 8] = ["Max HP", "Max MP", "ATK", "DEF", "MAT", "MDF", "AGI", "LUK"];
+const PARAM_NAMES: [&str; 8] = [
+    "Max HP",
+    "Max MP",
+    "Attack",
+    "Defence",
+    "Magic attack",
+    "Magic defence",
+    "Agility",
+    "Luck",
+];
 
 /// A raw diff path in words, e.g. `actors._data.@a[1]._level` →
 /// `Actor "Harold" (#1) › Level`.
@@ -198,7 +207,7 @@ pub fn truncate(text: &str, max: usize) -> String {
     cut
 }
 
-/// A value in the changes pane, using what the pointer says about it:
+/// A value in the changes bar, using what the pointer says about it:
 /// switches read ON/OFF, equipment shows item names.
 pub fn change_value(
     tree: &Value,
@@ -258,7 +267,7 @@ mod tests {
         assert_eq!(h("actors._data.@a[2]._hp"), "Actor (#2) › HP");
         assert_eq!(
             h("actors._data.@a[1]._paramPlus.@a[2]"),
-            "Actor \"Harold\" (#1) › ATK bonus"
+            "Actor \"Harold\" (#1) › Attack bonus"
         );
         assert_eq!(
             h("actors._data.@a[1]._exp.1"),
@@ -281,7 +290,7 @@ mod tests {
         let p = r#"__value.{"__id":662,"__value":"actors","__type":7}.__value.@data.__value[1].__value.@param_plus[2]"#;
         assert_eq!(
             humanize_path(p, Some(&n)),
-            "Actor \"Harold\" (#1) › ATK bonus"
+            "Actor \"Harold\" (#1) › Attack bonus"
         );
         let p = r#"__value.{"__id":3,"__value":"party","__type":7}.__value.@gold"#;
         assert_eq!(humanize_path(p, None), "Gold");

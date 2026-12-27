@@ -246,7 +246,7 @@ fn conflicting_combo_offers_swap_and_blocked_combo_says_why() {
     start_change(&mut h, "Save");
     h.key_press_modifiers(Modifiers::COMMAND, Key::B);
     h.run_steps(3);
-    h.get_by_label("Ctrl+B is already the shortcut for Batch mode.");
+    h.get_by_label("Ctrl+B is already the shortcut for Select all or none.");
     assert_eq!(
         h.state().prefs().keybindings["save"],
         "Ctrl+S",

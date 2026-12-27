@@ -175,7 +175,7 @@ fn wait_for(h: &mut Harness<'static, App>, done: impl Fn(&Harness<'static, App>)
 }
 
 /// The editor with a synthetic RPG Maker MV save: every section, a few
-/// pending edits, the collapsed changes pane and the dialogs.
+/// pending edits, the list of changes and the dialogs.
 #[test]
 fn render_editor() {
     let root = common::temp_dir("shots_editor");
@@ -190,7 +190,8 @@ fn render_editor() {
                 theme,
                 ..Prefs::default()
             };
-            p.add_recent("rpg-maker-mv", &game.to_string_lossy(), 1);
+            p.add_recent("renpy", "D:/Games/Example Story", 1);
+            p.add_recent("rpg-maker-mv", &game.to_string_lossy(), 2);
             let mut h = harness(p, size);
             settle(&mut h, 200);
             h.get_by_label_contains(&format!("{}, RPG Maker MV", common::GAME_NAME))
@@ -204,6 +205,13 @@ fn render_editor() {
             });
             settle(&mut h, 200);
             save(&mut h, &format!("editor-party-clean-{tag}"));
+            for (list, name) in [("Game: ", "games"), ("Save: ", "saves")] {
+                h.get_by_label_contains(list).click();
+                settle(&mut h, 60);
+                save(&mut h, &format!("editor-{name}-{tag}"));
+                h.key_press(Key::Escape);
+                settle(&mut h, 60);
+            }
 
             type_into(&mut h, "Gold", "99999");
             type_into(&mut h, "Arden, Level", "15");
@@ -221,7 +229,7 @@ fn render_editor() {
             type_into(&mut h, "Variable 2 Gate keys", "oops");
             settle(&mut h, 100);
             save(&mut h, &format!("editor-variables-error-{tag}"));
-            type_into(&mut h, "Variable 2 Gate keys, Not a value: use a number, true or false, or text in \"quotes\".", "13");
+            type_into(&mut h, "Variable 2 Gate keys, Not a value. Use a number, true or false, or text in \"quotes\". The save still has 12.", "13");
             settle(&mut h, 100);
             save(&mut h, &format!("editor-variables-{tag}"));
 
@@ -231,10 +239,10 @@ fn render_editor() {
             settle(&mut h, 100);
             save(&mut h, &format!("editor-switches-{tag}"));
 
-            if size.0 < 1100.0 {
-                h.get_by_role_and_label(Role::Button, "5 changes").click();
+            if h.query_by_label_contains("list every").is_some() {
+                h.get_by_label_contains("list every").click();
                 settle(&mut h, 100);
-                save(&mut h, &format!("editor-overlay-{tag}"));
+                save(&mut h, &format!("editor-more-changes-{tag}"));
                 h.key_press(Key::Escape);
                 settle(&mut h, 60);
             }
@@ -284,7 +292,7 @@ fn sizes_and_themes() -> Vec<(ThemeMode, (f32, f32), String)> {
     out
 }
 
-/// Phase 3b: the Raw tab, collapsed, opened and searching.
+/// The Raw section, collapsed, opened and searching.
 #[test]
 fn render_raw() {
     let root = common::temp_dir("shots_raw");
@@ -344,7 +352,7 @@ fn click_first(h: &mut Harness<'static, App>, text: &str) {
         .click();
 }
 
-/// Batch mode, debug mode, backups (empty and with items) and the
+/// Batch changes, debug mode, backups (empty and with items) and the
 /// comparison with a backup (structured and raw).
 #[test]
 fn render_batch_debug_backups_compare() {
@@ -357,15 +365,13 @@ fn render_batch_debug_backups_compare() {
             let mut h = open_mv(theme, size, &game);
 
             if all {
-                h.get_by_role_and_label(Role::Button, "Backups").click();
+                h.get_by_label_contains("Backups, ").click();
                 wait_for(&mut h, |h| {
                     h.query_by_label("No backups yet. Prismatic makes one every time you save.")
                         .is_some()
                 });
                 settle(&mut h, 150);
                 save(&mut h, &format!("backups-empty-{tag}"));
-                h.key_press(Key::Escape);
-                settle(&mut h, 100);
 
                 h.get_by_role_and_label(Role::CheckBox, "Debug mode")
                     .click();
@@ -378,8 +384,6 @@ fn render_batch_debug_backups_compare() {
                 save(&mut h, &format!("debug-on-{tag}"));
 
                 h.get_by_label_contains("Inventory").click();
-                settle(&mut h, 60);
-                h.key_press_modifiers(Modifiers::COMMAND, Key::B);
                 settle(&mut h, 60);
                 for item in ["Potion", "Ether", "Elixir"] {
                     h.get_by_label(&format!("Select {item}")).click();
@@ -395,7 +399,6 @@ fn render_batch_debug_backups_compare() {
                 h.get_by_role_and_label(Role::Button, "Apply to 3 items")
                     .click();
                 settle(&mut h, 60);
-                h.key_press_modifiers(Modifiers::COMMAND, Key::B);
                 h.get_by_label_contains("Party").click();
                 settle(&mut h, 60);
             }
@@ -411,7 +414,7 @@ fn render_batch_debug_backups_compare() {
                 });
                 settle(&mut h, 1100);
             }
-            h.get_by_role_and_label(Role::Button, "Backups").click();
+            h.get_by_label_contains("Backups, ").click();
             wait_for(&mut h, |h| {
                 h.query_all_by_label_contains("Compare with the backup from")
                     .count()
@@ -422,10 +425,10 @@ fn render_batch_debug_backups_compare() {
                 save(&mut h, &format!("backups-{tag}"));
             }
             click_first(&mut h, "Compare with the backup from");
-            wait_for(&mut h, |h| h.query_by_label_contains("Raw, ").is_some());
+            wait_for(&mut h, |h| h.query_by_label("Raw lines").is_some());
             settle(&mut h, 150);
             save(&mut h, &format!("compare-{tag}"));
-            click_first(&mut h, "Raw, ");
+            click_first(&mut h, "Raw lines");
             settle(&mut h, 150);
             save(&mut h, &format!("compare-raw-{tag}"));
             drop(h);
@@ -643,17 +646,14 @@ fn render_logo_and_zoom() {
 }
 
 /// The README screenshot (`.github/assets/screenshot.png`): the synthetic
-/// game with a few pending edits. The game card shows the game's folder, so
-/// put the game somewhere neutral first:
+/// game with a few pending edits:
 ///
 /// ```text
-/// PRISMATIC_README_GAME_ROOT=C:/Games PRISMATIC_SHOTS_DIR=out cargo test -p prismatic --features screenshots --test screenshots render_readme
+/// PRISMATIC_SHOTS_DIR=out cargo test -p prismatic --features screenshots --test screenshots render_readme
 /// ```
 #[test]
 fn render_readme() {
-    let root = std::env::var_os("PRISMATIC_README_GAME_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| common::temp_dir("shots_readme"));
+    let root = common::temp_dir("shots_readme");
     let game = common::mv_game(&root);
     let save_path = game.join("www").join("save").join("file1.rpgsave");
     common::write_save(&save_path, common::save_raw(1500));
@@ -664,6 +664,8 @@ fn render_readme() {
     settle(&mut h, 100);
     type_into(&mut h, "Ether quantity", "9");
     settle(&mut h, 150);
+    h.get_by_label_contains("Party").click();
+    settle(&mut h, 150);
     save(&mut h, "readme");
-    std::fs::remove_dir_all(&game).ok();
+    std::fs::remove_dir_all(&root).ok();
 }

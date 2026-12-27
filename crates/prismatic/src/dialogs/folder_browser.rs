@@ -14,10 +14,11 @@ use crate::actions::AppAction;
 use crate::app::Cx;
 use crate::engine_meta;
 use crate::fonts::role;
+use crate::screens::editor::{changes, sheet};
 use crate::tasks::{self, Task};
 use crate::theme::{palette, Palette};
 use crate::widgets::{self, PrimaryButton};
-use egui::{Align, Key, Layout, Margin, Modifiers, RichText, Ui};
+use egui::{Align, Id, Key, Layout, Margin, Modifiers, Rect, RichText, Sense, Ui};
 use egui_phosphor::regular as icon;
 use prismatic_core::browse::{self, SaveDirEntry, ScanCache, ScanProgress};
 use prismatic_core::engines::types::{EngineInfo, FolderKind};
@@ -26,7 +27,10 @@ use prismatic_core::CoreError;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const ROW_HEIGHT: f32 = 30.0;
+const ROW_HEIGHT: f32 = 35.0;
+const CONTENT_WIDTH: f32 = 980.0;
+/// The "Saves inside" column.
+const COUNT_WIDTH: f32 = 180.0;
 
 /// Whether the folder suits the engine: `Ok`, or the reason and a hint.
 type Check = Result<(), (String, String)>;
@@ -196,7 +200,7 @@ impl FolderBrowser {
             let parent = self.dir.parent().map(Path::to_path_buf);
             let up = ui
                 .add_enabled_ui(parent.is_some(), |ui| {
-                    widgets::icon_button_sized(ui, icon::ARROW_UP, "Up one folder", 30.0)
+                    widgets::icon_button_sized(ui, icon::ARROW_UP, "Up one folder", 34.0)
                 })
                 .inner;
             if up.clicked() {
@@ -219,6 +223,7 @@ impl FolderBrowser {
             let field = egui::TextEdit::singleline(&mut text)
                 .id(id)
                 .font(egui::TextStyle::Monospace)
+                .align(egui::Align2::LEFT_CENTER)
                 .desired_width(field_width)
                 .hint_text("Folder path");
             let field = ui
@@ -232,7 +237,7 @@ impl FolderBrowser {
             }
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if ui
-                .add_sized([go_width, 30.0], egui::Button::new("Go"))
+                .add_sized([go_width, 32.0], egui::Button::new("Go"))
                 .clicked()
                 || entered
             {
@@ -245,70 +250,47 @@ impl FolderBrowser {
         go
     }
 
-    fn list_ui(&mut self, ui: &mut Ui, p: &Palette, height: f32) -> Option<PathBuf> {
+    fn list_ui(&mut self, ui: &mut Ui, p: &Palette) -> Option<PathBuf> {
         let mut go = None;
-        egui::Frame::new()
-            .fill(p.panel)
-            .stroke(egui::Stroke::new(1.0, p.divider))
-            .corner_radius(6)
-            .inner_margin(4)
-            .show(ui, |ui| {
-                ui.set_height(height);
-                ui.set_width(ui.available_width());
-                let listing = match &self.state {
-                    State::Loading(_) => {
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(8.0);
-                            widgets::busy(ui, "Reading folder…");
-                        });
-                        return;
-                    }
-                    State::Ready(listing) => listing,
-                };
-                let entries = match &listing.entries {
-                    Ok(entries) => entries,
-                    Err(e) => {
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add_space(8.0);
-                            widgets::icon(ui, icon::WARNING_CIRCLE, p.danger, 14.0);
-                            ui.label(
-                                RichText::new(format!("Couldn't open this folder: {e}"))
-                                    .color(p.danger),
-                            );
-                        });
-                        return;
-                    }
-                };
-                if entries.is_empty() {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("No subfolders or save files here.")
-                                .color(p.text_secondary),
-                        );
-                    });
-                    return;
-                }
-                let focus_first = std::mem::take(&mut self.focus_first_row);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show_rows(ui, ROW_HEIGHT, entries.len(), |ui, range| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for (i, entry) in entries
-                            .iter()
-                            .enumerate()
-                            .skip(range.start)
-                            .take(range.len())
-                        {
-                            if let Some(dir) = row(ui, p, entry, focus_first && i == 0) {
-                                go = Some(dir);
-                            }
+        let listing = match &self.state {
+            State::Loading(_) => {
+                widgets::busy(ui, "Reading folder…");
+                return None;
+            }
+            State::Ready(listing) => listing,
+        };
+        let entries = match &listing.entries {
+            Ok(entries) => entries,
+            Err(e) => {
+                let text = format!("Couldn't open this folder: {e}");
+                ui.add(egui::Label::new(RichText::new(text).color(p.danger)).wrap());
+                return None;
+            }
+        };
+        if entries.is_empty() {
+            ui.label(RichText::new("No subfolders or save files here.").color(p.text));
+            return None;
+        }
+        let focus_first = std::mem::take(&mut self.focus_first_row);
+        sheet::table(ui, CONTENT_WIDTH, |ui| {
+            let size = egui::vec2(ui.available_width(), sheet::HEAD_H);
+            let (head, _) = ui.allocate_exact_size(size, Sense::hover());
+            sheet::bottom_line(ui, p, head);
+            for (rect, title) in columns(head).into_iter().zip(["Name", "Saves inside"]) {
+                widgets::put(ui, rect, |ui| {
+                    sheet::text_cell(ui, widgets::label(p, title), false)
+                });
+            }
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show_rows(ui, ROW_HEIGHT, entries.len(), |ui, range| {
+                    for i in range {
+                        if let Some(dir) = row(ui, p, &entries[i], focus_first && i == 0) {
+                            go = Some(dir);
                         }
-                    });
-            });
+                    }
+                });
+        });
         go
     }
 
@@ -355,71 +337,62 @@ impl FolderBrowser {
     }
 }
 
+fn columns(rect: Rect) -> [Rect; 2] {
+    widgets::columns(rect, [rect.width() - COUNT_WIDTH, COUNT_WIDTH])
+}
+
 /// One row of the list. Returns the folder to open when a folder row is
 /// activated.
 fn row(ui: &mut Ui, p: &Palette, entry: &SaveDirEntry, focus: bool) -> Option<PathBuf> {
-    let count = if entry.is_dir && entry.file_count > 0 {
-        Some(if entry.file_count == 1 {
-            "1 save".to_string()
-        } else {
-            format!("{} saves", entry.file_count)
-        })
-    } else {
-        None
+    let size = egui::vec2(ui.available_width(), ROW_HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let count = match entry.file_count {
+        _ if !entry.is_dir => None,
+        0 => None,
+        1 => Some("1 save".to_string()),
+        n => Some(format!("{n} saves")),
     };
-    let draw = |ui: &mut Ui| {
-        ui.set_height(ROW_HEIGHT - 8.0);
-        ui.horizontal_centered(|ui| {
-            let (glyph, color) = if entry.is_dir {
-                (icon::FOLDER, p.text_secondary)
-            } else {
-                (icon::FILE, p.text_secondary)
-            };
-            widgets::icon(ui, glyph, color, 16.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(count) = &count {
-                    ui.label(
-                        RichText::new(count)
-                            .text_style(role::numeric_meta())
-                            .color(p.focus),
-                    );
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(&entry.name).color(p.text)).truncate());
-                });
-            });
-        });
-    };
+    let mut open = None;
     if entry.is_dir {
+        let response = ui.interact(
+            rect,
+            Id::unique(("folder_row", &entry.path)),
+            Sense::click(),
+        );
         let name = match &count {
             Some(c) => format!("{}, {c}", entry.name),
             None => entry.name.clone(),
         };
-        let response = widgets::clickable(
-            ui,
-            &entry.path,
-            &name,
-            false,
-            Margin::symmetric(8, 4),
-            4,
-            draw,
-        )
-        .response;
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        if response.hovered() {
+            ui.painter().rect_filled(rect, 0, p.panel);
+        }
         if focus {
             response.request_focus();
         }
-        if response.clicked() {
-            return Some(PathBuf::from(&entry.path));
+        if response.gained_focus() {
+            response.scroll_to_me(None);
         }
-    } else {
-        egui::Frame::new()
-            .inner_margin(Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                draw(ui)
-            });
+        if response.clicked() {
+            open = Some(PathBuf::from(&entry.path));
+        }
     }
-    None
+    sheet::bottom_line(ui, p, rect);
+    let [a, b] = columns(rect);
+    let name = if entry.is_dir {
+        widgets::link(p, &entry.name)
+    } else {
+        RichText::new(&entry.name).color(p.text)
+    };
+    widgets::put(ui, a, |ui| sheet::text_cell(ui, name, false));
+    let count = match count {
+        Some(count) => RichText::new(count).color(p.text),
+        None if entry.is_dir => RichText::new("None").color(p.faint),
+        None => RichText::new("Save file").color(p.faint),
+    };
+    let count = count.text_style(role::numeric_meta());
+    widgets::put(ui, b, |ui| sheet::text_cell(ui, count, false));
+    open
 }
 
 /// `text` cut from the start to at most `max` characters, with "…" in front.
@@ -460,8 +433,12 @@ fn list(ctx: &egui::Context, engine: &Arc<dyn EnginePlugin>, dir: &Path) -> Task
 }
 
 impl Dialog for FolderBrowser {
+    fn page(&self) -> bool {
+        true
+    }
+
     fn width(&self) -> f32 {
-        640.0
+        CONTENT_WIDTH
     }
 
     fn ui(&mut self, ui: &mut Ui, cx: &mut Cx<'_>, _first_frame: bool) -> DialogResult {
@@ -470,94 +447,113 @@ impl Dialog for FolderBrowser {
         if let Some(result) = self.poll(&ctx, cx) {
             return result;
         }
+        let title = engine_meta::browser_title(&self.info);
+        widgets::page_header(ui, &title, 68.0, |_| {});
 
-        ui.label(widgets::title(&p, engine_meta::browser_title(&self.info)));
+        let mut result = DialogResult::Open;
+        egui::Panel::bottom("folder_browser_bar")
+            .exact_size(changes::HEIGHT)
+            .show_separator_line(false)
+            .frame(changes::frame(&p))
+            .show(ui, |ui| {
+                widgets::edge(ui, &p, false);
+                centred(ui, |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let valid = matches!(&self.state, State::Ready(l) if l.check.is_ok());
+                        let select = ui.add_enabled(
+                            valid,
+                            PrimaryButton::new("Select this folder").min_height(36.0),
+                        );
+                        if select.clicked() {
+                            result = self.select(cx);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            result = DialogResult::Close;
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            self.check_ui(ui, &p)
+                        });
+                    });
+                });
+            });
+
+        let mut go = None;
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(p.canvas)
+                    .inner_margin(Margin::symmetric(16, 0)),
+            )
+            .show(ui, |ui| {
+                ui.add_space(20.0);
+                centred(ui, |ui| {
+                    ui.vertical(|ui| go = self.contents(ui, cx, &p));
+                });
+            });
+        if let Some(dir) = go {
+            self.navigate(&ctx, dir);
+        }
+        result
+    }
+}
+
+/// A column in the middle of the page.
+fn centred(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let all = ui.available_rect_before_wrap();
+    let width = (all.width() - 32.0).min(CONTENT_WIDTH);
+    let rect = Rect::from_center_size(all.center(), egui::vec2(width, all.height()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), add);
+}
+
+impl FolderBrowser {
+    fn contents(&mut self, ui: &mut Ui, cx: &mut Cx<'_>, p: &Palette) -> Option<PathBuf> {
         if let Some(hint) = &self.info.save_dir_hint {
             ui.add(egui::Label::new(RichText::new(hint).color(p.text_secondary)).wrap());
+            ui.add_space(8.0);
         }
-        ui.add_space(10.0);
-
         let mut go = self.path_bar(ui);
         if ui.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowUp)) {
             go = go.or_else(|| self.dir.parent().map(Path::to_path_buf));
         }
-
-        ui.add_space(2.0);
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             let mut deep = self.deep_scan;
-            let toggle = ui.checkbox(&mut deep, "Count saves in all subfolders");
+            let toggle = widgets::checkbox(ui, &mut deep, "Count saves in all subfolders");
             if toggle.changed() {
                 self.deep_scan = deep;
                 cx.prefs.deep_scan_default = deep;
                 if deep && matches!(&self.state, State::Ready(l) if l.entries.is_ok()) {
-                    self.start_scan(&ctx);
+                    self.start_scan(ui.ctx());
                 } else {
                     self.scan = None;
                 }
             }
             if let Some(scan) = &self.scan {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if scan.finished {
-                        let n = scan.total;
-                        let folders = if n == 1 { "folder" } else { "folders" };
-                        ui.label(widgets::meta(&p, format!("Counted saves in {n} {folders}")));
-                    } else {
-                        ui.label(widgets::meta(
-                            &p,
-                            format!("Scanning {}/{} folders…", scan.done, scan.total),
-                        ));
-                        ui.add(egui::Spinner::new().size(12.0).color(p.text_secondary));
-                    }
-                });
+                ui.add_space(8.0);
+                if scan.finished {
+                    let n = scan.total;
+                    let folders = if n == 1 { "folder" } else { "folders" };
+                    ui.label(widgets::meta(p, format!("Counted saves in {n} {folders}")));
+                } else {
+                    ui.add(egui::Spinner::new().size(12.0).color(p.text_secondary));
+                    let text = format!("Scanning {}/{} folders…", scan.done, scan.total);
+                    ui.label(widgets::meta(p, text));
+                }
             }
-        });
-        ui.add_space(4.0);
-
-        let screen_h = ctx.content_rect().height();
-        let list_height = (screen_h - 400.0).clamp(140.0, 380.0);
-        if let Some(dir) = self.list_ui(ui, &p, list_height) {
-            go = Some(dir);
-        }
-        ui.add_space(8.0);
-        ui.allocate_ui(egui::vec2(ui.available_width(), 40.0), |ui| {
-            ui.set_min_height(40.0);
-            self.check_ui(ui, &p);
-        });
-        ui.add_space(8.0);
-        widgets::divider(ui);
-        ui.add_space(12.0);
-
-        let mut result = DialogResult::Open;
-        ui.horizontal(|ui| {
-            let picking = self.system_picker.is_some();
-            let system = ui.add_enabled(
-                !picking,
-                egui::Button::new(if picking {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let picking = self.system_picker.is_some();
+                let text = if picking {
                     "Waiting for the system folder picker…"
                 } else {
                     "Use system folder picker…"
-                })
-                .frame_when_inactive(false),
-            );
-            if system.clicked() {
-                self.open_system_picker(&ctx);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let valid = matches!(&self.state, State::Ready(l) if l.check.is_ok());
-                let select = ui.add_enabled(valid, PrimaryButton::new("Select this folder"));
-                if select.clicked() {
-                    result = self.select(cx);
-                }
-                if ui.button("Cancel").clicked() {
-                    result = DialogResult::Close;
+                };
+                if ui.add_enabled(!picking, egui::Button::new(text)).clicked() {
+                    self.open_system_picker(ui.ctx());
                 }
             });
         });
-
-        if let Some(dir) = go {
-            self.navigate(&ctx, dir);
-        }
-        result
+        ui.add_space(8.0);
+        self.list_ui(ui, p).or(go)
     }
 }
 

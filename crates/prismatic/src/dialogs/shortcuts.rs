@@ -46,7 +46,7 @@ const GROUPS: [(&str, &[&[Command]]); 3] = [
 
 impl Dialog for ShortcutsOverlay {
     fn width(&self) -> f32 {
-        600.0
+        700.0
     }
 
     /// Fixed, so the dialog doesn't shift while its columns are measured.
@@ -59,7 +59,7 @@ impl Dialog for ShortcutsOverlay {
         let mut result = DialogResult::Open;
         let mut change = None;
         ui.horizontal(|ui| {
-            ui.label(widgets::title(&p, "Keyboard shortcuts"));
+            ui.label(widgets::subtitle(&p, "Keyboard shortcuts"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let close = widgets::icon_button(ui, icon::X, "Close keyboard shortcuts");
                 if close.clicked() {
@@ -76,7 +76,11 @@ impl Dialog for ShortcutsOverlay {
             .show(ui, |ui| {
                 // Clear of the scroll bar.
                 ui.set_width(ui.available_width() - 14.0);
+                ui.spacing_mut().item_spacing.x = 40.0;
                 ui.columns(2, |cols| {
+                    for col in cols.iter_mut() {
+                        col.spacing_mut().item_spacing.x = 8.0;
+                    }
                     let (left, right) = cols.split_at_mut(1);
                     let left = &mut left[0];
                     let right = &mut right[0];
@@ -84,7 +88,7 @@ impl Dialog for ShortcutsOverlay {
                         // Editing and Finding things left; App and the fixed
                         // shortcuts right, so the columns come out even.
                         let ui = if i < 2 { &mut *left } else { &mut *right };
-                        ui.label(widgets::label(&p, title.to_uppercase()));
+                        ui.label(widgets::label(&p, *title));
                         ui.add_space(4.0);
                         for &commands in *commands {
                             let keys: Vec<String> = commands
@@ -97,7 +101,7 @@ impl Dialog for ShortcutsOverlay {
                         }
                         ui.add_space(14.0);
                     }
-                    right.label(widgets::label(&p, "ALWAYS"));
+                    right.label(widgets::label(&p, "Always"));
                     right.add_space(4.0);
                     for (keys, what) in fixed_shortcuts() {
                         row(right, &p, what, &[keys]);
@@ -159,13 +163,14 @@ fn row(ui: &mut Ui, p: &crate::theme::Palette, what: &str, keys: &[&str]) {
 fn key_chip(ui: &mut Ui, p: &crate::theme::Palette, keys: &str) -> egui::Response {
     let galley =
         ui.painter()
-            .layout_no_wrap(keys.to_string(), egui::FontId::monospace(12.5), p.text);
+            .layout_no_wrap(keys.to_string(), egui::FontId::monospace(13.0), p.text);
     let size = galley.size() + egui::vec2(14.0, 8.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, 5, p.canvas);
+    ui.painter()
+        .rect_filled(rect, crate::theme::RADIUS, p.canvas);
     ui.painter().rect_stroke(
         rect,
-        5,
+        crate::theme::RADIUS,
         egui::Stroke::new(1.0, p.divider),
         egui::StrokeKind::Inside,
     );

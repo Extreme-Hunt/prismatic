@@ -1,23 +1,31 @@
-//! Editable cells and the small pieces every section uses: the field that
-//! looks like plain text until hovered or focused, the amber "modified"
-//! margin bar, value parsers and the search-result empty state.
+//! Editable values and the small pieces every section uses: the text field
+//! that keeps what was typed until it can be used, value parsers and the
+//! search-result empty state. [`super::sheet`] puts these fields in tables.
 
+use crate::editor::model::Document;
 use crate::fonts::role;
-use crate::theme::{palette, Palette};
+use crate::theme::palette;
 use crate::widgets;
-use egui::{Color32, Id, Margin, Rect, Response, RichText, Stroke, TextEdit, Ui};
+use egui::{Color32, Id, Margin, Response, RichText, Stroke, TextEdit, Ui};
 use serde_json::Value;
+
+/// Space between a field's edge and its text.
+pub const PAD: f32 = 10.0;
 
 /// How a cell looks and what it accepts.
 #[derive(Clone, Copy)]
 pub struct CellStyle {
     /// Right-aligned with tabular figures.
     pub numeric: bool,
-    /// JetBrains Mono (raw values, JSON).
+    /// IBM Plex Mono (raw values, JSON).
     pub mono: bool,
-    /// Always drawn as a field (forms); otherwise only on hover or focus
-    /// (table cells).
+    /// Drawn as a field with an outline; otherwise the table cell around it
+    /// is the frame.
     pub framed: bool,
+    /// SemiBold: names, and values that have changed.
+    pub strong: bool,
+    /// The text's colour, when it isn't the ordinary one.
+    pub color: Option<Color32>,
     pub width: f32,
 }
 
@@ -27,6 +35,8 @@ impl CellStyle {
             numeric: true,
             mono: false,
             framed: false,
+            strong: false,
+            color: None,
             width,
         }
     }
@@ -36,6 +46,8 @@ impl CellStyle {
             numeric: false,
             mono: true,
             framed: false,
+            strong: false,
+            color: None,
             width,
         }
     }
@@ -45,12 +57,19 @@ impl CellStyle {
             numeric: false,
             mono: false,
             framed: false,
+            strong: false,
+            color: None,
             width,
         }
     }
 
     pub fn framed(mut self) -> Self {
         self.framed = true;
+        self
+    }
+
+    pub fn strong(mut self) -> Self {
+        self.strong = true;
         self
     }
 }
@@ -95,7 +114,6 @@ pub fn cell(
     let focused = ui.memory(|m| m.has_focus(id));
     let hovered = previous.as_ref().is_some_and(|r| r.hovered());
     let enabled = ui.is_enabled();
-    let hot = enabled && (style.framed || focused || hovered || error.is_some());
 
     let stroke = if error.is_some() {
         Stroke::new(1.0, p.danger)
@@ -103,44 +121,47 @@ pub fn cell(
         Stroke::new(1.0, p.focus)
     } else if hovered && enabled {
         Stroke::new(1.0, p.text_secondary)
-    } else if hot {
+    } else {
         Stroke::new(1.0, p.control_outline)
-    } else {
-        Stroke::new(1.0, Color32::TRANSPARENT)
     };
-    let fill = if hot {
-        field_fill(&p)
+    let frame = if style.framed {
+        egui::Frame::new()
+            .fill(p.canvas)
+            .stroke(stroke)
+            .corner_radius(crate::theme::RADIUS)
     } else {
-        Color32::TRANSPARENT
-    };
-    let frame = egui::Frame::new()
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(4)
-        .inner_margin(Margin::symmetric(6, 4));
+        egui::Frame::new()
+    }
+    .inner_margin(Margin::symmetric(PAD as i8, 0));
 
-    let font = if style.mono {
-        egui::TextStyle::Monospace
-    } else if style.numeric {
-        role::numeric()
+    let font = match (style.numeric || style.mono, style.strong) {
+        (true, false) => role::numeric(),
+        (true, true) => role::numeric_strong(),
+        (false, true) => role::section(),
+        (false, false) => egui::TextStyle::Body,
+    };
+    let height = if style.framed {
+        ui.spacing().interact_size.y
     } else {
-        egui::TextStyle::Body
+        ui.available_height().min(40.0)
     };
     let mut edit = TextEdit::singleline(&mut text)
         .id(id)
         .frame(frame)
         .font(font)
-        .text_color(p.text)
-        .desired_width(style.width)
+        .text_color(style.color.unwrap_or(p.text))
+        .desired_width(style.width.max(8.0))
         .clip_text(true)
-        // Same height whatever the font, so mono values line up with the
-        // names beside them.
-        .min_size(egui::vec2(0.0, 26.0))
+        // The whole cell takes the click.
+        .min_size(egui::vec2(0.0, height))
         .align(egui::Align2::LEFT_CENTER);
     if style.numeric {
         edit = edit.align(egui::Align2::RIGHT_CENTER);
     }
+    // A field is at least as high as a button, which rows needn't be.
+    let button_height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, height);
     let output = edit.show(ui);
+    ui.spacing_mut().interact_size.y = button_height;
     let response = output.response.response.clone();
     let accessible = match &error {
         Some(e) => format!("{name}, {e}"),
@@ -197,21 +218,31 @@ pub fn clear_drafts(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove_by_type::<Draft>());
 }
 
-fn field_fill(p: &Palette) -> Color32 {
-    match p.mode {
-        crate::prefs::ThemeMode::Dark => p.canvas,
-        crate::prefs::ThemeMode::Light => p.panel,
-    }
+/// Whether the text typed into cell `id` was refused.
+pub fn has_error(ctx: &egui::Context, id: Id) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<Draft>(id.with("draft"))
+            .is_some_and(|d| d.error.is_some())
+    })
 }
 
-/// The amber bar in the left margin of a modified row or field.
-pub fn modified_bar(ui: &Ui, rect: Rect) {
-    let p = palette(ui.ctx());
-    let bar = Rect::from_min_max(
-        egui::pos2(rect.left(), rect.top() + 3.0),
-        egui::pos2(rect.left() + 3.0, rect.bottom() - 3.0),
-    );
-    ui.painter().rect_filled(bar, 1, p.modified);
+/// What the value at `pointer` was, if it has changed: numbers with
+/// thousands separators, text as it is.
+pub fn old_text(doc: &Document, pointer: &str) -> Option<String> {
+    doc.differs(pointer).then(|| match doc.original(pointer) {
+        None | Some(Value::Null) => "none".into(),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.as_f64().map_or_else(|| v.to_string(), grouped),
+    })
+}
+
+/// A number for display with thousands separators: 5320 → "5,320".
+pub fn grouped(x: f64) -> String {
+    if x.fract() == 0.0 && x.abs() < 1e15 {
+        group(x as i64)
+    } else {
+        number_text(x)
+    }
 }
 
 /// A JSON value as cell text.
@@ -269,7 +300,10 @@ pub fn parse_variable(text: &str, current: &Value) -> Result<Value, String> {
     if current.is_string() {
         return Ok(Value::String(text.to_string()));
     }
-    Err("Not a value: use a number, true or false, or text in \"quotes\".".into())
+    Err(format!(
+        "Not a value. Use a number, true or false, or text in \"quotes\". The save still has {}.",
+        crate::editor::humanize::truncate(&value_text(current), 40)
+    ))
 }
 
 /// 1234567 → "1,234,567".

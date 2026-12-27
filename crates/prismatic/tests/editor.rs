@@ -5,7 +5,7 @@
 mod common;
 
 use egui::{Key, Modifiers, Role};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use prismatic::app::Screen;
 use prismatic::prefs::Prefs;
@@ -79,25 +79,26 @@ fn gold_on_disk(save: &Path) -> i64 {
 fn edit_gold_shows_in_changes_and_save_writes_a_backup() {
     let (mut h, root, save) = open("save_flow", (1280.0, 800.0));
     assert!(common::backups(&save).is_empty());
-    h.get_by_label("No unsaved changes. Edits you make appear here before you save.");
+    h.get_by_label("No unsaved changes");
+    assert!(h
+        .get_by_role_and_label(Role::Button, "Save")
+        .accesskit_node()
+        .is_disabled());
 
     type_into(&mut h, Role::TextInput, "Gold", "99999");
     assert_eq!(unsaved(&h), 1);
-    h.get_by_label("Unsaved changes (1)");
+    h.get_by_label("1 unsaved change");
+    h.get_by_label("Gold: 1,500 → 99,999");
     h.get_by_role_and_label(Role::Button, "Undo change to Gold");
-
-    // Two Save buttons: the top bar's and the pane's. Use the top bar's.
-    let saves: Vec<_> = h
-        .query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Save"))
-        .collect();
-    assert_eq!(saves.len(), 2);
-    saves[0].click();
+    h.get_by_role_and_label(Role::Button, "Save").click();
     step_until(&mut h, "the save to finish", |h| {
         h.state().editor().is_some_and(|e| !e.is_saving()) && unsaved(h) == 0
     });
     assert_eq!(gold_on_disk(&save), 99999);
     assert_eq!(common::backups(&save).len(), 1, "a backup was kept");
-    h.get_by_label("Unsaved changes (0)");
+    h.run_steps(2);
+    h.get_by_label("No unsaved changes");
+    h.get_by_label_contains("Backup kept in save_backups.");
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -159,6 +160,8 @@ fn reload_with_unsaved_changes_asks_first() {
 fn switching_saves_with_unsaved_changes_offers_to_save() {
     let (mut h, root, save) = open("switch", (1280.0, 800.0));
     type_into(&mut h, Role::TextInput, "Gold", "555");
+    h.get_by_label_contains("Save: file1,").click();
+    h.run_steps(3);
     h.get_by_label_contains("file2,").click();
     h.run_steps(3);
     h.get_by_label("Save changes to file1?");
@@ -179,17 +182,34 @@ fn switching_saves_with_unsaved_changes_offers_to_save() {
 }
 
 #[test]
-fn changes_pane_collapses_into_a_button_at_900px() {
+fn changes_that_do_not_fit_the_bar_are_listed_behind_a_button() {
     let (mut h, root, _save) = open("narrow", (900.0, 600.0));
-    assert!(h.query_by_label_contains("Unsaved changes (").is_none());
     type_into(&mut h, Role::TextInput, "Gold", "10");
-    h.get_by_label("1 change").click();
+    assert!(h.query_by_label_contains("list every").is_none());
+    for (field, value) in [
+        ("Arden, Level", "20"),
+        ("Mira, Level", "21"),
+        ("Tobin, Level", "22"),
+    ] {
+        type_into(&mut h, Role::TextInput, field, value);
+    }
+    h.get_by_label("4 unsaved changes");
+    // Save and Discard all keep their place.
+    h.get_by_role_and_label(Role::Button, "Save");
+    h.get_by_role_and_label(Role::Button, "Discard all");
+    h.get_by_label_contains("list every unsaved change").click();
     h.run_steps(3);
-    h.get_by_label("Unsaved changes (1)");
-    h.get_by_role_and_label(Role::Button, "Undo change to Gold");
+    // The last one isn't in the bar, only in the list.
+    let undo = h
+        .query_all_by_label_contains("Undo change to")
+        .last()
+        .expect("the list's undo buttons");
+    undo.click();
+    h.run_steps(3);
+    assert_eq!(unsaved(&h), 3);
     h.key_press(Key::Escape);
     h.run_steps(3);
-    assert!(h.query_by_label_contains("Unsaved changes (").is_none());
+    assert_eq!(unsaved(&h), 3, "Esc only closes the list");
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -214,7 +234,7 @@ fn inventory_quantity_edits_the_item_found_by_search() {
 }
 
 #[test]
-fn raw_edit_shows_in_changes_pane_and_saves() {
+fn raw_edit_shows_in_the_changes_bar_and_saves() {
     let (mut h, root, save) = open("raw_edit", (1280.0, 800.0));
     h.get_by_role_and_label(Role::Button, "Raw").click();
     h.run_steps(3);
@@ -230,7 +250,7 @@ fn raw_edit_shows_in_changes_pane_and_saves() {
     h.run_steps(2);
     type_into(&mut h, Role::TextInput, "Edit party._gold", "777");
     assert_eq!(unsaved(&h), 1);
-    h.get_by_label("Unsaved changes (1)");
+    h.get_by_label("1 unsaved change");
     // Labelled in words, like a section edit; the section follows.
     h.get_by_role_and_label(Role::Button, "Undo change to Gold");
     h.get_by_label("_gold: 777");
@@ -286,9 +306,13 @@ fn batch_set_quantity_is_one_undo_step() {
     let (mut h, root, _save) = open("batch", (1280.0, 800.0));
     h.get_by_label_contains("Inventory").click();
     h.run_steps(3);
+    // Ctrl+B selects everything shown, and again nothing.
     h.key_press_modifiers(Modifiers::COMMAND, Key::B);
     h.run_steps(3);
-    h.get_by_label("No items selected");
+    h.get_by_label("10 items selected");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains(" selected").is_none());
     h.get_by_label("Select Potion").click();
     h.run_steps(2);
     // The selection survives a search that hides it.
@@ -378,7 +402,10 @@ fn saved_once(name: &str) -> (H, PathBuf, PathBuf) {
 }
 
 fn open_backups(h: &mut H) {
-    h.get_by_role_and_label(Role::Button, "Backups").click();
+    step_until(h, "the backup count", |h| {
+        h.query_by_label("Backups, 1").is_some()
+    });
+    h.get_by_label("Backups, 1").click();
     step_until(h, "the backups", |h| {
         h.query_by_label_contains("Compare with the backup from")
             .is_some()
@@ -395,9 +422,9 @@ fn compare_against_a_backup_shows_the_changed_value() {
         h.query_by_label("Gold: 777 in the open save, 1500 in the other file, differs")
             .is_some()
     });
-    assert_eq!(h.state().dialog_count(), 2);
+    assert_eq!(h.state().dialog_count(), 0, "a page, not a dialog");
     // The raw diff names the same change, with signs.
-    h.get_by_label_contains("Raw, ").click();
+    h.get_by_role_and_label(Role::Button, "Raw lines").click();
     h.run_steps(2);
     h.get_by_label("removed: \"_gold\": 777,");
     h.get_by_label("added: \"_gold\": 1500,");
@@ -433,7 +460,7 @@ fn restore_asks_first_and_reloads() {
         2,
         "the 777 file was backed up"
     );
-    // The open Backups dialog lists both.
+    // The Backups page lists both.
     step_until(&mut h, "the new backup in the list", |h| {
         h.query_all_by_label_contains("Compare with the backup from")
             .count()

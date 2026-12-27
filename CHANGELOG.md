@@ -22,13 +22,15 @@ From 2.0.0 on, Prismatic checks for updates on its own.
 
 - Prismatic is now a native app written in Rust (egui) instead of a web view,
   and no longer needs the WebView2 runtime on Windows.
-- The editor has three panes: the game and its saves on the left, the
-  section you are editing in the middle, and the pending changes on the right.
-- The changes pane lists every edit as a readable before → after row before
-  you save, each with its own undo. Below 1100 px wide it folds into a
-  "N changes" button.
+- A new design: the editor is a sheet of ruled tables. The sections are on the
+  left, the game and the save are lists in the top bar, and the party shows
+  the characters side by side. Dark is the default; a light theme is in
+  Settings › Appearance.
+- A new, simpler app icon that stays clear at small sizes.
+- Changed values turn amber and say what they were. A bar along the bottom
+  lists every edit as before → after before you save, each with its own undo.
 - The start screen leads with Open a game folder (with engine detection) and
-  your recent games; the engine grid sits below and can be reordered with the
+  your recent games; the engines sit below and can be reordered with the
   mouse or the keyboard.
 - The MSI installs for you alone, without administrator rights, or for
   everyone.
@@ -40,9 +42,10 @@ From 2.0.0 on, Prismatic checks for updates on its own.
 
 - Compare saves: compare the open save with another file or a backup, section
   by section or as a line diff of the raw data.
-- Backups dialog: lists a save's backups with their time and size, and
-  compares or restores them. Restoring backs up the current file first.
-- Batch edits for party, inventory, variables and switches (Ctrl+B), such as
+- Backups page: lists a save's backups with their time, their size and what is
+  different in them, and compares or restores them. Restoring backs up the current file first.
+- Batch edits for party, inventory, variables and switches (tick the entries,
+  or all of them with Ctrl+B), such as
   setting every selected item's quantity in one undo step.
 - A fast raw tree that stays responsive on large saves, with background
   search, keyboard navigation and copy of a value or its path.
@@ -51,7 +54,7 @@ From 2.0.0 on, Prismatic checks for updates on its own.
 - Rebindable shortcuts with conflict checks, and a shortcuts overlay (F1 or
   Ctrl+/).
 - A "System font" choice for the interface and value fonts, next to the
-  bundled Inter and JetBrains Mono.
+  bundled IBM Plex Sans and IBM Plex Mono.
 - Update checks at startup, with a setting: Automatic (download and verify in
   the background, then offer to restart), Notify (offer the update) or Off.
   Updates are checked against the release signature, and the standalone exe
@@ -69,6 +72,8 @@ From 2.0.0 on, Prismatic checks for updates on its own.
   explained.
 - RPG Maker MZ saves (`.rmmzsave`, zlib-compressed) could not be opened.
 - RPG Maker MZ's `config` and `global` files were listed as save slots.
+- RPG Maker MV/MZ and VX Ace: permanent stat bonuses were labelled as if they
+  were the characters' stats.
 - RPG Maker MV/MZ: EXP edits were not written, and whole-number stats were
   saved as decimals.
 - SQLite table and column names containing quotes broke queries; names are now

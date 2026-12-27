@@ -3,10 +3,10 @@
 
 use super::batch_bar::{self, BarState, BatchAction};
 use super::cells;
+use super::sheet;
 use super::Out;
 use crate::editor::batch::{self, SwitchAction};
 use crate::editor::model::{Address, Document};
-use crate::fonts::role;
 use crate::theme::{palette, Palette};
 use crate::widgets;
 use egui::{Align, Layout, Response, RichText, Sense, Ui, WidgetInfo};
@@ -22,6 +22,8 @@ pub enum Filter {
     On,
     Off,
 }
+
+const MAX_WIDTH: f32 = 640.0;
 
 #[derive(Default)]
 pub struct State {
@@ -59,7 +61,14 @@ pub fn matches(s: &Switch, filter: Filter, query: &str) -> bool {
                 .is_some_and(|n| n.to_lowercase().contains(&q)))
 }
 
-pub fn ui(ui: &mut Ui, doc: &Document, state: &mut State, query: &str, batch: bool, out: &mut Out) {
+pub fn ui(
+    ui: &mut Ui,
+    doc: &Document,
+    state: &mut State,
+    query: &str,
+    toggle: bool,
+    out: &mut Out,
+) {
     let p = palette(ui.ctx());
     let Some(switches) = doc.data().switches.as_ref() else {
         return;
@@ -70,83 +79,75 @@ pub fn ui(ui: &mut Ui, doc: &Document, state: &mut State, query: &str, batch: bo
         .filter(|s| matches(s, state.filter, query))
         .collect();
     let on = switches.iter().filter(|s| s.value).count();
+    if toggle && editable {
+        batch_bar::toggle_all(&mut state.selected, shown.iter().map(|s| s.id));
+    }
 
-    ui.horizontal(|ui| {
-        for (f, label, n) in [
+    let bar = sheet::heading(ui, "Switches", |ui| {
+        let options = [
             (Filter::All, "All", switches.len()),
             (Filter::On, "ON", on),
             (Filter::Off, "OFF", switches.len() - on),
-        ] {
-            let r = ui.add(egui::Button::selectable(
-                state.filter == f,
-                (
-                    RichText::new(label).color(if state.filter == f {
-                        p.text
-                    } else {
-                        p.text_secondary
-                    }),
-                    RichText::new(cells::group(n as i64))
-                        .text_style(role::numeric_meta())
-                        .color(p.text_secondary),
-                ),
-            ));
-            if r.accessible_name(format!("Show {label}, {n}")).clicked() {
-                state.filter = f;
-            }
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            cells::count_label(ui, shown.len(), switches.len());
+        ];
+        let texts = options.map(|(_, label, n)| {
+            let n = cells::group(n as i64);
+            (format!("{label} {n}"), format!("Show {label}, {n}"))
         });
-    });
-    if !editable {
-        cells::note(
-            ui,
-            "This engine doesn't save switch edits, so they're shown read-only.",
-        );
-    }
-    ui.add_space(8.0);
-
-    let batch = batch && editable && !switches.is_empty();
-    if batch {
-        let shown_ids: HashSet<u32> = shown.iter().map(|s| s.id).collect();
-        let hidden = state
-            .selected
+        let texts: Vec<(&str, &str)> = texts
             .iter()
-            .filter(|id| !shown_ids.contains(id))
+            .map(|(text, name)| (text.as_str(), name.as_str()))
+            .collect();
+        let current = options
+            .iter()
+            .position(|(f, _, _)| *f == state.filter)
+            .unwrap_or(0);
+        if let Some(i) = widgets::segmented(ui, &texts, current) {
+            state.filter = options[i].0;
+        }
+        if !query.trim().is_empty() {
+            ui.add_space(8.0);
+            cells::count_label(ui, shown.len(), switches.len());
+        }
+        ui.add_space(8.0);
+        let visible = shown
+            .iter()
+            .filter(|s| state.selected.contains(&s.id))
             .count();
-        let r = batch_bar::bar(
+        batch_bar::bar(
             ui,
             "switches",
             &mut state.bar,
             batch_bar::Counts {
                 selected: state.selected.len(),
-                hidden,
-                shown: shown.len(),
+                hidden: state.selected.len() - visible,
             },
             &ACTIONS,
             ("switch", "switches"),
+        )
+    });
+    if bar.clear {
+        state.selected.clear();
+    }
+    if let Some((action, _)) = bar.apply {
+        let mut ids: Vec<u32> = state.selected.iter().copied().collect();
+        ids.sort_unstable();
+        let action = match action {
+            0 => SwitchAction::On,
+            1 => SwitchAction::Off,
+            _ => SwitchAction::Toggle,
+        };
+        match batch::switches(doc, &ids, action) {
+            Some(step) => out.groups.push(step),
+            None => out
+                .flash
+                .push("Nothing to change: the selected switches are already set.".into()),
+        }
+    }
+    if !editable {
+        cells::note(
+            ui,
+            "This engine doesn't save switch edits, so they're shown read-only.",
         );
-        if r.select_shown {
-            state.selected.extend(shown_ids.iter().copied());
-        }
-        if r.clear {
-            state.selected.clear();
-        }
-        if let Some((action, _)) = r.apply {
-            let mut ids: Vec<u32> = state.selected.iter().copied().collect();
-            ids.sort_unstable();
-            let action = match action {
-                0 => SwitchAction::On,
-                1 => SwitchAction::Off,
-                _ => SwitchAction::Toggle,
-            };
-            match batch::switches(doc, &ids, action) {
-                Some(step) => out.groups.push(step),
-                None => out
-                    .flash
-                    .push("Nothing to change: the selected switches are already set.".into()),
-            }
-        }
     }
 
     if switches.is_empty() {
@@ -164,90 +165,74 @@ pub fn ui(ui: &mut Ui, doc: &Document, state: &mut State, query: &str, batch: bo
 
     let selected = &mut state.selected;
     let edits = &mut out.edits;
-    ui.add_enabled_ui(editable, |ui| {
-        let mut table = TableBuilder::new(ui)
-            .id_salt("switches")
-            .cell_layout(Layout::left_to_right(Align::Center));
-        if batch {
-            table = table.column(Column::exact(32.0));
+    sheet::table(ui, MAX_WIDTH, |ui| {
+        if !editable {
+            ui.disable();
         }
-        table
-            .column(Column::exact(64.0))
+        TableBuilder::new(ui)
+            .id_salt("switches")
+            .striped(false)
+            .auto_shrink([false, true])
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .column(Column::exact(44.0))
+            .column(Column::exact(72.0))
             .column(Column::remainder().at_least(120.0).clip(true))
-            .column(Column::exact(110.0))
-            .header(28.0, |mut h| {
-                if batch {
-                    h.col(|_| {});
-                }
+            .column(Column::exact(160.0))
+            .header(sheet::HEAD_H, |mut h| {
                 h.col(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(8.0);
-                        ui.label(widgets::label(&p, "ID"));
-                    });
-                });
-                h.col(|ui| {
-                    ui.add_space(8.0);
-                    ui.label(widgets::label(&p, "Name"));
-                });
-                h.col(|ui| {
-                    ui.add_space(8.0);
-                    ui.label(widgets::label(&p, "State"));
-                });
-            })
-            .body(|body| {
-                body.rows(34.0, shown.len(), |mut row| {
-                    let s = shown[row.index()];
-                    let pointer = doc
-                        .pointer_for(Address::Switch(s.id))
-                        .map(|ptr| format!("{ptr}/value"));
-                    let modified = pointer.as_deref().is_some_and(|ptr| doc.differs(ptr));
-                    if batch {
-                        row.col(|ui| {
-                            if modified {
-                                cells::modified_bar(ui, ui.max_rect());
-                            }
-                            ui.add_space(8.0);
-                            if batch_bar::checkbox(ui, selected.contains(&s.id), &display_name(s))
-                                && !selected.remove(&s.id)
-                            {
+                    let all = shown.iter().all(|s| selected.contains(&s.id));
+                    if sheet::check_cell(ui, &p, all, "Select all switches shown") {
+                        for s in &shown {
+                            if all {
+                                selected.remove(&s.id);
+                            } else {
                                 selected.insert(s.id);
                             }
-                        });
+                        }
                     }
+                });
+                h.col(|ui| sheet::head(ui, &p, "ID", true));
+                h.col(|ui| sheet::head(ui, &p, "Name", false));
+                h.col(|ui| sheet::head(ui, &p, "State", false));
+            })
+            .body(|body| {
+                body.rows(sheet::ROW_H, shown.len(), |mut row| {
+                    let s = shown[row.index()];
+                    let picked = selected.contains(&s.id);
+                    row.set_selected(picked);
+                    let label = display_name(s);
                     row.col(|ui| {
-                        if modified && !batch {
-                            cells::modified_bar(ui, ui.max_rect());
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new(s.id.to_string())
-                                    .text_style(role::numeric())
-                                    .color(p.text_secondary),
-                            );
-                        });
-                    });
-                    row.col(|ui| {
-                        ui.add_space(8.0);
-                        match s.name.as_deref().filter(|n| !n.is_empty()) {
-                            Some(n) => {
-                                ui.add(egui::Label::new(RichText::new(n).color(p.text)).truncate());
-                            }
-                            None => {
-                                ui.label(RichText::new("No name").color(p.text_secondary));
-                            }
+                        if sheet::check_cell(ui, &p, picked, &format!("Select {label}"))
+                            && !selected.remove(&s.id)
+                        {
+                            selected.insert(s.id);
                         }
                     });
+                    row.col(|ui| sheet::id_cell(ui, &p, s.id));
                     row.col(|ui| {
-                        ui.add_space(8.0);
-                        let label = display_name(s);
+                        sheet::name_cell(ui, &p, s.name.as_deref());
+                    });
+                    row.col(|ui| {
+                        let rect = ui.max_rect();
+                        let Some(ptr) = doc
+                            .pointer_for(Address::Switch(s.id))
+                            .map(|ptr| format!("{ptr}/value"))
+                        else {
+                            return;
+                        };
+                        let changed = doc.differs(&ptr);
+                        if changed {
+                            ui.painter().rect_filled(rect, 0, p.modified_tint);
+                        }
+                        sheet::bottom_line(ui, &p, rect);
+                        sheet::left_line(ui, &p, rect);
+                        ui.add_space(12.0);
                         if on_off(ui, &p, s.value, &label).clicked() {
-                            if let Some(c) = pointer
-                                .as_deref()
-                                .and_then(|ptr| doc.command(ptr, Value::Bool(!s.value), &label))
-                            {
-                                edits.push(c);
-                            }
+                            edits.extend(doc.command(&ptr, Value::Bool(!s.value), &label));
+                        }
+                        if changed {
+                            let was = if s.value { "was OFF" } else { "was ON" };
+                            ui.label(RichText::new(was).monospace().color(p.modified));
                         }
                     });
                 });
@@ -258,7 +243,7 @@ pub fn ui(ui: &mut Ui, doc: &Document, state: &mut State, query: &str, batch: bo
 /// A switch track with the word ON or OFF next to it. Exposed as a
 /// checkbox named after the switch.
 pub fn on_off(ui: &mut Ui, p: &Palette, on: bool, name: &str) -> Response {
-    let size = egui::vec2(78.0, 26.0);
+    let size = egui::vec2(74.0, 26.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, enabled, on, name));
@@ -301,7 +286,7 @@ pub fn on_off(ui: &mut Ui, p: &Palette, on: bool, name: &str) -> Response {
             egui::pos2(track.right() + 8.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             if on { "ON" } else { "OFF" },
-            egui::FontId::new(13.0, crate::fonts::semibold()),
+            egui::FontId::new(14.0, crate::fonts::semibold()),
             if on { p.text } else { p.text_secondary },
         );
     }
