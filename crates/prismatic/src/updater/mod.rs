@@ -24,7 +24,8 @@ use base64::Engine;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+#[cfg(any(windows, target_os = "linux", test))]
+use std::path::Path;
 use std::time::Duration;
 
 /// Where every release publishes its manifest.
@@ -327,7 +328,8 @@ pub fn install(update: VerifiedUpdate) -> Result<()> {
 }
 
 /// A fresh folder in the temp directory for the downloaded installer.
-fn temp_dir_for(version: &semver::Version) -> Result<PathBuf> {
+#[cfg(any(windows, target_os = "linux"))]
+fn temp_dir_for(version: &semver::Version) -> Result<std::path::PathBuf> {
     let base = std::env::temp_dir();
     for attempt in 0..100u32 {
         let dir = base.join(format!(
@@ -347,7 +349,7 @@ fn temp_dir_for(version: &semver::Version) -> Result<PathBuf> {
 
 /// Replace `target` with `bytes` atomically: write a temp file in the same
 /// folder, copy the permissions, then rename it over the original.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 fn replace_file(target: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let dir = target
@@ -472,7 +474,7 @@ mod platform {
         match update.info.kind {
             InstallKind::AppImage => {
                 let appimage = std::env::var_os("APPIMAGE")
-                    .map(PathBuf::from)
+                    .map(std::path::PathBuf::from)
                     .ok_or_else(|| UpdateError::Unsupported("AppImage without $APPIMAGE".into()))?;
                 replace_file(&appimage, &update.bytes)?;
                 relaunch(&appimage)
