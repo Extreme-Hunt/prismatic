@@ -184,7 +184,7 @@ pub fn ui(
     if !editable {
         cells::note(
             ui,
-            "This engine doesn't save edits to these variables, so they're shown read-only.",
+            "Prismatic can't write edits to these variables, so they're shown read-only.",
         );
     }
 

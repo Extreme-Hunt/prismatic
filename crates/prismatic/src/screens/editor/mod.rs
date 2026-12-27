@@ -1884,6 +1884,7 @@ fn read_save(plugin: &Arc<dyn EnginePlugin>, path: &Path, dir: &Path) -> Result<
     let sync = Sync {
         plugin: Arc::clone(plugin),
         names: Arc::new(plugin.resolve_names(dir).unwrap_or_default()),
+        scope: plugin.write_scope_for(path, &data),
     };
     // The editor sets the undo depth from the preferences.
     let doc = Document::new(data, Some(sync), 1);

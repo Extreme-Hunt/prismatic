@@ -195,6 +195,7 @@ fn editing_a_large_save() {
     let sync = Sync {
         plugin: Arc::new(UnityPlugin),
         names: Arc::default(),
+        scope: UnityPlugin.write_scope(),
     };
     let t = Instant::now();
     let mut doc = Document::new(data, Some(sync), 100);

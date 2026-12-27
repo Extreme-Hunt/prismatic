@@ -114,9 +114,7 @@ impl EnginePlugin for FlashSolPlugin {
         let original_sol = amf3::parse_sol(&original_data)?;
 
         let pairs = if let serde_json::Value::Object(map) = &data.raw {
-            map.iter()
-                .map(|(k, v)| (k.clone(), amf3::AmfValue::from_json(v)))
-                .collect()
+            amf3::pairs_with_edits(&original_sol.pairs, map, |_| false)
         } else {
             return Err("raw data must be a JSON object".into());
         };
@@ -128,6 +126,13 @@ impl EnginePlugin for FlashSolPlugin {
         };
 
         let bytes = amf3::write_sol(&sol);
+        // Better no save than a damaged one: what is written must read back
+        // as what was meant.
+        let same = amf3::parse_sol(&bytes)
+            .is_ok_and(|read| read.name == sol.name && amf3::same_pairs(&read.pairs, &sol.pairs));
+        if !same {
+            return Err("this save can't be written back without damaging it".into());
+        }
         file::replace(save_path, &bytes)
     }
 
@@ -207,6 +212,43 @@ mod tests {
             assert_eq!(reloaded.raw["name"], "Hero");
             let written = amf3::parse_sol(&std::fs::read(&path).unwrap()).unwrap();
             assert_eq!(written.amf_version, amf_version, "AMF version is kept");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn one_edit_changes_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("prismatic_flash_edit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.sol");
+        let array = |amf_version| match amf_version {
+            0 => AmfValue::EcmaArray {
+                len: 1,
+                pairs: vec![("0".into(), AmfValue::Undefined)],
+            },
+            _ => AmfValue::Array {
+                dense: vec![AmfValue::Undefined],
+                assoc: vec![("named".into(), AmfValue::Double(3.0))],
+            },
+        };
+        for amf_version in [0, 3] {
+            let sol = |gold| SolFile {
+                name: "sample".into(),
+                amf_version,
+                pairs: vec![
+                    ("list".into(), array(amf_version)),
+                    ("ratio".into(), AmfValue::Double(f64::NAN)),
+                    ("gold".into(), AmfValue::Double(gold)),
+                ],
+            };
+            std::fs::write(&path, amf3::write_sol(&sol(10.0))).unwrap();
+            let mut data = FlashSolPlugin.parse_save(&path, &dir).unwrap();
+            FlashSolPlugin.write_save(&path, &data).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), amf3::write_sol(&sol(10.0)));
+            data.raw["gold"] = serde_json::json!(300_000_000);
+            FlashSolPlugin.write_save(&path, &data).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), amf3::write_sol(&sol(3e8)));
         }
         std::fs::remove_dir_all(&dir).ok();
     }

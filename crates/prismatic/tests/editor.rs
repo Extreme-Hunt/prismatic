@@ -497,3 +497,29 @@ fn restore_asks_first_and_reloads() {
     });
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn an_xml_save_opens_read_only() {
+    let root = common::temp_dir("xml_read_only");
+    let saves = root.join("Sample Saves");
+    std::fs::create_dir_all(&saves).unwrap();
+    std::fs::write(saves.join("slot1.xml"), "<save><gold>5</gold></save>").unwrap();
+    let mut prefs = Prefs::default();
+    prefs.add_recent("unity", &saves.to_string_lossy(), 1);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.frame(ui), App::with_prefs(prefs));
+    h.run_steps(3);
+    h.get_by_label_contains("Sample Saves, Unity").click();
+    step_until(&mut h, "the save list", |h| {
+        h.query_by_label_contains("slot1,").is_some()
+    });
+    h.get_by_label_contains("slot1,").click();
+    step_until(&mut h, "the save to open", |h| {
+        h.state().editor().is_some_and(|e| e.document().is_some())
+    });
+    let doc = h.state().editor().unwrap().document().unwrap();
+    assert!(!doc.is_editable("/raw/save/gold"));
+    assert!(!doc.is_editable("/variables/0/value"));
+    std::fs::remove_dir_all(&root).ok();
+}

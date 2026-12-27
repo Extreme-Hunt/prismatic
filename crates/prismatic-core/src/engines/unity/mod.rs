@@ -1,4 +1,5 @@
 use crate::engines::types::*;
+use crate::engines::utils::{check_whole_numbers, strip_bom, MAX_DEPTH, TOO_DEEP};
 use crate::engines::EnginePlugin;
 use crate::error::{format_err, Result};
 use crate::file;
@@ -6,7 +7,17 @@ use std::path::Path;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["json", "xml", "es3"];
 
+const ES3_ENCRYPTED: &str =
+    "ES3 file appears to be encrypted. Encrypted ES3 files are not supported.";
+
 pub struct UnityPlugin;
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .unwrap_or_default()
+}
 
 impl EnginePlugin for UnityPlugin {
     fn info(&self) -> EngineInfo {
@@ -91,23 +102,27 @@ impl EnginePlugin for UnityPlugin {
     }
 
     fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData> {
-        let ext = save_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_lowercase())
-            .unwrap_or_default();
-
-        let content = std::fs::read_to_string(save_path)
+        let ext = extension(save_path);
+        let bytes = std::fs::read(save_path)
             .map_err(|e| format!("failed to read {}: {e}", save_path.display()))?;
+        let content = match String::from_utf8(bytes) {
+            Ok(content) => content,
+            Err(_) if ext == "es3" => return Err(ES3_ENCRYPTED.into()),
+            Err(_) => return Err("the file isn't text, so it may be encrypted".into()),
+        };
+        let content = strip_bom(&content);
 
         let raw: serde_json::Value = match ext.as_str() {
             "json" => {
-                serde_json::from_str(&content).map_err(|e| format!("failed to parse JSON: {e}"))?
+                serde_json::from_str(content).map_err(|e| format!("failed to parse JSON: {e}"))?
             }
-            "xml" => xml_to_json(&content)?,
-            "es3" => serde_json::from_str(&content).map_err(|_| {
-                "ES3 file appears to be encrypted. Encrypted ES3 files are not supported."
-                    .to_string()
+            "xml" => xml_to_json(content)?,
+            "es3" => serde_json::from_str(content).map_err(|e| {
+                if content.trim_start().starts_with('{') {
+                    format!("failed to parse ES3: {e}")
+                } else {
+                    ES3_ENCRYPTED.to_string()
+                }
             })?,
             _ => return Err(format_err!("unsupported extension: {ext}")),
         };
@@ -126,24 +141,44 @@ impl EnginePlugin for UnityPlugin {
     }
 
     fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
-        let ext = save_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_lowercase())
-            .unwrap_or_default();
+        let ext = extension(save_path);
+        if ext == "xml" {
+            return Err("Prismatic can't write XML saves".into());
+        }
+        if ext != "json" && ext != "es3" {
+            return Err(format_err!("unsupported extension: {ext}"));
+        }
 
-        let output = match ext.as_str() {
-            "json" | "es3" => serde_json::to_string_pretty(&data.raw)
-                .map_err(|e| format!("failed to serialize JSON: {e}"))?,
-            "xml" => return Err("XML write not yet supported".into()),
-            _ => return Err(format_err!("unsupported extension: {ext}")),
-        };
+        // Keep the file's own form: its byte order mark, and one line or many.
+        let original = std::fs::read_to_string(save_path)
+            .map_err(|e| format!("failed to read {}: {e}", save_path.display()))?;
+        let text = strip_bom(&original);
+        check_whole_numbers(text)?;
+        let json = if text.trim().contains('\n') {
+            serde_json::to_string_pretty(&data.raw)
+        } else {
+            serde_json::to_string(&data.raw)
+        }
+        .map_err(|e| format!("failed to serialize JSON: {e}"))?;
+        let bom = &original[..original.len() - text.len()];
+        let output = format!("{bom}{json}");
 
         file::replace(save_path, output.as_bytes())
     }
 
     fn write_scope(&self) -> WriteScope {
         WriteScope::BOTH
+    }
+
+    fn write_scope_for(&self, save_path: &Path, _data: &SaveData) -> WriteScope {
+        let writable = extension(save_path) != "xml"
+            && std::fs::read_to_string(save_path)
+                .is_ok_and(|text| check_whole_numbers(&text).is_ok());
+        if writable {
+            self.write_scope()
+        } else {
+            WriteScope::NONE
+        }
     }
 
     fn sections_to_raw(&self, data: &mut SaveData) {
@@ -187,7 +222,6 @@ fn xml_to_json(xml_content: &str) -> Result<serde_json::Value> {
     use serde_json::{Map, Value};
 
     let mut reader = Reader::from_str(xml_content);
-    reader.config_mut().trim_text(true);
 
     // Parse recursively using a stack-based approach
     let mut stack: Vec<(String, Map<String, Value>)> = Vec::new();
@@ -207,6 +241,9 @@ fn xml_to_json(xml_content: &str) -> Result<serde_json::Value> {
                     element_map.insert(key, Value::String(val));
                 }
 
+                if stack.len() == MAX_DEPTH {
+                    return Err(TOO_DEEP.into());
+                }
                 stack.push((tag_name, element_map));
             }
             Ok(Event::Empty(ref e)) => {
@@ -231,15 +268,23 @@ fn xml_to_json(xml_content: &str) -> Result<serde_json::Value> {
                 }
             }
             Ok(Event::Text(ref e)) => {
-                let text = e.as_ref().to_string();
-                if !text.is_empty() {
-                    if let Some(current) = stack.last_mut() {
-                        current.1.insert("#text".to_string(), Value::String(text));
-                    }
+                add_text(&mut stack, e.as_ref());
+            }
+            Ok(Event::CData(ref e)) => add_text(&mut stack, e.as_ref()),
+            // `&amp;` and `&#38;` come apart from the text around them.
+            Ok(Event::GeneralRef(ref e)) => {
+                let name: &str = e.as_ref();
+                match e.resolve_char_ref() {
+                    Ok(Some(c)) => add_text(&mut stack, c.encode_utf8(&mut [0; 4])),
+                    _ => match quick_xml::escape::resolve_predefined_entity(name) {
+                        Some(text) => add_text(&mut stack, text),
+                        None => add_text(&mut stack, &format!("&{name};")),
+                    },
                 }
             }
             Ok(Event::End(_)) => {
-                let (tag_name, element_map) = stack.pop().ok_or("unexpected closing tag")?;
+                let (tag_name, mut element_map) = stack.pop().ok_or("unexpected closing tag")?;
+                trim_text(&mut element_map);
 
                 let child_value = if element_map.len() == 1 {
                     if let Some(text) = element_map.get("#text") {
@@ -264,17 +309,43 @@ fn xml_to_json(xml_content: &str) -> Result<serde_json::Value> {
                 }
             }
             Ok(Event::Eof) => break,
-            Ok(_) => {} // skip comments, CDATA, PI, etc.
+            Ok(_) => {} // skip comments, PI, etc.
             Err(e) => return Err(format_err!("XML parse error: {e}")),
         }
     }
 
     // Return root container contents
-    let (_, root_map) = stack.pop().ok_or("empty XML document")?;
+    let (name, mut root_map) = stack.pop().ok_or("empty XML document")?;
+    if !stack.is_empty() {
+        return Err(format_err!("the XML is cut off: <{name}> has no end"));
+    }
+    trim_text(&mut root_map);
     if root_map.is_empty() {
         Ok(Value::Null)
     } else {
         Ok(Value::Object(root_map))
+    }
+}
+
+/// Add to the text of the innermost open element.
+fn add_text(stack: &mut [(String, serde_json::Map<String, serde_json::Value>)], text: &str) {
+    if let Some((_, map)) = stack.last_mut() {
+        match map.get_mut("#text") {
+            Some(serde_json::Value::String(all)) => all.push_str(text),
+            _ => {
+                map.insert("#text".to_string(), text.into());
+            }
+        }
+    }
+}
+
+/// Trim an element's text, and drop it if it was only layout.
+fn trim_text(map: &mut serde_json::Map<String, serde_json::Value>) {
+    if let Some(serde_json::Value::String(text)) = map.get_mut("#text") {
+        *text = text.trim().to_string();
+        if text.is_empty() {
+            map.shift_remove("#text");
+        }
     }
 }
 
@@ -318,6 +389,87 @@ mod tests {
         plugin.write_save(&path, &data).unwrap();
         let reloaded = plugin.parse_save(&path, &dir).unwrap();
         assert_eq!(reloaded.raw["gold"], serde_json::json!(77));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("prismatic_unity_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_rewritten_json_file_keeps_its_form() {
+        let dir = temp_dir("form");
+        let path = dir.join("slot1.json");
+        for text in [
+            "\u{feff}{\n  \"b\": 985.6906946328695,\n  \"a\": 18446744073709551615\n}",
+            r#"{"b":0.10000000149011612,"a":[1,2.0]}"#,
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let data = UnityPlugin.parse_save(&path, &dir).unwrap();
+            assert_eq!(UnityPlugin.write_scope_for(&path, &data), WriteScope::BOTH);
+            UnityPlugin.write_save(&path, &data).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_number_that_would_lose_digits_makes_the_save_read_only() {
+        let dir = temp_dir("digits");
+        let path = dir.join("slot1.json");
+        let text = r#"{"coins":123456789012345678901234567890}"#;
+        std::fs::write(&path, text).unwrap();
+        let data = UnityPlugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(UnityPlugin.write_scope_for(&path, &data), WriteScope::NONE);
+        let error = UnityPlugin.write_save(&path, &data).unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn xml_is_shown_read_only() {
+        let dir = temp_dir("xml");
+        let path = dir.join("slot1.xml");
+        std::fs::write(&path, "<save><gold>5</gold></save>").unwrap();
+        let data = UnityPlugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(data.raw, serde_json::json!({"save": {"gold": "5"}}));
+        assert_eq!(UnityPlugin.write_scope_for(&path, &data), WriteScope::NONE);
+        assert!(UnityPlugin.write_save(&path, &data).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn xml_text_is_complete() {
+        let xml =
+            "<s>\n <name>Tom &amp; Ann &#33;</name>\n <c><![CDATA[a < b]]></c>\n <e> </e>\n</s>";
+        assert_eq!(
+            xml_to_json(xml).unwrap(),
+            serde_json::json!({"s": {"name": "Tom & Ann !", "c": "a < b", "e": null}})
+        );
+    }
+
+    #[test]
+    fn broken_xml_is_an_error() {
+        let error = xml_to_json("<s><gold>5</gold><inv><item>1").unwrap_err();
+        assert!(error.to_string().contains("cut off"), "{error}");
+        let error = xml_to_json(&"<a>".repeat(100_000)).unwrap_err();
+        assert_eq!(error.to_string(), TOO_DEEP);
+    }
+
+    #[test]
+    fn only_an_encrypted_es3_file_is_called_encrypted() {
+        let dir = temp_dir("es3");
+        let path = dir.join("slot1.es3");
+        for (bytes, encrypted) in [(&b"\xff\xfe\x01"[..], true), (b"{\"gold\": }", false)] {
+            std::fs::write(&path, bytes).unwrap();
+            let error = UnityPlugin.parse_save(&path, &dir).unwrap_err().to_string();
+            assert_eq!(error.contains("encrypted"), encrypted, "{error}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }

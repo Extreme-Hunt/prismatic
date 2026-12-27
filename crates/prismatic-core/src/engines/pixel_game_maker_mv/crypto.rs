@@ -221,9 +221,14 @@ fn make_cipher(key: &[u8], plaintext_len: usize) -> Result<CipherMode> {
     }
 }
 
+/// Whether a resource file is encrypted. Games can be made without encryption.
+pub fn is_encrypted(data: &[u8]) -> bool {
+    data.len() >= 4 && data.starts_with(b"enc")
+}
+
 /// Decrypt a PGMMV resource file (save or project.json)
 pub fn decrypt_resource(data: &[u8], key: &[u8]) -> Result<Vec<u8>> {
-    if data.len() < 4 || &data[0..3] != b"enc" {
+    if !is_encrypted(data) {
         // Not encrypted, return as-is
         return Ok(data.to_vec());
     }
