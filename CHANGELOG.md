@@ -59,6 +59,11 @@ From 2.0.0 on, Prismatic checks for updates on its own.
   Linux, and macOS 11 or later (one app for Apple silicon and Intel).
 - More kinds of download: a portable zip for Windows, and a Flatpak and a tar.gz
   for Linux. Every release lists its checksums in `SHA256SUMS.txt`.
+- Ren'Py saves can be edited: numbers, texts and yes/no values, also those inside
+  objects and dictionaries. After an edit the game may ask once whether you trust
+  the save.
+- Unity saves in .NET's binary format (`BinaryFormatter`) can be opened and
+  edited.
 - Update checks at startup, with a setting: Automatic (download and verify in
   the background, then offer to restart), Notify (offer the update) or Off.
   Updates are checked against the release signature, and the standalone exe
@@ -114,7 +119,7 @@ From 2.0.0 on, Prismatic checks for updates on its own.
 
 - Flash: saving an edit changed the type of other values and damaged numbers
   above 268 million.
-- Ren'Py: the save's variables are listed. Ren'Py saves are view only.
+- Ren'Py: the save's variables are listed instead of its internal data.
 - SugarCube: the variables are those of the current turn, not the oldest one in
   the save.
 - Unity: XML saves are view only, JSON files with a byte order mark open, and

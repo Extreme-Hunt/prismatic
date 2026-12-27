@@ -39,6 +39,14 @@ pub fn debug_info(engine_id: &str) -> Option<DebugInfo> {
     })
 }
 
+/// What to expect from the game after its save was edited.
+pub fn save_note(engine_id: &str) -> Option<&'static str> {
+    (engine_id == "renpy").then_some(
+        "After an edit, the game may ask whether you trust the save, because it wasn't \
+         written by the game itself. Answer Yes to load it.",
+    )
+}
+
 /// "game folder" or "save folder", for titles and messages.
 pub fn folder_noun(kind: FolderKind) -> &'static str {
     match kind {

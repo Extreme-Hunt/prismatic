@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const MV_CARD: &str = "RPG Maker MV/MZ, .rpgsave, .rmmzsave, opens the game folder";
-const UNITY_CARD: &str = "Unity, .json, .xml, .es3, opens the save folder";
+const UNITY_CARD: &str =
+    "Unity, .json, .xml, .es3, .dat, .save, .sav, .bin, .gd, opens the save folder";
 
 fn harness(prefs: Prefs) -> Harness<'static, App> {
     Harness::builder()

@@ -1,3 +1,5 @@
+mod nrbf;
+
 use crate::engines::types::*;
 use crate::engines::utils::{check_whole_numbers, strip_bom, MAX_DEPTH, TOO_DEEP};
 use crate::engines::EnginePlugin;
@@ -5,7 +7,10 @@ use crate::error::{format_err, Result};
 use crate::file;
 use std::path::Path;
 
-const SUPPORTED_EXTENSIONS: &[&str] = &["json", "xml", "es3"];
+const TEXT_EXTENSIONS: &[&str] = &["json", "xml", "es3"];
+/// What games call files made with .NET's `BinaryFormatter`. Other programs
+/// use these too, so the contents decide.
+const BINARY_EXTENSIONS: &[&str] = &["dat", "save", "sav", "bin", "gd"];
 
 const ES3_ENCRYPTED: &str =
     "ES3 file appears to be encrypted. Encrypted ES3 files are not supported.";
@@ -19,6 +24,20 @@ fn extension(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+fn is_save(path: &Path) -> bool {
+    let ext = extension(path);
+    TEXT_EXTENSIONS.contains(&ext.as_str())
+        || BINARY_EXTENSIONS.contains(&ext.as_str()) && starts_as_nrbf(path)
+}
+
+fn starts_as_nrbf(path: &Path) -> bool {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(18).read_to_end(&mut start))
+        .is_ok_and(|_| nrbf::is_nrbf(&start))
+}
+
 impl EnginePlugin for UnityPlugin {
     fn info(&self) -> EngineInfo {
         EngineInfo {
@@ -27,8 +46,12 @@ impl EnginePlugin for UnityPlugin {
             icon: "unity".to_string(),
             supports_debug: false,
             folder_kind: FolderKind::SaveFolder,
-            save_extensions: SUPPORTED_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
-            description: "Unity game saves (JSON, XML, ES3)".to_string(),
+            save_extensions: [TEXT_EXTENSIONS, BINARY_EXTENSIONS]
+                .concat()
+                .iter()
+                .map(|e| e.to_string())
+                .collect(),
+            description: "Unity game saves (JSON, XML, ES3, .NET binary)".to_string(),
             save_dir_hint: Some(if cfg!(target_os = "windows") {
                 "Select the folder containing your Unity save files.\n\
                  Usually in AppData/LocalLow/CompanyName/GameName."
@@ -54,11 +77,8 @@ impl EnginePlugin for UnityPlugin {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                let ext_lower = ext.to_lowercase();
-                if SUPPORTED_EXTENSIONS.contains(&ext_lower.as_str()) {
-                    return true;
-                }
+            if is_save(&path) {
+                return true;
             }
         }
         false
@@ -71,16 +91,7 @@ impl EnginePlugin for UnityPlugin {
         let mut saves = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            let is_match = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|ext| {
-                    let ext_lower = ext.to_lowercase();
-                    SUPPORTED_EXTENSIONS.contains(&ext_lower.as_str())
-                })
-                .unwrap_or(false);
-
-            if is_match {
+            if is_save(&path) {
                 let meta = std::fs::metadata(&path).ok();
                 saves.push(SaveFile {
                     path: path.to_string_lossy().to_string(),
@@ -105,6 +116,12 @@ impl EnginePlugin for UnityPlugin {
         let ext = extension(save_path);
         let bytes = std::fs::read(save_path)
             .map_err(|e| format!("failed to read {}: {e}", save_path.display()))?;
+        if nrbf::is_nrbf(&bytes) {
+            let raw = nrbf::read(&bytes)
+                .and_then(|save| save.to_json())
+                .map_err(|e| format_err!("couldn't read this .NET binary save: {e}"))?;
+            return Ok(with_variables(raw));
+        }
         let content = match String::from_utf8(bytes) {
             Ok(content) => content,
             Err(_) if ext == "es3" => return Err(ES3_ENCRYPTED.into()),
@@ -127,20 +144,24 @@ impl EnginePlugin for UnityPlugin {
             _ => return Err(format_err!("unsupported extension: {ext}")),
         };
 
-        let variables = extract_variables(&raw);
-
-        Ok(SaveData {
-            raw,
-            party: None,
-            inventory: None,
-            currency: None,
-            variables: Some(variables),
-            switches: None,
-            custom_sections: Vec::new(),
-        })
+        Ok(with_variables(raw))
     }
 
     fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
+        if starts_as_nrbf(save_path) {
+            let bytes = std::fs::read(save_path)
+                .map_err(|e| format!("failed to read {}: {e}", save_path.display()))?;
+            let Some(edited) = nrbf::read(&bytes)?.edit(&data.raw)? else {
+                return Ok(());
+            };
+            // Better no save than a damaged one: writing the same edits again
+            // must have nothing left to do.
+            let again = nrbf::read(&edited).and_then(|save| save.edit(&data.raw));
+            if !again.is_ok_and(|again| again.is_none_or(|again| again == edited)) {
+                return Err("this edit can't be written without damaging the save".into());
+            }
+            return file::replace(save_path, &edited);
+        }
         let ext = extension(save_path);
         if ext == "xml" {
             return Err("Prismatic can't write XML saves".into());
@@ -171,9 +192,10 @@ impl EnginePlugin for UnityPlugin {
     }
 
     fn write_scope_for(&self, save_path: &Path, _data: &SaveData) -> WriteScope {
-        let writable = extension(save_path) != "xml"
-            && std::fs::read_to_string(save_path)
-                .is_ok_and(|text| check_whole_numbers(&text).is_ok());
+        let writable = starts_as_nrbf(save_path)
+            || extension(save_path) != "xml"
+                && std::fs::read_to_string(save_path)
+                    .is_ok_and(|text| check_whole_numbers(&text).is_ok());
         if writable {
             self.write_scope()
         } else {
@@ -191,6 +213,19 @@ impl EnginePlugin for UnityPlugin {
 
     fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
         Ok(NameMap::default())
+    }
+}
+
+fn with_variables(raw: serde_json::Value) -> SaveData {
+    let variables = Some(extract_variables(&raw));
+    SaveData {
+        raw,
+        party: None,
+        inventory: None,
+        currency: None,
+        variables,
+        switches: None,
+        custom_sections: Vec::new(),
     }
 }
 
@@ -470,6 +505,33 @@ mod tests {
             let error = UnityPlugin.parse_save(&path, &dir).unwrap_err().to_string();
             assert_eq!(error.contains("encrypted"), encrypted, "{error}");
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_binary_save_is_found_and_edited() {
+        let dir = temp_dir("binary");
+        let path = dir.join("slot1.save");
+        std::fs::write(&path, include_bytes!("test_save.bin")).unwrap();
+        // Another program's file with one of the same extensions.
+        std::fs::write(dir.join("other.dat"), b"something else entirely").unwrap();
+        assert!(UnityPlugin.detect(&dir));
+        assert_eq!(UnityPlugin.list_saves(&dir).unwrap().len(), 1);
+
+        let mut data = UnityPlugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(UnityPlugin.write_scope_for(&path, &data), WriteScope::BOTH);
+        let mut variables = data.variables.iter_mut().flatten();
+        let gold = variables.find(|v| v.name.as_deref() == Some("gold"));
+        gold.unwrap().value = serde_json::json!(77);
+        UnityPlugin.sections_to_raw(&mut data);
+        UnityPlugin.write_save(&path, &data).unwrap();
+        let again = UnityPlugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(again.raw, data.raw);
+        assert_eq!(again.raw["gold"], 77);
+
+        data.raw["gold"] = serde_json::json!("a lot");
+        assert!(UnityPlugin.write_save(&path, &data).is_err());
+        assert_eq!(UnityPlugin.parse_save(&path, &dir).unwrap().raw, again.raw);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
