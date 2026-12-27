@@ -14,7 +14,8 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-/// latest.json keys and the end of the file name each points at, in the order
+/// latest.json keys and the end of the file name each points at (after
+/// `prismatic-<version>`, which the app checks), in the order
 /// they are written. The portable zip, tar.gz, Flatpak and DMG have none: the
 /// zip holds the standalone exe, and the others don't update themselves
 /// (crates/prismatic/src/install.rs).
@@ -86,7 +87,7 @@ fn list_files(dir: &Path) -> Result<Vec<String>> {
 }
 
 /// Build the manifest from `(asset file name, signature)` pairs. Every key
-/// must find exactly one signed asset, so a missing installer or signature
+/// must find its signed asset, so a missing installer or signature
 /// fails the release instead of stranding a group of users.
 pub fn build(
     version: &str,
@@ -102,21 +103,13 @@ pub fn build(
     let base_url = base_url.trim_end_matches('/');
     let mut platforms = Map::new();
     for (key, ending) in KEYS {
-        let found: Vec<&(String, String)> = signed_assets
-            .iter()
-            .filter(|(name, _)| name.ends_with(ending))
-            .collect();
-        let (name, signature) = match found.as_slice() {
-            [one] => *one,
-            [] => bail!("no signed asset for {key}; expected a file *{ending} and its .sig"),
-            many => bail!(
-                "several assets match {key}: {:?}",
-                many.iter().map(|(n, _)| n).collect::<Vec<_>>()
-            ),
+        let name = format!("prismatic-{version}{ending}");
+        let Some((_, signature)) = signed_assets.iter().find(|(n, _)| *n == name) else {
+            bail!("no signed asset for {key}; expected {name} and its .sig");
         };
         platforms.insert(
             (*key).to_string(),
-            json!({ "signature": signature, "url": format!("{base_url}/{}", encode(name)) }),
+            json!({ "signature": signature, "url": format!("{base_url}/{}", encode(&name)) }),
         );
     }
     Ok(json!({
@@ -307,6 +300,12 @@ mod tests {
         a.retain(|(n, _)| !n.ends_with(".rpm"));
         let err = build("2.0.0", "", "d", BASE, &a).unwrap_err().to_string();
         assert!(err.contains("linux-x86_64-rpm"), "{err}");
+    }
+
+    #[test]
+    fn files_of_another_version_fail() {
+        let err = build("2.0.1", "", "d", BASE, &assets()).unwrap_err();
+        assert!(err.to_string().contains("prismatic-2.0.1-"), "{err}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::engines::types::NameMap;
 use crate::error::Result;
-use marshal_rs::{self, Get};
+use marshal_rs::{Graph, Value};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -25,36 +25,25 @@ pub fn resolve_names(game_dir: &Path) -> Result<NameMap> {
     Ok(map)
 }
 
+/// The Ruby value in a data file. Names are only for showing, so a file that
+/// can't be read is skipped.
+fn read(path: &Path) -> Option<Value> {
+    marshal_rs::load(&std::fs::read(path).ok()?).ok()
+}
+
 /// Parse a Data file (e.g., Actors.rvdata2) which is a single Marshal dump
 /// containing an Array of RPG::* objects. Index 0 is nil.
 /// Each object has `@id` (Int) and `@name` (String).
 fn extract_data_names(path: &Path, target: &mut HashMap<u32, String>) {
-    let buf = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(_) => return,
-    };
-    let value = match marshal_rs::load(&buf, None) {
-        Ok(v) => v,
-        Err(_) => return,
-    };
-    let arr = match value.as_array() {
-        Some(a) => a,
-        None => return,
-    };
-
-    for item in arr.iter() {
-        if item.is_null() {
-            continue;
+    let Some(value) = read(path) else { return };
+    let graph = Graph::new(&value);
+    for item in value.as_array().unwrap_or_default() {
+        let item = graph.follow(item);
+        let id = graph.field(item, "@id").and_then(Value::as_i64);
+        let name = graph.field(item, "@name").and_then(Value::as_str);
+        if let (Some(id), Some(name)) = (id, name) {
+            target.insert(id as u32, name.to_string());
         }
-        let id = match Get::<&str>::get(item, "@id").and_then(|v| v.as_int()) {
-            Some(id) => id as u32,
-            None => continue,
-        };
-        let name = match Get::<&str>::get(item, "@name").and_then(|v| v.as_str()) {
-            Some(s) => s.to_string(),
-            None => continue,
-        };
-        target.insert(id, name);
     }
 }
 
@@ -62,43 +51,16 @@ fn extract_data_names(path: &Path, target: &mut HashMap<u32, String>) {
 /// The System object has `@variables` and `@switches` arrays of strings.
 /// Index 0 is nil/empty, index 1+ are names (may be empty strings).
 fn extract_system_names(path: &Path, map: &mut NameMap) {
-    let buf = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(_) => return,
-    };
-    let value = match marshal_rs::load(&buf, None) {
-        Ok(v) => v,
-        Err(_) => return,
-    };
-
-    // Extract @variables array
-    if let Some(vars) = Get::<&str>::get(&value, "@variables") {
-        if let Some(arr) = vars.as_array() {
-            for (i, v) in arr.iter().enumerate() {
-                if i == 0 {
-                    continue;
-                }
-                if let Some(name) = v.as_str() {
-                    if !name.is_empty() {
-                        map.variables.insert(i as u32, name.to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    // Extract @switches array
-    if let Some(switches) = Get::<&str>::get(&value, "@switches") {
-        if let Some(arr) = switches.as_array() {
-            for (i, v) in arr.iter().enumerate() {
-                if i == 0 {
-                    continue;
-                }
-                if let Some(name) = v.as_str() {
-                    if !name.is_empty() {
-                        map.switches.insert(i as u32, name.to_string());
-                    }
-                }
+    let Some(value) = read(path) else { return };
+    let graph = Graph::new(&value);
+    for (field, target) in [
+        ("@variables", &mut map.variables),
+        ("@switches", &mut map.switches),
+    ] {
+        let names = graph.field(&value, field).and_then(Value::as_array);
+        for (i, name) in (0u32..).zip(names.unwrap_or_default()).skip(1) {
+            if let Some(name) = graph.follow(name).as_str().filter(|n| !n.is_empty()) {
+                target.insert(i, name.to_string());
             }
         }
     }

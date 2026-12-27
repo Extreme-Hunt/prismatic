@@ -28,7 +28,6 @@ impl<'a> FileWalker<'a> {
         self.pos
     }
 
-    #[allow(dead_code)]
     pub fn remaining(&self) -> usize {
         self.data.len().saturating_sub(self.pos)
     }
@@ -80,7 +79,8 @@ impl<'a> FileWalker<'a> {
     }
 
     pub fn read_bytes(&mut self, n: usize) -> Result<&'a [u8]> {
-        if self.pos + n > self.data.len() {
+        // Not `pos + n`, which can overflow: lengths come from the file.
+        if n > self.remaining() {
             return Err(format_err!(
                 "read_bytes({}): EOF at pos 0x{:X} (len 0x{:X})",
                 n,
@@ -117,7 +117,7 @@ impl<'a> FileWalker<'a> {
     // -- skip helpers -------------------------------------------------------
 
     pub fn skip(&mut self, n: usize) -> Result<()> {
-        if self.pos + n > self.data.len() {
+        if n > self.remaining() {
             return Err(format_err!(
                 "skip({}): EOF at pos 0x{:X} (len 0x{:X})",
                 n,
@@ -182,8 +182,8 @@ fn skip_save_part1_1_1_1(w: &mut FileWalker) -> Result<()> {
     w.skip(1)?;
     // m_var2: u8 (count for m_vars1: vec of u32)
     let var2 = w.read_u8()? as u32;
-    w.skip(var2 as usize * 4)?; // m_vars1
-                                // m_var3: u8 (count for m_vars2: vec of u8)
+    w.skip((var2 as usize).saturating_mul(4))?; // m_vars1
+                                                // m_var3: u8 (count for m_vars2: vec of u8)
     let var3 = w.read_u8()? as u32;
     w.skip(var3 as usize)?; // m_vars2
     Ok(())
@@ -239,7 +239,7 @@ pub fn skip_save_part1_1(w: &mut FileWalker) -> Result<()> {
     // m_var22: u32 (count for m_vars1: vec of u32)
     let var22 = w.read_u32_le()?;
     if (var22 as i32) > 0 {
-        w.skip(var22 as usize * 4)?;
+        w.skip((var22 as usize).saturating_mul(4))?;
     }
 
     if ver >= 0x70 {
@@ -310,8 +310,8 @@ pub fn skip_save_part_1(w: &mut FileWalker) -> Result<()> {
             // Revert the 4-byte read (seek back)
             w.seek(w.pos() - 4)?;
             // 3 * var4 * var5 DWORDs
-            let count = 3u64 * var4 as u64 * var5 as u64;
-            w.skip(count as usize * 4)?;
+            let cells = (var4 as usize).saturating_mul(var5 as usize);
+            w.skip(cells.saturating_mul(3 * 4))?;
         }
     }
 
@@ -335,7 +335,7 @@ pub fn skip_save_part_1(w: &mut FileWalker) -> Result<()> {
     if (var7 as i32) > 0 {
         if ver >= 0x64 {
             // m_vars2New: vec of u32
-            w.skip(var7 as usize * 4)?;
+            w.skip((var7 as usize).saturating_mul(4))?;
         } else {
             // m_vars2Old: vec of u8
             w.skip(var7 as usize)?;
@@ -358,7 +358,7 @@ pub fn skip_save_part_1(w: &mut FileWalker) -> Result<()> {
     // m_var20: u32 (count for m_vars3)
     let var20 = w.read_u32_le()?;
     if (var20 as i32) > 0 {
-        w.skip(var20 as usize * 4)?;
+        w.skip((var20 as usize).saturating_mul(4))?;
     }
 
     Ok(())
@@ -424,7 +424,7 @@ pub fn skip_save_part_2(w: &mut FileWalker) -> Result<()> {
         // m_var58: u32 (count for vars1)
         let var58 = w.read_u32_le()?;
         if (var58 as i32) > 0 {
-            w.skip(var58 as usize * 4)?;
+            w.skip((var58 as usize).saturating_mul(4))?;
         }
 
         // m_var59..m_var63: 5x u32
@@ -596,7 +596,7 @@ pub fn skip_save_part_3(w: &mut FileWalker) -> Result<()> {
         for _ in 0..v1 {
             // v2: u8 (count for inner-inner u32 values)
             let v2 = w.read_u8()?;
-            w.skip(v2 as usize * 4)?;
+            w.skip((v2 as usize).saturating_mul(4))?;
         }
     }
 
@@ -617,7 +617,7 @@ pub fn skip_save_part_3(w: &mut FileWalker) -> Result<()> {
                     w.pos()
                 ));
             }
-            w.skip(v as usize * 4)?;
+            w.skip((v as usize).saturating_mul(4))?;
         }
     }
 
@@ -647,7 +647,7 @@ pub fn skip_save_part_3(w: &mut FileWalker) -> Result<()> {
 
     for _ in 0..var5 {
         let v = w.read_u8()?;
-        w.skip(v as usize * 4)?;
+        w.skip((v as usize).saturating_mul(4))?;
     }
 
     // m_var6: u32
@@ -697,7 +697,7 @@ pub fn skip_save_part_4(w: &mut FileWalker) -> Result<()> {
     // m_var4: u32 (count for m_vars1: vec of u32)
     let var4 = w.read_u32_le()?;
     if (var4 as i32) > 0 {
-        w.skip(var4 as usize * 4)?;
+        w.skip((var4 as usize).saturating_mul(4))?;
     }
 
     if ver < 0x8A {
@@ -707,7 +707,7 @@ pub fn skip_save_part_4(w: &mut FileWalker) -> Result<()> {
     // m_var5: u32 (count for m_vars2: vec of u64)
     let var5 = w.read_u32_le()?;
     if (var5 as i32) > 0 {
-        w.skip(var5 as usize * 8)?;
+        w.skip((var5 as usize).saturating_mul(8))?;
     }
 
     Ok(())
@@ -801,7 +801,7 @@ fn skip_save_part5_1(w: &mut FileWalker) -> Result<()> {
                 // v: u32 (inner count)
                 let v = w.read_u32_le()?;
                 if (v as i32) > 0 {
-                    w.skip(v as usize * 4)?;
+                    w.skip((v as usize).saturating_mul(4))?;
                 }
             }
         }
@@ -898,6 +898,15 @@ mod tests {
         w.skip_memdata_u16().unwrap();
         assert_eq!(w.pos(), 4);
         assert_eq!(w.read_u8().unwrap(), 0x42);
+    }
+
+    #[test]
+    fn huge_lengths_are_an_error() {
+        let mut w = FileWalker::new(&[1, 2, 3]);
+        w.skip(1).unwrap();
+        assert!(w.skip(usize::MAX).is_err());
+        assert!(w.read_bytes(usize::MAX).is_err());
+        assert_eq!(w.pos(), 1);
     }
 
     #[test]
