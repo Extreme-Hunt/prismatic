@@ -18,13 +18,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   libxcb-shape0-dev \
   libxcb-xfixes0-dev \
   libgl1-mesa-dev \
-  # Linux installers (cargo xtask bundle --target deb,rpm,appimage)
-  rpm \
-  cpio \
-  file \
-  libfuse2 \
-  libgtk-3-dev \
-  librsvg2-dev \
   && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Install git-delta

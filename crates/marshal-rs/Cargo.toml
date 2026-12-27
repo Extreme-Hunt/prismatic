@@ -37,29 +37,12 @@ repository = "https://github.com/savannstm/marshal-rs"
 name = "marshal_rs"
 path = "src/lib.rs"
 
-[dependencies.bitflags]
-version = "2.10.0"
-
-[dependencies.encoding_rs]
-version = "0.8.35"
-
-[dependencies.indexmap]
-version = "2.12.1"
-features = ["serde"]
-
 [dependencies.num-bigint]
 version = "0.5.1"
-
-[dependencies.serde]
-version = "1.0.228"
-features = ["serde_derive"]
 
 [dependencies.serde_json]
 version = "1.0.145"
 features = ["preserve_order"]
-
-[dependencies.strum_macros]
-version = "0.28.0"
 
 [dependencies.thiserror]
 version = "2.0.17"

@@ -4,19 +4,25 @@
 //! each containing entries (rows) with fields that are either integers or strings.
 
 use super::reader::FileWalker;
-use crate::error::Result;
+use crate::error::{format_err, Result};
+
+/// Wolf RPG Editor allows 100 fields; more than this is a damaged file.
+const MAX_FIELDS: usize = 10_000;
+/// Entries without fields take no space in the file, so only a limit stops a
+/// damaged count. The editor allows 10,000.
+const MAX_EMPTY_ENTRIES: u32 = 100_000;
 
 // ---------------------------------------------------------------------------
 // Data structures
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VariableDatabase {
     pub unknown_flag: u8,
     pub types: Vec<VarType>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VarType {
     pub type_unknown: i32,
     pub dis: Option<i32>,
@@ -24,12 +30,12 @@ pub struct VarType {
     pub entries: Vec<VarEntry>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VarEntry {
     pub fields: Vec<VarField>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum VarField {
     Int(i32),
     Str(Vec<u8>),
@@ -43,7 +49,7 @@ impl VariableDatabase {
     pub fn parse(walker: &mut FileWalker) -> Result<Self> {
         let unknown_flag = walker.read_u8()?;
         let type_count = walker.read_u32_le()?;
-        let mut types = Vec::with_capacity(type_count as usize);
+        let mut types = Vec::new();
         for _ in 0..type_count {
             types.push(VarType::parse(walker)?);
         }
@@ -76,18 +82,28 @@ impl VarType {
 
         let field_configs = if type_unknown <= -1 {
             let field_count = walker.read_u32_le()?;
-            let mut configs = Vec::with_capacity(field_count as usize);
+            let mut configs = Vec::new();
             for _ in 0..field_count {
                 configs.push(walker.read_u32_le()?);
             }
             configs
         } else {
             // type_unknown >= 0: field_count = type_unknown, all int fields
+            if type_unknown as usize > MAX_FIELDS {
+                return Err(format_err!(
+                    "Invalid save: a variable type with {type_unknown} fields"
+                ));
+            }
             vec![0u32; type_unknown as usize]
         };
 
         let type_data_count = walker.read_u32_le()?;
-        let mut entries = Vec::with_capacity(type_data_count as usize);
+        if field_configs.is_empty() && type_data_count > MAX_EMPTY_ENTRIES {
+            return Err(format_err!(
+                "Invalid save: a variable type with {type_data_count} empty entries"
+            ));
+        }
+        let mut entries = Vec::new();
         for _ in 0..type_data_count {
             entries.push(VarEntry::parse(walker, &field_configs)?);
         }
@@ -236,6 +252,24 @@ mod tests {
         let mut roundtrip_buf = Vec::new();
         vtype.write_bytes(&mut roundtrip_buf);
         assert_eq!(roundtrip_buf, data);
+    }
+
+    #[test]
+    fn declared_counts_do_not_reserve_memory() {
+        let huge = u32::MAX.to_le_bytes();
+        let int = |n: i32| n.to_le_bytes();
+        let cases = [
+            // Types, fields, fields without configs, entries, empty entries.
+            [&[0][..], &huge].concat(),
+            [&[0][..], &int(1), &int(-1), &huge].concat(),
+            [&[0][..], &int(1), &int(i32::MAX)].concat(),
+            [&[0][..], &int(1), &int(1), &huge].concat(),
+            [&[0][..], &int(1), &int(0), &huge].concat(),
+        ];
+        for data in cases {
+            let mut walker = FileWalker::new(&data);
+            assert!(VariableDatabase::parse(&mut walker).is_err(), "{data:?}");
+        }
     }
 
     #[test]

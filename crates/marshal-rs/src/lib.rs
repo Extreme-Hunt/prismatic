@@ -1,24 +1,19 @@
-// Vendored crate: upstream enables clippy::pedantic, which fails the
-// workspace-wide `clippy -D warnings`. Only the default lints apply here.
-#![warn(clippy::all)]
-#![allow(clippy::needless_doctest_main)]
-#![allow(clippy::cast_possible_truncation)]
-#![allow(clippy::cast_possible_wrap)]
-#![allow(clippy::cast_sign_loss)]
-#![allow(clippy::deref_addrof)]
-// The vendored README.md is empty.
-#![allow(clippy::empty_docs)]
-#![doc = include_str!("../README.md")]
+//! Reads and writes Ruby's Marshal format (4.8), as used by RPG Maker VX Ace.
+//!
+//! Began as a copy of marshal-rs 2.0.0 and is maintained here. What matters
+//! is that a save survives: `dump(&load(bytes)?)` gives the same bytes for
+//! anything Ruby writes. Shared and cyclic references stay references
+//! ([`ValueType::Link`]), and encodings, instance variables and unusual types
+//! are kept. [`load_lossless`] checks that for the data at hand.
+#![forbid(unsafe_code)]
 
 mod constants;
-pub mod dump;
-pub mod load;
-pub mod types;
+mod dump;
+mod load;
+#[cfg(test)]
+mod tests;
+mod types;
 
-pub use dump::{dump, Dumper};
-pub use load::{load, load_binary, load_utf8, LoadError, Loader, StringMode};
-pub use types::{Get, HashMap, Object, Value, ValueType};
-
-thread_local! {
-    pub(crate) static VALUE_INSTANCE_COUNTER: types::SafeCell<usize> = const { types::SafeCell::new(0) };
-}
+pub use dump::{dump, DumpError};
+pub use load::{load, load_lossless, load_prefix, LoadError, MAX_DEPTH};
+pub use types::{Fields, Graph, HashMap, Value, ValueType};

@@ -174,12 +174,13 @@ fn keypair() -> (String, minisign::SecretKey) {
     (B64.encode(pk.to_box().unwrap().to_string()), sk)
 }
 
-fn sign(sk: &minisign::SecretKey, data: &[u8]) -> String {
+/// As .github/scripts/sign.sh signs `file`.
+fn sign(sk: &minisign::SecretKey, data: &[u8], file: &str) -> String {
     let sig = minisign::sign(
         None,
         sk,
         data,
-        Some("timestamp:1766400000\tfile:prismatic-2.0.0-linux-x86_64.deb"),
+        Some(&format!("timestamp:1766400000\tfile:{file}")),
         Some("signature from tauri secret key"),
     )
     .unwrap();
@@ -191,7 +192,7 @@ fn a_correctly_signed_download_verifies() {
     let (pk, sk) = keypair();
     let data = b"!<arch>\ndebian-binary   package".to_vec();
     let info = UpdateInfo {
-        signature: sign(&sk, &data),
+        signature: sign(&sk, &data, &format!("prismatic-2.0.0-linux-{ARCH}.deb")),
         ..pick(InstallKind::Deb)
     };
     let verified = verify_download(info, data, &pk).unwrap();
@@ -203,7 +204,8 @@ fn tampered_or_foreign_signatures_are_rejected() {
     let (pk, sk) = keypair();
     let (other_pk, _) = keypair();
     let data = b"installer".to_vec();
-    let signature = sign(&sk, &data);
+    let name = MSI.file_name(&v("2.0.0")).unwrap();
+    let signature = sign(&sk, &data, &name);
 
     let mut tampered = data.clone();
     tampered[0] ^= 0x20;
@@ -221,6 +223,84 @@ fn tampered_or_foreign_signatures_are_rejected() {
         ..info
     };
     assert!(verify_download(garbage, data, &pk).is_err());
+}
+
+/// latest.json isn't signed: whoever changes it must not be able to pass off
+/// another signed file as the update.
+#[test]
+fn a_file_signed_as_another_one_is_rejected() {
+    let (pk, sk) = keypair();
+    let data = b"package".to_vec();
+    let check = |file: &str| {
+        let info = UpdateInfo {
+            version: v("2.1.0-rc.1"),
+            signature: sign(&sk, &data, file),
+            ..pick(InstallKind::Deb)
+        };
+        verify_download(info, data.clone(), &pk)
+    };
+    check(&format!("prismatic-2.1.0-rc.1-linux-{ARCH}.deb")).unwrap();
+    for other in [
+        format!("prismatic-2.0.0-linux-{ARCH}.deb"),
+        format!("prismatic-2.1.0-linux-{ARCH}.deb"),
+        format!("prismatic-2.1.0-rc.1-linux-{ARCH}.rpm"),
+        "prismatic-2.1.0-rc.1-linux-riscv64.deb".into(),
+        String::new(),
+    ] {
+        let error = check(&other).unwrap_err();
+        assert!(matches!(error, UpdateError::Signature(_)), "{other}");
+    }
+}
+
+/// The names that the release's files get (the sample) are the ones expected.
+#[test]
+fn expected_file_names_are_those_of_the_release() {
+    let windows_arch = match ARCH {
+        "x86_64" => "x64",
+        "i686" => "x86",
+        _ => "arm64",
+    };
+    for kind in [
+        MSI,
+        InstallKind::Portable,
+        InstallKind::AppImage,
+        InstallKind::Deb,
+        InstallKind::Rpm,
+    ] {
+        let url = pick(kind)
+            .url
+            .replace("windows-x64", &format!("windows-{windows_arch}"));
+        assert_eq!(
+            kind.file_name(&v("2.0.0")).as_deref(),
+            url.rsplit('/').next()
+        );
+    }
+    assert_eq!(InstallKind::MacApp.file_name(&v("2.0.0")), None);
+}
+
+#[test]
+fn a_download_that_stands_still_fails() {
+    use std::io::Write;
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/file", server.local_addr().unwrap());
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        stream.read_exact(&mut [0; 16]).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc")
+            .unwrap();
+        stopped.recv().ok();
+    });
+    assert!(agent(None).config().timeout_per_read().is_some());
+    let impatient: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_per_read(Some(Duration::from_millis(200)))
+        .build()
+        .into();
+    let result = download(&impatient, &url, |_, _| {});
+    assert!(matches!(result, Err(UpdateError::Network(_))));
+    drop(stop);
+    serving.join().unwrap();
 }
 
 #[test]
@@ -282,8 +362,57 @@ fn replace_file_swaps_contents_and_keeps_permissions() {
         let mode = std::fs::metadata(&target).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
     }
-    // No temp file left behind.
+    // No temp file left behind. On Windows the old file waits for the next
+    // start, as a running exe can't be deleted.
+    #[cfg(windows)]
+    {
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        assert!(remove_old_exes(&target));
+    }
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_failed_swap_keeps_the_old_file() {
+    let dir = std::env::temp_dir().join(format!("prismatic-swap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("prismatic.exe");
+    std::fs::write(&target, b"old").unwrap();
+    assert!(swap_in(&dir.join("missing"), &target).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(windows)]
+#[test]
+fn clean_up_removes_only_what_updates_left() {
+    let dir = std::env::temp_dir().join(format!("prismatic-clean-{}", std::process::id()));
+    let installer = dir.join("Prismatic-2.1.0-updater-7-0");
+    let other = dir.join("Prismatic-notes");
+    for folder in [&installer, &other] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("file"), b"x").unwrap();
+    }
+    remove_installers(&dir, Duration::from_secs(3600));
+    assert!(installer.exists(), "an installer may still read it");
+    remove_installers(&dir, Duration::ZERO);
+    assert!(!installer.exists());
+    assert!(other.exists());
+
+    let exe = dir.join("prismatic.exe");
+    let keep = [
+        ".prismatic.exe.old-mine",
+        ".other.exe.old-12",
+        "prismatic.exe",
+    ];
+    for name in keep.iter().chain(&[".prismatic.exe.old-12"]) {
+        std::fs::write(dir.join(name), b"x").unwrap();
+    }
+    assert!(remove_old_exes(&exe));
+    assert!(!dir.join(".prismatic.exe.old-12").exists());
+    assert!(keep.iter().all(|name| dir.join(name).exists()));
     std::fs::remove_dir_all(&dir).ok();
 }
 
