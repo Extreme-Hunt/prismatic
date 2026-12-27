@@ -2,22 +2,125 @@ use crate::error::{format_err, Result};
 use crate::file;
 pub mod crypto;
 pub mod reader;
+mod text;
 pub mod vardb;
 
+use crate::engines::launcher::Launcher;
 use crate::engines::types::*;
 use crate::engines::utils::has_extension;
 use crate::engines::EnginePlugin;
+use std::fs;
+use std::ops::Range;
+use std::path::Path;
+use text::TextEncoding;
 
 // Magic number constants for Wolf RPG Editor save file parsing
 pub(crate) const HEADER_SIZE: usize = 20;
 pub(crate) const SAVE_MARKER: u8 = 0x19;
-pub(crate) const VARDB_TYPE_MULTIPLIER: u32 = 100000;
+/// A variable's id is `type * 1,000,000 + entry * 100 + field`, the numbering
+/// Wolf RPG Editor itself uses for its databases.
+pub(crate) const VARDB_TYPE_MULTIPLIER: u32 = 1_000_000;
 pub(crate) const VARDB_ENTRY_MULTIPLIER: u32 = 100;
-use chrono::Local;
-use std::fs;
-use std::path::Path;
+
+const LAUNCHER: Launcher = Launcher {
+    engine: "wolf-rpg-editor",
+    // Some Wolf RPG Editor games rename the exe.
+    executables: &["Game.exe", "GamePro.exe"],
+    arguments: "Test_Of_Main Use_Debug_Window",
+    shortcut_description: "Wolf RPG Editor debug mode (F9=variables, F3=debug window, F10=pause)",
+};
 
 pub struct WolfRpgEditorPlugin;
+
+/// The part of a decrypted save that Prismatic edits.
+struct Database {
+    file_version: u16,
+    vardb: vardb::VariableDatabase,
+    /// Where the variables are in the file.
+    place: Range<usize>,
+    encoding: TextEncoding,
+}
+
+impl Database {
+    fn read(buf: &[u8]) -> Result<Self> {
+        let mut walker = reader::FileWalker::new(buf);
+        walker.skip(HEADER_SIZE)?;
+        let marker = walker.read_u8()?;
+        if marker != SAVE_MARKER {
+            return Err(format_err!(
+                "Invalid save: expected 0x19 marker, got 0x{:02X}",
+                marker
+            ));
+        }
+        walker.skip_memdata_u16()?; // game name
+        let file_version = walker.read_u16_le()?;
+        walker.set_file_version(file_version);
+
+        reader::skip_save_part_1(&mut walker)?;
+        reader::skip_save_part_2(&mut walker)?;
+        reader::skip_save_part_3(&mut walker)?;
+        reader::skip_save_part_4(&mut walker)?;
+        reader::skip_save_part_5(&mut walker)?;
+
+        let start = walker.pos();
+        let vardb = vardb::VariableDatabase::parse(&mut walker)?;
+        Ok(Self {
+            file_version,
+            encoding: TextEncoding::of(file_version, &vardb),
+            vardb,
+            place: start..walker.pos(),
+        })
+    }
+
+    fn field_mut(&mut self, id: u32) -> Option<&mut vardb::VarField> {
+        let vtype = (id / VARDB_TYPE_MULTIPLIER) as usize;
+        let entry = (id % VARDB_TYPE_MULTIPLIER / VARDB_ENTRY_MULTIPLIER) as usize;
+        let field = (id % VARDB_ENTRY_MULTIPLIER) as usize;
+        let entries = &mut self.vardb.types.get_mut(vtype)?.entries;
+        entries.get_mut(entry)?.fields.get_mut(field)
+    }
+
+    /// Apply the variables whose value isn't the one that was read. Returns
+    /// whether there were any.
+    fn apply(&mut self, variables: &[Variable]) -> Result<bool> {
+        let encoding = self.encoding;
+        let mut changed = false;
+        for var in variables {
+            let Some(field) = self.field_mut(var.id) else {
+                continue;
+            };
+            if field_value(field, encoding) == var.value {
+                continue;
+            }
+            match field {
+                vardb::VarField::Int(n) => {
+                    let new = var.value.as_i64().and_then(|n| i32::try_from(n).ok());
+                    *n = new.ok_or_else(|| {
+                        format_err!(
+                            "Variable {} has to be a whole number from {} to {}",
+                            var.id,
+                            i32::MIN,
+                            i32::MAX
+                        )
+                    })?;
+                }
+                vardb::VarField::Str(bytes) => {
+                    let text = match &var.value {
+                        serde_json::Value::String(s) => s.clone(),
+                        // Digits typed into a text field.
+                        serde_json::Value::Number(n) => n.to_string(),
+                        _ => return Err(format_err!("Variable {} has to be text", var.id)),
+                    };
+                    *bytes = encoding
+                        .encode(&text)
+                        .map_err(|e| format_err!("Variable {}: {e}", var.id))?;
+                }
+            }
+            changed = true;
+        }
+        Ok(changed)
+    }
+}
 
 impl EnginePlugin for WolfRpgEditorPlugin {
     fn info(&self) -> EngineInfo {
@@ -88,33 +191,15 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         let mut buf = fs::read(save_path).map_err(|e| format!("Failed to read: {e}"))?;
         crypto::decrypt(&mut buf);
 
-        let mut walker = reader::FileWalker::new(&buf);
-
-        // Header
-        walker.skip(HEADER_SIZE)?; // 20-byte header
-        let marker = walker.read_u8()?;
-        if marker != SAVE_MARKER {
-            return Err(format_err!(
-                "Invalid save: expected 0x19 marker, got 0x{:02X}",
-                marker
-            ));
-        }
-        walker.skip_memdata_u16()?; // game name
-        let file_version = walker.read_u16_le()?;
-        walker.set_file_version(file_version);
-
-        // Skip SaveParts 1-5
-        reader::skip_save_part_1(&mut walker)?;
-        reader::skip_save_part_2(&mut walker)?;
-        reader::skip_save_part_3(&mut walker)?;
-        reader::skip_save_part_4(&mut walker)?;
-        reader::skip_save_part_5(&mut walker)?;
-
-        // Parse VariableDatabase
-        let vardb = vardb::VariableDatabase::parse(&mut walker)?;
+        let Database {
+            file_version,
+            vardb,
+            encoding,
+            ..
+        } = Database::read(&buf)?;
 
         // Convert to Variables for the UI
-        let variables = vardb_to_variables(&vardb);
+        let variables = vardb_to_variables(&vardb, encoding);
 
         // Raw view
         let raw = serde_json::json!({
@@ -138,68 +223,29 @@ impl EnginePlugin for WolfRpgEditorPlugin {
         let mut buf = fs::read(save_path).map_err(|e| format!("Failed to read: {e}"))?;
         crypto::decrypt(&mut buf);
 
-        let mut walker = reader::FileWalker::new(&buf);
-
-        // Skip header
-        walker.skip(HEADER_SIZE)?;
-        let marker = walker.read_u8()?;
-        if marker != SAVE_MARKER {
-            return Err(format_err!(
-                "Invalid save: expected 0x19 marker, got 0x{:02X}",
-                marker
-            ));
+        let unsupported = || {
+            format_err!(
+                "This save holds data that Prismatic can't write back unchanged, \
+                 so it was left as it is"
+            )
+        };
+        let mut database = Database::read(&buf)?;
+        let place = database.place.clone();
+        // A wrong checksum means a damaged save, or a format that only looks
+        // like the one this reader knows.
+        if crypto::checksum(&buf) != buf[0x02] || database.vardb.to_bytes() != buf[place.clone()] {
+            return Err(unsupported());
         }
-        walker.skip_memdata_u16()?; // game name
-        let ver = walker.read_u16_le()?;
-        walker.set_file_version(ver);
-
-        // Skip SaveParts 1-5
-        reader::skip_save_part_1(&mut walker)?;
-        reader::skip_save_part_2(&mut walker)?;
-        reader::skip_save_part_3(&mut walker)?;
-        reader::skip_save_part_4(&mut walker)?;
-        reader::skip_save_part_5(&mut walker)?;
-
-        let vardb_start = walker.pos();
-        let mut vardb = vardb::VariableDatabase::parse(&mut walker)?;
-        let vardb_end = walker.pos();
-
-        // Apply edits from SaveData.variables back into the VarDB structs
-        if let Some(ref variables) = data.variables {
-            for var in variables {
-                let type_idx = (var.id / VARDB_TYPE_MULTIPLIER) as usize;
-                let entry_idx =
-                    ((var.id % VARDB_TYPE_MULTIPLIER) / VARDB_ENTRY_MULTIPLIER) as usize;
-                let field_idx = (var.id % VARDB_ENTRY_MULTIPLIER) as usize;
-
-                if let Some(vtype) = vardb.types.get_mut(type_idx) {
-                    if let Some(entry) = vtype.entries.get_mut(entry_idx) {
-                        if let Some(field) = entry.fields.get_mut(field_idx) {
-                            match field {
-                                vardb::VarField::Int(ref mut n) => {
-                                    *n = var.value.as_i64().unwrap_or(0) as i32;
-                                }
-                                vardb::VarField::Str(ref mut bytes) => {
-                                    if let Some(s) = var.value.as_str() {
-                                        let mut new_bytes = s.as_bytes().to_vec();
-                                        new_bytes.push(0); // null terminator
-                                        *bytes = new_bytes;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if !database.apply(data.variables.as_deref().unwrap_or_default())? {
+            return Ok(());
         }
 
-        // Serialize modified VarDB and splice into the buffer
-        let new_vardb = vardb.to_bytes();
-
-        let mut out = Vec::with_capacity(buf.len());
-        out.extend_from_slice(&buf[..vardb_start]);
-        out.extend_from_slice(&new_vardb);
-        out.extend_from_slice(&buf[vardb_end..]);
+        // Splice the new variables into the file; the rest stays as it is.
+        let variables = database.vardb.to_bytes();
+        let mut out = [&buf[..place.start], &variables, &buf[place.end..]].concat();
+        if !Database::read(&out).is_ok_and(|written| written.vardb == database.vardb) {
+            return Err(unsupported());
+        }
 
         // Recompute checksum (stored at byte 0x02, computed over data region)
         out[0x02] = crypto::checksum(&out);
@@ -219,113 +265,15 @@ impl EnginePlugin for WolfRpgEditorPlugin {
     }
 
     fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo> {
-        // Find Game.exe or GamePro.exe (some Wolf RPG Editor games rename the exe)
-        let game_exe_name = if game_dir.join("Game.exe").exists() {
-            "Game.exe"
-        } else if game_dir.join("GamePro.exe").exists() {
-            "GamePro.exe"
-        } else {
-            "Game.exe"
-        };
-
-        if cfg!(target_os = "windows") {
-            let lnk_path = game_dir.join("Debug Mode.lnk");
-            let game_exe = game_dir.join(game_exe_name);
-
-            let ps_script = format!(
-                "$ws = New-Object -ComObject WScript.Shell; \
-                 $s = $ws.CreateShortcut('{}'); \
-                 $s.TargetPath = '{}'; \
-                 $s.Arguments = 'Test_Of_Main Use_Debug_Window'; \
-                 $s.WorkingDirectory = '{}'; \
-                 $s.Description = 'Wolf RPG Editor debug mode (F9=variables, F3=debug window, F10=pause)'; \
-                 $s.Save()",
-                lnk_path.to_string_lossy().replace('\'', "''"),
-                game_exe.to_string_lossy().replace('\'', "''"),
-                game_dir.to_string_lossy().replace('\'', "''"),
-            );
-
-            let output = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-Command", &ps_script])
-                .output()
-                .map_err(|e| format!("Failed to run PowerShell: {e}"))?;
-
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format_err!("Failed to create shortcut: {stderr}"));
-            }
-
-            Ok(PatchInfo {
-                engine: "wolf-rpg-editor".into(),
-                game_dir: game_dir.to_string_lossy().to_string(),
-                patches: vec![PatchEntry {
-                    file_path: lnk_path.to_string_lossy().to_string(),
-                    action: PatchAction::Created,
-                    original_hash: None,
-                }],
-                applied_at: Local::now().to_rfc3339(),
-            })
-        } else {
-            let sh_path = game_dir.join("debug-mode.sh");
-
-            let script = format!(
-                "#!/bin/bash\n\
-                 cd \"$(dirname \"$0\")\"\n\
-                 if ! command -v wine &>/dev/null; then\n\
-                     echo \"Error: wine not found. Install Wine or adjust PATH.\" >&2\n\
-                     exit 1\n\
-                 fi\n\
-                 wine {game_exe_name} Test_Of_Main Use_Debug_Window\n"
-            );
-
-            fs::write(&sh_path, &script)
-                .map_err(|e| format!("Failed to write debug script: {e}"))?;
-
-            // Make script executable on Unix
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&sh_path, fs::Permissions::from_mode(0o755))
-                    .map_err(|e| format!("Failed to set script permissions: {e}"))?;
-            }
-
-            Ok(PatchInfo {
-                engine: "wolf-rpg-editor".into(),
-                game_dir: game_dir.to_string_lossy().to_string(),
-                patches: vec![PatchEntry {
-                    file_path: sh_path.to_string_lossy().to_string(),
-                    action: PatchAction::Created,
-                    original_hash: None,
-                }],
-                applied_at: Local::now().to_rfc3339(),
-            })
-        }
+        LAUNCHER.create(game_dir)
     }
 
     fn debug_patch_status(&self, game_dir: &Path) -> Option<PatchInfo> {
-        // apply_debug_patch creates one launcher: a shortcut on Windows, a
-        // shell script elsewhere.
-        PatchInfo::from_created_files(
-            "wolf-rpg-editor",
-            game_dir,
-            &[
-                game_dir.join("Debug Mode.lnk"),
-                game_dir.join("debug-mode.sh"),
-            ],
-        )
+        LAUNCHER.status(game_dir)
     }
 
-    fn revert_debug_patch(&self, _game_dir: &Path, patch: &PatchInfo) -> Result<()> {
-        for entry in &patch.patches {
-            if let PatchAction::Created = &entry.action {
-                let path = Path::new(&entry.file_path);
-                if path.exists() {
-                    fs::remove_file(path)
-                        .map_err(|e| format!("Failed to remove {}: {e}", entry.file_path))?;
-                }
-            }
-        }
-        Ok(())
+    fn revert_debug_patch(&self, game_dir: &Path, _patch: &PatchInfo) -> Result<()> {
+        LAUNCHER.remove(game_dir)
     }
 }
 
@@ -349,22 +297,25 @@ fn is_wolf_game(game_dir: &Path) -> bool {
     has_wolf && !is_rpgmaker
 }
 
-fn vardb_to_variables(vardb: &vardb::VariableDatabase) -> Vec<Variable> {
+fn field_value(field: &vardb::VarField, encoding: TextEncoding) -> serde_json::Value {
+    match field {
+        vardb::VarField::Int(n) => (*n).into(),
+        vardb::VarField::Str(bytes) => encoding.decode(bytes).into(),
+    }
+}
+
+fn vardb_to_variables(vardb: &vardb::VariableDatabase, encoding: TextEncoding) -> Vec<Variable> {
+    // The editor's own limits, which keep the ids apart. A file beyond them
+    // is damaged; what doesn't fit isn't shown.
+    const MAX_TYPES: usize = (u32::MAX / VARDB_TYPE_MULTIPLIER) as usize;
+    const MAX_ENTRIES: usize = (VARDB_TYPE_MULTIPLIER / VARDB_ENTRY_MULTIPLIER) as usize;
+    const MAX_FIELDS: usize = VARDB_ENTRY_MULTIPLIER as usize;
+
     let mut variables = Vec::new();
-    for (ti, vtype) in vardb.types.iter().enumerate() {
+    for (ti, vtype) in vardb.types.iter().enumerate().take(MAX_TYPES) {
         let group = format!("Type {}", ti);
-        for (ei, entry) in vtype.entries.iter().enumerate() {
-            for (fi, field) in entry.fields.iter().enumerate() {
-                let id = (ti as u32) * VARDB_TYPE_MULTIPLIER
-                    + (ei as u32) * VARDB_ENTRY_MULTIPLIER
-                    + (fi as u32);
-                let value = match field {
-                    vardb::VarField::Int(n) => serde_json::json!(*n),
-                    vardb::VarField::Str(bytes) => {
-                        let s = String::from_utf8_lossy(bytes.strip_suffix(&[0]).unwrap_or(bytes));
-                        serde_json::json!(s)
-                    }
-                };
+        for (ei, entry) in vtype.entries.iter().enumerate().take(MAX_ENTRIES) {
+            for (fi, field) in entry.fields.iter().enumerate().take(MAX_FIELDS) {
                 // Skip zero/empty/default values to reduce noise
                 let is_default = match field {
                     vardb::VarField::Int(0) => true,
@@ -373,9 +324,11 @@ fn vardb_to_variables(vardb: &vardb::VariableDatabase) -> Vec<Variable> {
                 };
                 if !is_default {
                     variables.push(Variable {
-                        id,
+                        id: (ti as u32) * VARDB_TYPE_MULTIPLIER
+                            + (ei as u32) * VARDB_ENTRY_MULTIPLIER
+                            + (fi as u32),
                         name: None,
-                        value,
+                        value: field_value(field, encoding),
                         group: Some(group.clone()),
                     });
                 }
@@ -459,13 +412,13 @@ mod tests {
         assert_eq!(data.raw["vardb_types"], 3);
         let vars = data.variables.unwrap();
         let value = |id: u32| vars.iter().find(|v| v.id == id).map(|v| v.value.clone());
-        // id = type * 100000 + entry * 100 + field; zero and empty are skipped.
+        // id = type * 1000000 + entry * 100 + field; zero and empty are skipped.
         assert_eq!(value(0), Some(serde_json::json!(10)));
         assert_eq!(value(1), Some(serde_json::json!("Hero")));
         assert_eq!(value(2), None);
         assert_eq!(value(100), Some(serde_json::json!(-3)));
-        assert_eq!(value(100_000), Some(serde_json::json!(500)));
-        assert_eq!(value(200_001), Some(serde_json::json!(2)));
+        assert_eq!(value(1_000_000), Some(serde_json::json!(500)));
+        assert_eq!(value(2_000_001), Some(serde_json::json!(2)));
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -503,7 +456,7 @@ mod tests {
         assert_eq!(value(0), Some(serde_json::json!(12345)));
         assert_eq!(value(1), Some(serde_json::json!("Player")));
         assert_eq!(
-            value(100_000),
+            value(1_000_000),
             Some(serde_json::json!(500)),
             "other values kept"
         );
@@ -516,6 +469,176 @@ mod tests {
             "data after the VarDB kept"
         );
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Write `database` as a save, let `edit` change the variables the editor
+    /// shows, save it and return the file's bytes before and after.
+    fn after_edit(
+        name: &str,
+        database: &vardb::VariableDatabase,
+        version: u16,
+        edit: impl FnOnce(&mut Vec<Variable>),
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let dir = temp_game(name);
+        let path = dir.join("SaveData01.sav");
+        let before = test_support::save_with(database, version);
+        fs::write(&path, &before).unwrap();
+        let mut data = WolfRpgEditorPlugin.parse_save(&path, &dir)?;
+        edit(data.variables.as_mut().unwrap());
+        let result = WolfRpgEditorPlugin.write_save(&path, &data);
+        let after = fs::read(&path).unwrap();
+        fs::remove_dir_all(&dir).ok();
+        if result.is_err() {
+            assert_eq!(after, before, "a refused save is left as it was");
+        }
+        result.map(|()| (before, after))
+    }
+
+    fn database(bytes: &[u8]) -> vardb::VariableDatabase {
+        let mut bytes = bytes.to_vec();
+        crypto::decrypt(&mut bytes);
+        Database::read(&bytes).unwrap().vardb
+    }
+
+    fn set(variables: &mut [Variable], id: u32, value: serde_json::Value) {
+        variables.iter_mut().find(|v| v.id == id).unwrap().value = value;
+    }
+
+    /// One type with a number and a text field.
+    fn one_text(text: &[u8]) -> vardb::VariableDatabase {
+        use vardb::{VarEntry, VarField, VarType};
+        vardb::VariableDatabase {
+            unknown_flag: 0,
+            types: vec![VarType {
+                type_unknown: -1,
+                dis: None,
+                field_configs: vec![0, 2000],
+                entries: vec![VarEntry {
+                    fields: vec![VarField::Int(5), VarField::Str(text.to_vec())],
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn shift_jis_text_is_shown_and_kept() {
+        // "test" in katakana.
+        let old = one_text(b"\x83\x65\x83\x58\x83\x67\0");
+        let version = test_support::FILE_VERSION;
+        let (before, after) = after_edit("sjis_same", &old, version, |v| {
+            assert_eq!(v[1].value, "\u{30c6}\u{30b9}\u{30c8}");
+        })
+        .unwrap();
+        assert!(before == after, "an unedited save stays as it is");
+
+        // Another value changes, the text doesn't.
+        let edit = |v: &mut Vec<Variable>| set(v, 0, 6.into());
+        let (_, after) = after_edit("sjis_number", &old, version, edit).unwrap();
+        let mut expected = old.clone();
+        expected.types[0].entries[0].fields[0] = vardb::VarField::Int(6);
+        assert_eq!(database(&after), expected);
+
+        let edit = |v: &mut Vec<Variable>| set(v, 1, "\u{30c8}a".into());
+        let (_, after) = after_edit("sjis_text", &old, version, edit).unwrap();
+        assert_eq!(database(&after), one_text(b"\x83\x67a\0"));
+
+        // An emoji has no place in Shift_JIS.
+        let edit = |v: &mut Vec<Variable>| set(v, 1, "\u{1f600}".into());
+        let error = after_edit("sjis_emoji", &old, version, edit).unwrap_err();
+        assert!(error.to_string().contains("Shift_JIS"), "{error}");
+    }
+
+    #[test]
+    fn numbers_out_of_range_are_refused() {
+        let edit = |v: &mut Vec<Variable>| set(v, 0, 3_000_000_000_i64.into());
+        let error = after_edit("range", &one_text(b"a\0"), test_support::FILE_VERSION, edit);
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("whole number"), "{error}");
+    }
+
+    #[test]
+    fn large_types_do_not_share_ids() {
+        use vardb::{VarEntry, VarField, VarType};
+        let vtype = |values: Vec<i32>| VarType {
+            type_unknown: 1,
+            dis: None,
+            field_configs: vec![0],
+            entries: values
+                .into_iter()
+                .map(|n| VarEntry {
+                    fields: vec![VarField::Int(n)],
+                })
+                .collect(),
+        };
+        let db = vardb::VariableDatabase {
+            unknown_flag: 0,
+            types: vec![vtype((1..=3000).collect()), vtype(vec![0, 7])],
+        };
+        let version = test_support::FILE_VERSION;
+        let edit = |v: &mut Vec<Variable>| {
+            let ids: std::collections::HashSet<u32> = v.iter().map(|v| v.id).collect();
+            assert_eq!(ids.len(), v.len());
+            set(v, 1000 * VARDB_ENTRY_MULTIPLIER, (-1).into());
+        };
+        let (_, after) = after_edit("ids", &db, version, edit).unwrap();
+        let mut expected = db.clone();
+        expected.types[0].entries[1000].fields[0] = VarField::Int(-1);
+        assert!(database(&after) == expected);
+    }
+
+    #[test]
+    fn debug_mode_starts_the_exe_that_is_there() {
+        let dir = temp_game("debug");
+        fs::write(dir.join("GamePro.exe"), "").unwrap();
+        let patch = WolfRpgEditorPlugin.apply_debug_patch(&dir).unwrap();
+        let script = fs::read_to_string(&patch.patches[0].file_path).unwrap();
+        assert!(
+            script.contains("GamePro.exe\" Test_Of_Main")
+                || script.contains("GamePro.exe Test_Of_Main")
+        );
+        WolfRpgEditorPlugin
+            .revert_debug_patch(&dir, &patch)
+            .unwrap();
+        assert!(WolfRpgEditorPlugin.debug_patch_status(&dir).is_none());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Unedited, each save in the folder PRISMATIC_REAL_SAVES has to stay the
+    /// same; edited and changed back too.
+    #[test]
+    #[ignore = "needs a folder with real saves"]
+    fn real_saves_survive() {
+        let root = std::env::var("PRISMATIC_REAL_SAVES").expect("PRISMATIC_REAL_SAVES");
+        let dir = temp_game("real");
+        let path = dir.join("SaveData01.sav");
+        let mut count = 0;
+        for folder in fs::read_dir(Path::new(&root).join("wolf")).unwrap() {
+            for file in fs::read_dir(folder.unwrap().path()).unwrap() {
+                let before = fs::read(file.unwrap().path()).unwrap();
+                fs::write(&path, &before).unwrap();
+                let plugin = WolfRpgEditorPlugin;
+                let original = plugin.parse_save(&path, &dir).unwrap();
+                plugin.write_save(&path, &original).unwrap();
+                assert!(fs::read(&path).unwrap() == before);
+                let mut edited = original.clone();
+                for var in edited.variables.iter_mut().flatten() {
+                    var.value = match var.value.as_str() {
+                        Some(text) => format!("{text}!").into(),
+                        None => 123_456.into(),
+                    };
+                }
+                plugin.write_save(&path, &edited).unwrap();
+                if edited.variables.iter().flatten().next().is_some() {
+                    assert!(fs::read(&path).unwrap() != before);
+                }
+                plugin.write_save(&path, &original).unwrap();
+                assert!(fs::read(&path).unwrap() == before);
+                count += 1;
+            }
+        }
+        fs::remove_dir_all(&dir).ok();
+        println!("{count} saves");
+        assert!(count > 0);
     }
 }
 
@@ -592,6 +715,10 @@ pub(crate) mod test_support {
     /// The decrypted file: header, marker, game name, version, SaveParts,
     /// VarDB, trailer, with the checksum filled in.
     pub fn sample_save_decrypted() -> Vec<u8> {
+        save_with_decrypted(&sample_vardb(), FILE_VERSION)
+    }
+
+    fn save_with_decrypted(database: &vardb::VariableDatabase, version: u16) -> Vec<u8> {
         let mut buf = vec![0u8; HEADER_SIZE];
         // Encryption seeds live in the header.
         buf[0x00] = 0x5A;
@@ -600,12 +727,19 @@ pub(crate) mod test_support {
         buf.push(SAVE_MARKER);
         buf.extend_from_slice(&(GAME_NAME.len() as u16).to_le_bytes());
         buf.extend_from_slice(GAME_NAME);
-        buf.extend_from_slice(&FILE_VERSION.to_le_bytes());
+        buf.extend_from_slice(&version.to_le_bytes());
         buf.resize(buf.len() + SAVE_PARTS_LEN, 0);
         assert_eq!(buf.len(), vardb_offset());
-        buf.extend(sample_vardb().to_bytes());
+        buf.extend(database.to_bytes());
         buf.extend_from_slice(TRAILER);
         buf[0x02] = crypto::checksum(&buf);
+        buf
+    }
+
+    /// A stored file with these variables.
+    pub fn save_with(database: &vardb::VariableDatabase, version: u16) -> Vec<u8> {
+        let mut buf = save_with_decrypted(database, version);
+        crypto::encrypt(&mut buf);
         buf
     }
 

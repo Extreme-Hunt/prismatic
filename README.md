@@ -29,9 +29,9 @@ Pick the game's engine, or let Prismatic detect it, and point it at the game or 
 | Engine | Save files | What you can edit | Debug mode |
 |---|---|---|---|
 | RPG Maker MV / MZ | `.rpgsave`, `.rmmzsave` | Party (stats, level, EXP, equipment), gold, inventory, variables, switches, raw | Adds a debug plugin: F9 variable and switch editor, F8 console |
-| RPG Maker VX Ace | `.rvdata2` | Party, gold, inventory, variables, switches, raw | Adds a shortcut that starts the game in test mode: F9, F8 |
+| RPG Maker VX Ace | `.rvdata2` | Party, gold, inventory, variables, switches, raw | Adds a script that starts the game in test mode: F9, F8 |
 | Ren'Py | `.save` | Variables, raw | Adds a config file: Shift+O developer console, Shift+R reload |
-| Wolf RPG Editor | `.sav` | Variables, raw | Adds a shortcut with debug flags: F3 debug window, F10 pause |
+| Wolf RPG Editor | `.sav` | Variables, raw | Adds a script with debug flags: F3 debug window, F10 pause |
 | Unity | `.json`, `.xml`, `.es3` | Variables, raw | |
 | Unreal Engine | `.sav` (GVAS) | Variables, raw | |
 | Pixel Game Maker MV | `.json` | Variables, switches, raw | |

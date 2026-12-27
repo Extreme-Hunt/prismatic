@@ -97,6 +97,20 @@ From 2.0.0 on, Prismatic checks for updates on its own.
 - The update behaviour setting was stored but never used.
 - A failed update check was reported as "You're on the latest version".
 
+- RPG Maker VX Ace: saving lost links between the game's objects and damaged
+  some numbers. Now only the values you edited change, large numbers, decimals,
+  EXP and equipment are saved correctly, and a save that can't be written back
+  exactly is refused and left as it is.
+- Wolf RPG Editor: Japanese text is shown and saved correctly, and editing a
+  variable in a large database no longer changes another one.
+- RPG Maker MV/MZ: saving left out item list details and relabelled empty
+  equipment slots. EXP edits apply to the actor's current class.
+- Debug mode for VX Ace and Wolf adds a `Debug Mode.cmd` script, which works in
+  a folder with any name. Prismatic no longer replaces or removes debug files
+  it didn't make.
+- Damaged saves of these engines could use up all memory; now they give an
+  error.
+
 ### Removed
 
 - The Windows `setup.exe`; use the MSI or the standalone exe.
