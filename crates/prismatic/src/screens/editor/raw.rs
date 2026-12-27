@@ -461,7 +461,7 @@ pub fn ui(
     if editable {
         cells::note(
             ui,
-            "Double-click a value, or press Enter on it, to edit. Input is read as JSON; anything else is kept as text.",
+            "Double-click a value, or press Enter on it, to edit. Text stays text; other values are read as JSON.",
         );
     } else {
         cells::note(
