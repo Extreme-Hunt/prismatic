@@ -157,6 +157,35 @@ fn reload_with_unsaved_changes_asks_first() {
 }
 
 #[test]
+fn saving_over_a_file_the_game_changed_asks_first() {
+    let (mut h, root, save) = open("changed_on_disk", (1280.0, 800.0));
+    common::write_save(&save, common::save_raw(321));
+    type_into(&mut h, Role::TextInput, "Gold", "7");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    step_until(&mut h, "the question", |h| {
+        h.query_by_label("file1 changed on disk").is_some()
+    });
+    assert_eq!(gold_on_disk(&save), 321, "nothing is written yet");
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert_eq!(unsaved(&h), 1);
+
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    step_until(&mut h, "the question", |h| {
+        h.query_by_label("file1 changed on disk").is_some()
+    });
+    h.get_by_role_and_label(Role::Button, "Reload and discard")
+        .click();
+    step_until(&mut h, "the reload", |h| {
+        h.query_by_label("Changed on disk").is_some()
+    });
+    assert_eq!(unsaved(&h), 0);
+    let doc = h.state().editor().unwrap().document().unwrap();
+    assert_eq!(doc.data().currency.as_ref().unwrap().amount, 321);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn switching_saves_with_unsaved_changes_offers_to_save() {
     let (mut h, root, save) = open("switch", (1280.0, 800.0));
     type_into(&mut h, Role::TextInput, "Gold", "555");

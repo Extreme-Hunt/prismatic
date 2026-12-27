@@ -4,7 +4,7 @@
 
 use super::batch_bar::{self, BarState, BatchAction};
 use super::cells::{self, CellStyle};
-use super::sheet::{self, Edit};
+use super::sheet::{self, Edit, Input};
 use super::Out;
 use crate::editor::batch;
 use crate::editor::model::{Address, Document, InventoryKind};
@@ -213,14 +213,14 @@ fn list(
     let width = ui.available_width();
     let with_id = width >= ID_MIN_W;
     sheet::table(ui, width, |ui| {
-        if !editable {
-            ui.disable();
-        }
         let mut table = TableBuilder::new(ui)
             .id_salt(("inventory", kind))
             .striped(false)
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::exact(34.0));
+            .cell_layout(Layout::left_to_right(Align::Center));
+        // Checkboxes only where there is something to change.
+        if editable {
+            table = table.column(Column::exact(34.0));
+        }
         if with_id {
             table = table.column(Column::exact(44.0));
         }
@@ -228,19 +228,21 @@ fn list(
             .column(Column::remainder().at_least(60.0).clip(true))
             .column(Column::exact((width * 0.36).clamp(84.0, 170.0)))
             .header(sheet::HEAD_H, |mut h| {
-                h.col(|ui| {
-                    let all = shown.iter().all(|i| selected.contains(&i.id));
-                    let name = format!("Select all {}", kind.title().to_lowercase());
-                    if sheet::check_cell(ui, &p, all, &name) {
-                        for i in shown {
-                            if all {
-                                selected.remove(&i.id);
-                            } else {
-                                selected.insert(i.id);
+                if editable {
+                    h.col(|ui| {
+                        let all = shown.iter().all(|i| selected.contains(&i.id));
+                        let name = format!("Select all {}", kind.title().to_lowercase());
+                        if sheet::check_cell(ui, &p, all, &name) {
+                            for i in shown {
+                                if all {
+                                    selected.remove(&i.id);
+                                } else {
+                                    selected.insert(i.id);
+                                }
                             }
                         }
-                    }
-                });
+                    });
+                }
                 if with_id {
                     h.col(|ui| sheet::head(ui, &p, "ID", true));
                 }
@@ -252,15 +254,17 @@ fn list(
                     let item = shown[row.index()];
                     let on = selected.contains(&item.id);
                     row.set_selected(on);
-                    row.col(|ui| {
-                        if sheet::check_cell(ui, &p, on, &format!("Select {}", item.name)) {
-                            if on {
-                                selected.remove(&item.id);
-                            } else {
-                                selected.insert(item.id);
+                    if editable {
+                        row.col(|ui| {
+                            if sheet::check_cell(ui, &p, on, &format!("Select {}", item.name)) {
+                                if on {
+                                    selected.remove(&item.id);
+                                } else {
+                                    selected.insert(item.id);
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
                     if with_id {
                         row.col(|ui| sheet::id_cell(ui, &p, item.id));
                     }
@@ -281,20 +285,23 @@ fn list(
                             return;
                         };
                         let label = format!("{} quantity", item.name);
-                        let cell = sheet::edit_cell(
-                            ui,
-                            rect,
-                            Edit {
-                                id: Id::unique(("qty", kind, item.id)),
-                                display: &cells::group(i64::from(item.quantity)),
-                                name: &label,
-                                style: CellStyle::number(0.0),
-                                old: cells::old_text(doc, &ptr),
+                        let edit = Edit {
+                            id: Id::unique(("qty", kind, item.id)),
+                            pointer: &ptr,
+                            display: &cells::group(i64::from(item.quantity)),
+                            name: &label,
+                            label: &label,
+                            style: CellStyle::number(0.0),
+                            input: Input::Whole {
+                                min: 0,
+                                max: i64::from(u32::MAX),
                             },
-                            &|t| cells::parse_int(t, 0, i64::from(u32::MAX)),
-                        );
-                        if let Some(v) = cell.committed {
-                            out.edits.extend(doc.command(&ptr, v, &label));
+                        };
+                        if editable {
+                            out.edits
+                                .extend(sheet::edit_cell(ui, rect, doc, &edit).committed);
+                        } else {
+                            sheet::read_only_cell(ui, rect, &edit);
                         }
                     });
                 });

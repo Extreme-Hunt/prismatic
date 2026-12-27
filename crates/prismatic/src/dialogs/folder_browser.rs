@@ -114,8 +114,10 @@ impl FolderBrowser {
         let extensions = self.info.save_extensions.clone();
         let cache = Arc::clone(&self.scan_cache);
         let task = tasks::spawn(ctx, "deep-scan", move |cx| {
-            browse::deep_scan(&dir, &extensions, &cache, |p| cx.progress(p))
-                .map_err(|e| e.to_string())
+            browse::deep_scan(&dir, &extensions, &cache, &|| cx.is_cancelled(), |p| {
+                cx.progress(p)
+            })
+            .map_err(|e| e.to_string())
         });
         self.scan = Some(Scan {
             task,

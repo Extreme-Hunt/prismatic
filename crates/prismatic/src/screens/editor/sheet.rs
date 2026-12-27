@@ -3,12 +3,13 @@
 //! editable cells that fill their whole box. A changed cell turns amber
 //! and shows what it was ("was 14") next to the new value.
 
-use super::cells::{self, CellOutput, CellStyle};
+use super::cells::{self, CellOutput};
+pub use super::cells::{Edit, Input};
+use crate::editor::model::Document;
 use crate::fonts::role;
 use crate::theme::{palette, Palette};
 use crate::widgets;
 use egui::{Align, Align2, Id, Layout, Rect, RichText, Stroke, Ui};
-use serde_json::Value;
 
 /// Height of a row and of the column headings.
 pub const ROW_H: f32 = 32.0;
@@ -125,25 +126,33 @@ pub fn check_cell(ui: &mut Ui, p: &Palette, on: bool, name: &str) -> bool {
         .changed()
 }
 
-/// An editable value.
-pub struct Edit<'a> {
-    pub id: Id,
-    pub display: &'a str,
-    /// The accessible name ("Potion quantity").
-    pub name: &'a str,
-    pub style: CellStyle,
-    /// What the value was, when it has changed.
-    pub old: Option<String>,
+/// A value that can't be edited, filling `rect`. It takes keyboard focus,
+/// so the list can still be walked through (and scrolled) with Tab.
+pub fn read_only_cell(ui: &mut Ui, rect: Rect, edit: &Edit<'_>) {
+    let p = palette(ui.ctx());
+    let response = ui.interact(rect, edit.id, egui::Sense::focusable_noninteractive());
+    response.widget_info(|| {
+        let name = format!("{}: {}", edit.name, edit.display);
+        egui::WidgetInfo::labeled(egui::Role::Label, true, name)
+    });
+    let font = if edit.style.numeric || edit.style.mono {
+        role::numeric()
+    } else {
+        egui::TextStyle::Body
+    };
+    widgets::put(ui, rect, |ui| {
+        let text = RichText::new(edit.display).text_style(font).color(p.text);
+        text_cell(ui, text, edit.style.numeric);
+    });
+    if response.gained_focus() {
+        ui.scroll_to_rect(rect, None);
+    }
 }
 
-/// An editable cell filling `rect`.
-pub fn edit_cell(
-    ui: &mut Ui,
-    rect: Rect,
-    edit: Edit<'_>,
-    parse: &dyn Fn(&str) -> Result<Value, String>,
-) -> CellOutput {
+/// An editable cell filling `rect`. A changed one shows what it was.
+pub fn edit_cell(ui: &mut Ui, rect: Rect, doc: &Document, edit: &Edit<'_>) -> CellOutput {
     let p = palette(ui.ctx());
+    let old = cells::old_text(doc, edit.pointer);
     let error = cells::has_error(ui, edit.id);
     let hovered = ui.is_enabled()
         && ui
@@ -152,7 +161,7 @@ pub fn edit_cell(
             .is_some_and(|r| r.hovered() || r.has_focus());
     let fill = if error {
         Some(p.danger_tint)
-    } else if edit.old.is_some() {
+    } else if old.is_some() {
         Some(p.modified_tint)
     } else {
         hovered.then_some(p.panel)
@@ -172,7 +181,7 @@ pub fn edit_cell(
     if explain {
         field.max.y = field.min.y + ROW_H;
     }
-    if let Some(old) = edit.old.filter(|_| !error) {
+    if let Some(old) = old.filter(|_| !error) {
         style.color = Some(p.modified_ink);
         style.strong = true;
         let used = was(ui, &p, inside, &old);
@@ -186,7 +195,7 @@ pub fn edit_cell(
             egui::UiBuilder::new()
                 .max_rect(field)
                 .layout(Layout::left_to_right(Align::Center)),
-            |ui| cells::cell(ui, edit.id, edit.display, style, edit.name, parse),
+            |ui| cells::cell(ui, doc, edit, style),
         )
         .inner;
     if let Some(e) = &out.error {

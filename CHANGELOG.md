@@ -114,6 +114,20 @@ From 2.0.0 on, Prismatic checks for updates on its own.
   it didn't make.
 - Damaged saves of these engines could use up all memory; now they give an
   error.
+- Text you are typing is kept when you scroll away, close the window, reload or
+  switch saves. Text that can't be used counts as an unsaved change, and the app
+  says what is wrong with it.
+- Prismatic asks before saving over a file that the game changed since you opened
+  it, and switching saves while one is being written no longer mixes them up.
+- Text that looks like a number stays text when you edit it in the raw data.
+- Database backups include changes that SQLite keeps in its WAL file, and
+  database edits are saved completely or not at all.
+- Japanese, Chinese and Korean text is shown, with your system's fonts.
+- Large saves, long lists of changes and long values are much faster.
+- Opening a folder without a supported engine keeps the open game open.
+- The deep folder scan stops when you cancel it and doesn't follow links.
+- A preferences file that can't be read is no longer overwritten.
+- Crashes are recorded in `crash.log` in the settings folder. Nothing is sent.
 
 ### Removed
 

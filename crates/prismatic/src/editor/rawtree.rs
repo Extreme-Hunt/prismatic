@@ -398,6 +398,10 @@ pub fn expand_all(root: &Value, base: &str, filters: &Filters, max_rows: usize) 
 /// with all its ancestors, for the modified bar.
 pub fn changed_pointers(old: Option<&Value>, new: Option<&Value>, base: &str) -> HashSet<String> {
     fn walk(a: Option<&Value>, b: Option<&Value>, p: &str, out: &mut HashSet<String>) -> bool {
+        // Most of a save is the same; only build pointers where it isn't.
+        if a == b {
+            return false;
+        }
         let differs = match (a, b) {
             (Some(Value::Object(x)), Some(Value::Object(y))) => {
                 let mut any = false;
@@ -469,6 +473,19 @@ pub fn edit_text(value: &Value) -> String {
 /// text as a string.
 pub fn parse_edit(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string()))
+}
+
+/// The value of a field that held `original` and now reads `text`. Text stays
+/// text, also when it looks like a number: a game that stored `"100"` expects
+/// to read text back.
+pub fn edited(original: &Value, text: &str) -> Value {
+    if text == edit_text(original) {
+        original.clone()
+    } else if original.is_string() {
+        Value::String(text.to_string())
+    } else {
+        parse_edit(text)
+    }
 }
 
 /// The matching row after (or before) the cursor, wrapping around.
@@ -673,6 +690,12 @@ mod tests {
         assert_eq!(parse_edit("true"), json!(true));
         assert_eq!(parse_edit("\"quoted\""), json!("quoted"));
         assert_eq!(parse_edit("plain words"), json!("plain words"));
+        // Text that looks like something else keeps its type.
+        assert_eq!(edited(&json!("100"), "100"), json!("100"));
+        assert_eq!(edited(&json!("100"), "200"), json!("200"));
+        assert_eq!(edited(&json!("true"), "false"), json!("false"));
+        assert_eq!(edited(&json!(1), "2"), json!(2));
+        assert_eq!(edited(&json!(null), "2"), json!(2));
         assert_eq!(edit_text(&json!("text")), "text");
         assert_eq!(edit_text(&json!(1.5)), "1.5");
         assert_eq!(edit_text(&Value::Null), "null");

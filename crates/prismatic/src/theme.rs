@@ -57,6 +57,8 @@ pub struct Palette {
     pub focus: Color32,
     /// Background of selected rows and selected text.
     pub selection_tint: Color32,
+    /// Fill behind a search match in the raw tree.
+    pub match_tint: Color32,
     /// What a changed value was ("was 14").
     pub modified: Color32,
     /// Fill of a changed cell.
@@ -97,6 +99,7 @@ impl Palette {
                 on_accent: Color32::WHITE,
                 focus: hex(0xb8aeff),
                 selection_tint: Color32::TRANSPARENT,
+                match_tint: Color32::TRANSPARENT,
                 modified: hex(0xd9bd6a),
                 modified_tint: hex(0x4b3b0a),
                 modified_ink: hex(0xffe9a8),
@@ -122,6 +125,7 @@ impl Palette {
                 on_accent: Color32::WHITE,
                 focus: hex(0x5040c8),
                 selection_tint: Color32::TRANSPARENT,
+                match_tint: Color32::TRANSPARENT,
                 modified: hex(0x6a5000),
                 modified_tint: hex(0xffe59a),
                 modified_ink: hex(0x2b2000),
@@ -139,15 +143,35 @@ impl Palette {
             p.accent = accent;
         }
         (p.accent, p.on_accent) = accent_with_text(p.accent);
-        p.selection_tint = match mode {
-            ThemeMode::Dark => mix(p.accent, p.canvas, 0.27),
-            ThemeMode::Light => mix(p.accent, p.canvas, 0.14),
+        let share = match mode {
+            ThemeMode::Dark => 0.27,
+            ThemeMode::Light => 0.14,
+        };
+        p.selection_tint = {
+            let mut texts = p.value_texts().to_vec();
+            texts.push(p.faint);
+            tint(p.accent, p.canvas, share, &texts)
         };
         if custom.is_some() {
             let surfaces = [p.canvas, p.panel, p.raised, p.hover, p.selection_tint];
             p.focus = readable_on(p.accent, &surfaces, mode);
         }
+        p.match_tint = tint(p.focus, p.canvas, 0.3, &p.value_texts());
         p
+    }
+
+    /// The colours of names and values in rows, which may be selected or
+    /// hold a search match.
+    fn value_texts(&self) -> [Color32; 7] {
+        [
+            self.text,
+            self.text_secondary,
+            self.danger,
+            self.success,
+            self.json_string,
+            self.json_number,
+            self.modified,
+        ]
     }
 
     /// The egui style for this palette, built on `base`.
@@ -353,6 +377,20 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()))
 }
 
+/// `color` blended into `base` by up to `share`, less where `texts` would
+/// fall under 4.5:1 on it (a white accent in the dark theme, say).
+fn tint(color: Color32, base: Color32, share: f32, texts: &[Color32]) -> Color32 {
+    (0..=20)
+        .rev()
+        .map(|step| mix(color, base, share * step as f32 / 20.0))
+        .find(|&fill| {
+            texts
+                .iter()
+                .all(|&t| contrast_ratio(t, fill) >= TEXT_CONTRAST)
+        })
+        .unwrap_or(base)
+}
+
 /// `color`, lightened (dark theme) or darkened (light theme) just enough to
 /// reach 4.5:1 against every surface in `backgrounds`.
 pub fn readable_on(color: Color32, backgrounds: &[Color32], mode: ThemeMode) -> Color32 {
@@ -417,6 +455,27 @@ mod tests {
             }
             for text in [p.text, p.text_secondary, p.focus] {
                 at_least(text, p.selection_tint, TEXT_CONTRAST);
+            }
+        }
+    }
+
+    #[test]
+    fn row_text_is_readable_on_selected_rows_and_matches() {
+        let custom = [
+            "#ffffff", "#000000", "#ffff00", "#00ff00", "#00ffff", "#ffe0f0", "#3b3b98",
+        ];
+        let accents = ACCENT_PRESETS.iter().map(|(_, hex)| *hex).chain(custom);
+        for accent in accents {
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                let p = Palette::new(mode, accent);
+                assert_ne!(p.match_tint, p.canvas, "{accent} {mode:?}: it still shows");
+                for bg in [p.selection_tint, p.match_tint] {
+                    for text in p.value_texts() {
+                        at_least(text, bg, TEXT_CONTRAST);
+                    }
+                }
+                at_least(p.faint, p.selection_tint, TEXT_CONTRAST);
+                at_least(p.modified_ink, p.match_tint, TEXT_CONTRAST);
             }
         }
     }

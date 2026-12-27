@@ -5,7 +5,7 @@
 
 use super::batch_bar::{self, BarState, BatchAction};
 use super::cells::{self, CellStyle};
-use super::sheet::{self, Edit};
+use super::sheet::{self, Edit, Input};
 use super::Out;
 use crate::editor::batch::{self, PartyAction};
 use crate::editor::model::{Address, Document, EditCommand};
@@ -163,7 +163,7 @@ pub fn ui(
     }
 
     let bar = sheet::heading(ui, "Party", |ui| {
-        ui.add_enabled_ui(editable, |ui| gold(ui, &p, doc, &mut out.edits));
+        gold(ui, &p, doc, editable, &mut out.edits);
         ui.add_space(8.0);
         let visible = shown
             .iter()
@@ -205,17 +205,16 @@ pub fn ui(
     }
     let empty_names = NameMap::default();
     let names = doc.names().unwrap_or(&empty_names);
-    ui.add_enabled_ui(editable, |ui| {
-        Grid {
-            p: &p,
-            doc,
-            names,
-            total: party.len(),
-            shown: &shown,
-            lines: lines(&shown),
-        }
-        .ui(ui, &mut state.selected, &mut out.edits)
-    });
+    Grid {
+        p: &p,
+        doc,
+        names,
+        editable,
+        total: party.len(),
+        shown: &shown,
+        lines: lines(&shown),
+    }
+    .ui(ui, &mut state.selected, &mut out.edits);
 }
 
 fn apply_batch(doc: &Document, state: &mut State, action: usize, value: &str, out: &mut Out) {
@@ -241,7 +240,7 @@ fn apply_batch(doc: &Document, state: &mut State, action: usize, value: &str, ou
 }
 
 /// The money field next to the heading.
-fn gold(ui: &mut Ui, p: &Palette, doc: &Document, edits: &mut Vec<EditCommand>) {
+fn gold(ui: &mut Ui, p: &Palette, doc: &Document, editable: bool, edits: &mut Vec<EditCommand>) {
     let (Some(currency), Some(ptr)) = (&doc.data().currency, doc.pointer_for(Address::Gold)) else {
         return;
     };
@@ -251,23 +250,26 @@ fn gold(ui: &mut Ui, p: &Palette, doc: &Document, edits: &mut Vec<EditCommand>) 
         currency.label.as_str()
     };
     ui.label(RichText::new(label).color(p.text));
-    let old = cells::old_text(doc, &ptr);
-    let changed = old.is_some();
+    let changed = doc.differs(&ptr);
     let size = egui::vec2(if changed { 196.0 } else { 118.0 }, 32.0);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let id = Id::unique("gold");
-    let cell = sheet::edit_cell(
-        ui,
-        rect,
-        Edit {
-            id,
-            display: &cells::group(currency.amount),
-            name: label,
-            style: CellStyle::number(0.0),
-            old,
+    let edit = Edit {
+        id: Id::unique("gold"),
+        pointer: &ptr,
+        display: &cells::group(currency.amount),
+        name: label,
+        label,
+        style: CellStyle::number(0.0),
+        input: Input::Whole {
+            min: 0,
+            max: 999_999_999_999,
         },
-        &|t| cells::parse_int(t, 0, 999_999_999_999),
-    );
+    };
+    if !editable {
+        sheet::read_only_cell(ui, rect, &edit);
+        return;
+    }
+    let cell = sheet::edit_cell(ui, rect, doc, &edit);
     if changed {
         ui.painter().hline(
             rect.x_range(),
@@ -282,15 +284,14 @@ fn gold(ui: &mut Ui, p: &Palette, doc: &Document, edits: &mut Vec<EditCommand>) 
             egui::StrokeKind::Inside,
         );
     }
-    if let Some(v) = cell.committed {
-        edits.extend(doc.command(&ptr, v, label));
-    }
+    edits.extend(cell.committed);
 }
 
 struct Grid<'a> {
     p: &'a Palette,
     doc: &'a Document,
     names: &'a NameMap,
+    editable: bool,
     total: usize,
     shown: &'a [&'a Character],
     lines: Vec<Line>,
@@ -382,7 +383,6 @@ impl Grid<'_> {
         rect: Rect,
         edits: &mut Vec<EditCommand>,
     ) {
-        let whole = |min, max| move |t: &str| cells::parse_int(t, min, max);
         match line {
             Line::Group(_) => {}
             Line::Level => self.value(
@@ -391,7 +391,7 @@ impl Grid<'_> {
                 rect,
                 ("level", "Level"),
                 &cells::group(i64::from(c.level)),
-                &whole(1, 9999),
+                Input::Whole { min: 1, max: 9999 },
                 edits,
             ),
             Line::Exp => self.value(
@@ -400,7 +400,10 @@ impl Grid<'_> {
                 rect,
                 ("exp", "EXP"),
                 &cells::grouped(c.exp as f64),
-                &whole(0, 999_999_999_999),
+                Input::Whole {
+                    min: 0,
+                    max: 999_999_999_999,
+                },
                 edits,
             ),
             Line::Stat { key, .. } => {
@@ -411,7 +414,7 @@ impl Grid<'_> {
                         rect,
                         (&format!("stats/{i}/current"), &stat.label),
                         &cells::grouped(stat.current),
-                        &cells::parse_float,
+                        Input::Number,
                         edits,
                     );
                 }
@@ -433,7 +436,7 @@ impl Grid<'_> {
         rect: Rect,
         (key, label): (&str, &str),
         display: &str,
-        parse: &dyn Fn(&str) -> Result<Value, String>,
+        input: Input,
         edits: &mut Vec<EditCommand>,
     ) {
         let Some(base) = self.doc.pointer_for(Address::Character(c.id)) else {
@@ -441,20 +444,24 @@ impl Grid<'_> {
         };
         let ptr = format!("{base}/{key}");
         let name = format!("{}, {label}", c.name);
-        let cell = sheet::edit_cell(
-            ui,
-            rect,
-            Edit {
-                id: Id::unique(("char", c.id, key)),
-                display,
-                name: &name,
-                style: CellStyle::number(0.0),
-                old: cells::old_text(self.doc, &ptr),
-            },
-            parse,
-        );
-        if let Some(v) = cell.committed {
-            edits.extend(self.doc.command(&ptr, v, &name));
+        let edit = Edit {
+            id: Id::unique(("char", c.id, key)),
+            pointer: &ptr,
+            display,
+            name: &name,
+            label: &name,
+            style: CellStyle::number(0.0),
+            input,
+        };
+        self.edit(ui, rect, &edit, edits);
+    }
+
+    /// The value's field, or the value alone if it can't be saved.
+    fn edit(&self, ui: &mut Ui, rect: Rect, edit: &Edit<'_>, edits: &mut Vec<EditCommand>) {
+        if self.editable {
+            edits.extend(sheet::edit_cell(ui, rect, self.doc, edit).committed);
+        } else {
+            sheet::read_only_cell(ui, rect, edit);
         }
     }
 
@@ -477,28 +484,35 @@ impl Grid<'_> {
             _ => &self.names.armors,
         };
         if list.is_empty() {
-            let cell = sheet::edit_cell(
-                ui,
-                rect,
-                Edit {
-                    id: Id::unique(("equip", c.id, i)),
-                    display: &slot.item_id.unwrap_or(0).to_string(),
-                    name: &format!("{label} item number, 0 for none"),
-                    style: CellStyle::number(0.0),
-                    old: cells::old_text(self.doc, &ptr),
-                },
-                &|t| cells::parse_int(t, 0, 99_999),
-            );
-            if let Some(v) = cell.committed {
-                let v = if v == 0 { Value::Null } else { v };
-                edits.extend(self.doc.command(&ptr, v, &label));
-            }
+            let edit = Edit {
+                id: Id::unique(("equip", c.id, i)),
+                pointer: &ptr,
+                display: &slot.item_id.unwrap_or(0).to_string(),
+                name: &format!("{label} item number, 0 for none"),
+                label: &label,
+                style: CellStyle::number(0.0),
+                input: Input::ItemOrNone { max: 99_999 },
+            };
+            self.edit(ui, rect, &edit, edits);
             return;
         }
         let item = |id: Option<u32>| match id {
             None => "None".to_string(),
             Some(id) => list.get(&id).cloned().unwrap_or_else(|| format!("#{id}")),
         };
+        if !self.editable {
+            let edit = Edit {
+                id: Id::unique(("equip", c.id, i)),
+                pointer: &ptr,
+                display: &item(slot.item_id),
+                name: &label,
+                label: &label,
+                style: CellStyle::text(0.0),
+                input: Input::ItemOrNone { max: 99_999 },
+            };
+            sheet::read_only_cell(ui, rect, &edit);
+            return;
+        }
         let mut left = rect.left();
         let changed = self.doc.differs(&ptr);
         if changed {
@@ -595,7 +609,7 @@ impl Grid<'_> {
                 .max_rect(corner)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                let all = self.shown.iter().all(|c| selected.contains(&c.id));
+                let all = batch_bar::all_selected(selected, self.shown.iter().map(|c| c.id));
                 let mut on = all;
                 let count = match (self.shown.len(), self.total) {
                     (1, 1) => "1 character".to_string(),
@@ -603,6 +617,10 @@ impl Grid<'_> {
                     (n, total) => format!("{n} of {total} characters"),
                 };
                 ui.add_space(2.0);
+                if !self.editable {
+                    ui.label(RichText::new(count).color(p.text));
+                    return;
+                }
                 if widgets::checkbox(ui, &mut on, &count)
                     .accessible_name(format!("Select {count}"))
                     .changed()
@@ -655,9 +673,10 @@ impl Grid<'_> {
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
                 let mut now = on;
-                if widgets::checkbox(ui, &mut now, "")
-                    .accessible_name(format!("Select {}", c.name))
-                    .changed()
+                if self.editable
+                    && widgets::checkbox(ui, &mut now, "")
+                        .accessible_name(format!("Select {}", c.name))
+                        .changed()
                     && !selected.remove(&c.id)
                 {
                     selected.insert(c.id);
@@ -687,27 +706,16 @@ impl Grid<'_> {
                     return;
                 };
                 let label = format!("{}, Name", c.name);
-                let cell = sheet::edit_cell(
-                    ui,
-                    name,
-                    Edit {
-                        id: Id::unique(("char", c.id, "name")),
-                        display: &c.name,
-                        name: &label,
-                        style: CellStyle::text(0.0).strong(),
-                        old: cells::old_text(self.doc, &ptr),
-                    },
-                    &|t| {
-                        if t.is_empty() {
-                            Err("Enter a name.".into())
-                        } else {
-                            Ok(Value::String(t.to_string()))
-                        }
-                    },
-                );
-                if let Some(v) = cell.committed {
-                    edits.extend(self.doc.command(&ptr, v, &label));
-                }
+                let edit = Edit {
+                    id: Id::unique(("char", c.id, "name")),
+                    pointer: &ptr,
+                    display: &c.name,
+                    name: &label,
+                    label: &label,
+                    style: CellStyle::text(0.0).strong(),
+                    input: Input::Name,
+                };
+                self.edit(ui, name, &edit, edits);
             },
         );
     }

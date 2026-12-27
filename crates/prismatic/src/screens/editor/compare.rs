@@ -93,7 +93,7 @@ impl ComparePage {
             return;
         }
         let (plugin, dir, path) = (Arc::clone(plugin), game_dir.to_path_buf(), key.0.clone());
-        let open = doc.data().clone();
+        let open = doc.save_data();
         self.key = Some(key);
         self.task = Some(tasks::spawn(ctx, "compare", move |_| {
             let theirs = plugin

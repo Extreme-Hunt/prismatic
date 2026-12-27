@@ -31,6 +31,39 @@ pub fn write_with_backup(
     Ok(backup)
 }
 
+/// What [`write_if_unchanged`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Written {
+    /// The save was written. The fingerprint is that of the new file, `None`
+    /// if it couldn't be read back.
+    Saved {
+        backup: PathBuf,
+        fingerprint: Option<u64>,
+    },
+    /// Something else wrote to the save since it was read. Nothing was
+    /// written and no backup was made.
+    ChangedOnDisk,
+}
+
+/// [`write_with_backup`], but only if the file still has the fingerprint
+/// ([`crate::file::fingerprint`]) it had when it was read. `None` writes
+/// whatever is there.
+pub fn write_if_unchanged(
+    engine: &dyn EnginePlugin,
+    save_path: &Path,
+    data: &SaveData,
+    read: Option<u64>,
+) -> Result<Written> {
+    if read.is_some_and(|read| crate::file::fingerprint(save_path).is_ok_and(|now| now != read)) {
+        return Ok(Written::ChangedOnDisk);
+    }
+    let backup = write_with_backup(engine, save_path, data)?;
+    Ok(Written::Saved {
+        backup,
+        fingerprint: crate::file::fingerprint(save_path).ok(),
+    })
+}
+
 pub struct Session {
     registry: EngineRegistry,
     engine: Option<Arc<dyn EnginePlugin>>,
@@ -185,6 +218,41 @@ mod tests {
             session.set_game("no-such-engine", "."),
             Err(CoreError::UnknownEngine(_))
         ));
+    }
+
+    #[test]
+    fn a_save_the_game_wrote_since_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("prismatic_changed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("slot1.json");
+        std::fs::write(&save, r#"{"gold": 10}"#).unwrap();
+        let mut session = Session::default();
+        session.set_game("unity", &dir).unwrap();
+        let engine = session.engine().unwrap().clone();
+        let read = crate::file::fingerprint(&save).unwrap();
+        let mut data = session.load_save(&save).unwrap();
+        data.raw["gold"] = serde_json::json!(99);
+
+        let progress = r#"{"gold": 10, "chapter": 2}"#;
+        std::fs::write(&save, progress).unwrap();
+        let write = |read| write_if_unchanged(engine.as_ref(), &save, &data, read).unwrap();
+        assert_eq!(write(Some(read)), Written::ChangedOnDisk);
+        assert_eq!(std::fs::read_to_string(&save).unwrap(), progress);
+        assert!(BackupManager::list_backups(&save).unwrap().is_empty());
+
+        // Overwriting on purpose keeps the game's version as a backup, and
+        // the next save knows the file as it is now.
+        let Written::Saved {
+            backup,
+            fingerprint,
+        } = write(None)
+        else {
+            panic!("not written");
+        };
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), progress);
+        assert!(matches!(write(fingerprint), Written::Saved { .. }));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

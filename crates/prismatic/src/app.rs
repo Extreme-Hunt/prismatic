@@ -89,6 +89,8 @@ pub struct App {
     keymap: Keymap,
     /// Set by [`AppAction::Quit`]: the next close request goes through.
     allow_close: bool,
+    /// The dialog asking about unsaved edits before quitting.
+    quit_prompt: Option<u64>,
     updates: UpdateFlow,
     setup_done: bool,
     /// The font choices the installed fonts were built for.
@@ -135,6 +137,7 @@ impl App {
             focus_ring: FocusRing::default(),
             keymap: Keymap::from_prefs(&loaded_keys),
             allow_close: false,
+            quit_prompt: None,
             updates: UpdateFlow::default(),
             setup_done: false,
             fonts_for: (String::new(), String::new()),
@@ -191,6 +194,13 @@ impl App {
 
     fn unsaved(&self) -> usize {
         self.editor().map_or(0, EditorScreen::unsaved_count)
+    }
+
+    /// Put text still being typed into the open save.
+    fn commit_typing(&mut self, ctx: &egui::Context) {
+        if let Screen::Editor(editor) = &mut self.screen {
+            editor.commit_typing(ctx, &mut self.notify);
+        }
     }
 
     /// Install fonts, theme and image loaders. Returns false if it was
@@ -278,17 +288,35 @@ impl App {
         }
 
         let mut actions = Vec::new();
-        // Quitting closes the window, which asks about unsaved edits. The app
-        // menu, whose Quit wouldn't, is off (main.rs).
+        // Closing the window asks about unsaved edits, so quitting does that.
+        // The app menu, whose Quit wouldn't, is off (main.rs), so its other
+        // window shortcuts are handled here too.
         #[cfg(target_os = "macos")]
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        // Closing the window with unsaved edits asks first.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.unsaved() > 0
         {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            actions.push(AppAction::Quit);
+            let (close, minimize) = ctx.input_mut(|i| {
+                let mut pressed = |key| i.consume_key(egui::Modifiers::COMMAND, key);
+                (
+                    pressed(egui::Key::Q) | pressed(egui::Key::W),
+                    pressed(egui::Key::M),
+                )
+            });
+            if close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            if minimize {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+        }
+        // Closing the window with unsaved edits asks first, once.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            self.commit_typing(&ctx);
+            if self.unsaved() > 0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                let asking = self.quit_prompt.is_some_and(|d| self.dialogs.is_open(d));
+                if !asking {
+                    actions.push(AppAction::Quit);
+                }
+            }
         }
         if self.dialogs.is_empty() {
             self.shortcuts(&ctx, &mut actions);
@@ -410,7 +438,15 @@ impl App {
         match polled.result {
             Some(Detected::Cancelled) => {}
             Some(Detected::Unknown(dir)) => {
-                self.screen = Screen::Start;
+                // The open game stays open; leaving it is the user's choice
+                // and asks about unsaved edits.
+                if self.editor().is_some() {
+                    self.notify.error_with_action(
+                        format!("No supported engine found in {}.", dir.display()),
+                        "Choose the engine",
+                        AppAction::GoToStart,
+                    );
+                }
                 self.start.notice = Some(Notice::NotDetected(dir));
             }
             Some(Detected::Engine {
@@ -438,6 +474,9 @@ impl App {
     /// Apply one action. Returns follow-up actions and whether text-field
     /// drafts should be dropped.
     fn apply(&mut self, ctx: &egui::Context, action: AppAction) -> (Vec<AppAction>, bool) {
+        if leaves_or_writes(&action) {
+            self.commit_typing(ctx);
+        }
         if self.guard(ctx, &action) {
             return (Vec::new(), false);
         }
@@ -526,7 +565,10 @@ impl App {
                 _ => return false,
             }
         };
-        self.dialogs.push(ctx, Box::new(dialog), None);
+        let serial = self.dialogs.push(ctx, Box::new(dialog), None);
+        if *action == AppAction::Quit {
+            self.quit_prompt = Some(serial);
+        }
         true
     }
 
@@ -724,8 +766,72 @@ impl App {
     }
 }
 
+/// Whether `action` writes the open save or may leave it, so text still
+/// being typed has to be put into it first.
+fn leaves_or_writes(action: &AppAction) -> bool {
+    match action {
+        AppAction::GoToStart
+        | AppAction::OpenGame { .. }
+        | AppAction::OpenRecent { .. }
+        | AppAction::Quit
+        | AppAction::InstallUpdate => true,
+        AppAction::Editor(action) => matches!(
+            action,
+            EditorAction::SelectSave(_)
+                | EditorAction::Save
+                | EditorAction::Overwrite(_)
+                | EditorAction::SaveThen(_)
+                | EditorAction::Reload
+        ),
+        _ => false,
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notify::ToastKind;
+
+    #[test]
+    fn a_folder_without_an_engine_leaves_the_open_game_alone() {
+        let dir = std::env::temp_dir().join(format!("prismatic_unknown_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = egui_kittest::Harness::builder().build_ui_state(
+            |ui, app: &mut App| app.frame(ui),
+            App::with_prefs(Prefs::default()),
+        );
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        // The native folder dialog can't run here, only what follows it.
+        let detected = |h: &mut egui_kittest::Harness<'_, App>| {
+            let folder = PathBuf::from("holiday photos");
+            let task = tasks::spawn(&ctx, "test-detect", |_| Detected::Unknown(folder));
+            h.state_mut().detect = Some(task);
+            for _ in 0..200 {
+                h.step();
+                if h.state().detect.is_none() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the folder check never finished");
+        };
+        detected(&mut h);
+        assert!(h.state().start.notice.is_some(), "the start screen says so");
+        assert!(h.state().notify.toasts().is_empty());
+
+        h.state_mut().open_game(&ctx, "rpg-maker-mv", dir.clone());
+        detected(&mut h);
+        assert!(h.state().editor().is_some(), "the game is still open");
+        let toast = &h.state().notify.toasts()[0];
+        assert_eq!(toast.kind, ToastKind::Error);
+        assert!(toast.message.contains("holiday photos"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -1,9 +1,10 @@
 //! The bottom bar: how many unsaved changes there are, each as a chip
 //! ("Gold 1,500 → 99,999") with its own undo, then Discard all and Save.
 //! Chips that don't fit are in the list behind "N more". The rest of the
-//! bar says what happened last ("Saved 14:20 …").
+//! bar says what happened last ("Saved 14:20 …"). Typed text that was
+//! refused has a chip too, on red, so it isn't mistaken for saved.
 
-use super::cells;
+use super::cells::{self, Refused};
 use crate::actions::{AppAction, EditorAction};
 use crate::editor::humanize::{change_value, truncate};
 use crate::editor::model::{Document, PendingChange};
@@ -25,6 +26,8 @@ pub struct Change {
     pub label: String,
     pub old: String,
     pub new: String,
+    /// Why `new` can't be used, when it is typed text that was refused.
+    pub problem: Option<String>,
     /// What takes it back.
     pub undo: EditorAction,
 }
@@ -44,14 +47,32 @@ impl Change {
         };
         Self {
             label: change.label.clone(),
-            old: text(doc.original_tree(), change.original.as_ref()),
-            new: text(doc.tree(), change.current.as_ref()),
+            old: text(doc.original_sections(), change.original.as_ref()),
+            new: text(doc.sections(), change.current.as_ref()),
+            problem: None,
             undo: EditorAction::UndoOne(change.pointer.clone()),
         }
     }
 
+    /// Typed text that isn't in the save because it can't be used.
+    pub fn refused(r: &Refused) -> Self {
+        Self {
+            label: r.label.clone(),
+            old: String::new(),
+            new: r.text.clone(),
+            problem: Some(r.error.clone()),
+            undo: EditorAction::UndoOne(r.pointer.clone()),
+        }
+    }
+
     fn full(&self) -> String {
-        format!("{}: {} → {}", self.label, self.old, self.new)
+        match &self.problem {
+            Some(e) => format!(
+                "{}: \u{201c}{}\u{201d} can't be used. {e}",
+                self.label, self.new
+            ),
+            None => format!("{}: {} → {}", self.label, self.old, self.new),
+        }
     }
 }
 
@@ -239,6 +260,12 @@ fn chip_text(p: &Palette, c: &Change) -> egui::text::LayoutJob {
     let sans = FontId::proportional(14.0);
     let mono = FontId::monospace(13.0);
     let strong = FontId::new(13.0, crate::fonts::mono_semibold());
+    if c.problem.is_some() {
+        job.append(&one_line(&c.label, 32), 0.0, format(sans.clone(), p.text));
+        job.append(&one_line(&c.new, 18), 8.0, format(strong, p.danger));
+        job.append("can't be used", 8.0, format(sans, p.text));
+        return job;
+    }
     job.append(&one_line(&c.label, 32), 0.0, format(sans, p.modified_ink));
     job.append(&one_line(&c.old, 18), 8.0, format(mono.clone(), p.modified));
     job.append("→", 6.0, format(mono, p.modified_ink));
@@ -258,12 +285,16 @@ fn chip(
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, c.full()));
     response.on_hover_text(c.full());
-    ui.painter().rect_filled(rect, RADIUS, p.modified_tint);
+    let (fill, ink) = match c.problem {
+        Some(_) => (p.danger_tint, p.text),
+        None => (p.modified_tint, p.modified_ink),
+    };
+    ui.painter().rect_filled(rect, RADIUS, fill);
     let at = egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, p.modified_ink);
+    ui.painter().galley(at, galley, ink);
     let button = egui::Rect::from_min_max(egui::pos2(rect.right() - CHIP_H, rect.top()), rect.max);
     ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
-        undo(ui, c, p.modified_ink).clicked()
+        undo(ui, c, ink).clicked()
     })
     .inner
 }

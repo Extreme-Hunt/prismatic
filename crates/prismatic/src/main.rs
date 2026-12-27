@@ -14,6 +14,10 @@ fn main() -> eframe::Result {
         );
         return Ok(());
     }
+    let config = prismatic::prefs::PrefsStore::platform().path();
+    if let Some(dir) = config.as_deref().and_then(std::path::Path::parent) {
+        prismatic::crash::install_hook(dir.to_path_buf());
+    }
     let icon = eframe::icon_data::from_png_bytes(prismatic::assets::APP_ICON_PNG)
         .expect("the bundled app icon is a valid PNG");
     let options = eframe::NativeOptions {
@@ -24,7 +28,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([900.0, 600.0])
             .with_icon(icon),
         // The default app menu's Quit would lose unsaved edits without asking;
-        // app.rs handles Cmd+Q.
+        // app.rs handles Cmd+Q, Cmd+W and Cmd+M.
         #[cfg(target_os = "macos")]
         event_loop_builder: Some(Box::new(|builder| {
             use winit::platform::macos::EventLoopBuilderExtMacOS;

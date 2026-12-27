@@ -64,6 +64,20 @@ pub fn toggle_all(selected: &mut HashSet<u32>, shown: impl IntoIterator<Item = u
     }
 }
 
+/// How many of the entries shown are selected. Long lists ask every frame,
+/// so nothing selected answers at once.
+pub fn selected_among(selected: &HashSet<u32>, shown: impl Iterator<Item = u32>) -> usize {
+    if selected.is_empty() {
+        return 0;
+    }
+    shown.filter(|id| selected.contains(id)).count()
+}
+
+/// Whether every entry shown is selected.
+pub fn all_selected(selected: &HashSet<u32>, mut shown: impl Iterator<Item = u32>) -> bool {
+    !selected.is_empty() && shown.all(|id| selected.contains(&id))
+}
+
 /// About the most room the bar needs on one line.
 const BAR_WIDTH: f32 = 700.0;
 

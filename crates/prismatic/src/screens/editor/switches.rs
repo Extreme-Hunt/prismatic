@@ -2,8 +2,8 @@
 //! OFF in words.
 
 use super::batch_bar::{self, BarState, BatchAction};
-use super::cells;
-use super::sheet;
+use super::cells::{self, Cached, CellStyle};
+use super::sheet::{self, Edit, Input};
 use super::Out;
 use crate::editor::batch::{self, SwitchAction};
 use crate::editor::model::{Address, Document};
@@ -31,6 +31,9 @@ pub struct State {
     /// Batch selection by switch id.
     selected: HashSet<u32>,
     bar: BarState,
+    /// Positions of the switches shown, by document revision, filter and
+    /// query (trimmed, in lower case).
+    shown: Cached<(u64, Filter, String), Vec<usize>>,
 }
 
 const ACTIONS: [BatchAction; 3] = [
@@ -46,19 +49,19 @@ pub fn display_name(s: &Switch) -> String {
     }
 }
 
+/// `query` is trimmed and in lower case.
 pub fn matches(s: &Switch, filter: Filter, query: &str) -> bool {
     let state_ok = match filter {
         Filter::All => true,
         Filter::On => s.value,
         Filter::Off => !s.value,
     };
-    let q = query.trim().to_lowercase();
     state_ok
-        && (q.is_empty()
-            || s.id.to_string().contains(&q)
+        && (query.is_empty()
+            || s.id.to_string().contains(query)
             || s.name
                 .as_deref()
-                .is_some_and(|n| n.to_lowercase().contains(&q)))
+                .is_some_and(|n| n.to_lowercase().contains(query)))
 }
 
 pub fn ui(
@@ -74,10 +77,13 @@ pub fn ui(
         return;
     };
     let editable = doc.scope().sections;
-    let shown: Vec<&Switch> = switches
-        .iter()
-        .filter(|s| matches(s, state.filter, query))
-        .collect();
+    let key = (doc.revision(), state.filter, query.trim().to_lowercase());
+    let shown = state.shown.get(key, |(_, filter, q)| {
+        (0..switches.len())
+            .filter(|&i| matches(&switches[i], *filter, q))
+            .collect()
+    });
+    let shown: Vec<&Switch> = shown.iter().map(|&i| &switches[i]).collect();
     let on = switches.iter().filter(|s| s.value).count();
     if toggle && editable {
         batch_bar::toggle_all(&mut state.selected, shown.iter().map(|s| s.id));
@@ -109,10 +115,7 @@ pub fn ui(
             cells::count_label(ui, shown.len(), switches.len());
         }
         ui.add_space(8.0);
-        let visible = shown
-            .iter()
-            .filter(|s| state.selected.contains(&s.id))
-            .count();
+        let visible = batch_bar::selected_among(&state.selected, shown.iter().map(|s| s.id));
         batch_bar::bar(
             ui,
             "switches",
@@ -166,31 +169,34 @@ pub fn ui(
     let selected = &mut state.selected;
     let edits = &mut out.edits;
     sheet::table(ui, MAX_WIDTH, |ui| {
-        if !editable {
-            ui.disable();
-        }
-        TableBuilder::new(ui)
+        let mut table = TableBuilder::new(ui)
             .id_salt("switches")
             .striped(false)
             .auto_shrink([false, true])
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::exact(44.0))
+            .cell_layout(Layout::left_to_right(Align::Center));
+        // Checkboxes only where there is something to change.
+        if editable {
+            table = table.column(Column::exact(44.0));
+        }
+        table
             .column(Column::exact(72.0))
             .column(Column::remainder().at_least(120.0).clip(true))
             .column(Column::exact(160.0))
             .header(sheet::HEAD_H, |mut h| {
-                h.col(|ui| {
-                    let all = shown.iter().all(|s| selected.contains(&s.id));
-                    if sheet::check_cell(ui, &p, all, "Select all switches shown") {
-                        for s in &shown {
-                            if all {
-                                selected.remove(&s.id);
-                            } else {
-                                selected.insert(s.id);
+                if editable {
+                    h.col(|ui| {
+                        let all = batch_bar::all_selected(selected, shown.iter().map(|s| s.id));
+                        if sheet::check_cell(ui, &p, all, "Select all switches shown") {
+                            for s in &shown {
+                                if all {
+                                    selected.remove(&s.id);
+                                } else {
+                                    selected.insert(s.id);
+                                }
                             }
                         }
-                    }
-                });
+                    });
+                }
                 h.col(|ui| sheet::head(ui, &p, "ID", true));
                 h.col(|ui| sheet::head(ui, &p, "Name", false));
                 h.col(|ui| sheet::head(ui, &p, "State", false));
@@ -201,13 +207,15 @@ pub fn ui(
                     let picked = selected.contains(&s.id);
                     row.set_selected(picked);
                     let label = display_name(s);
-                    row.col(|ui| {
-                        if sheet::check_cell(ui, &p, picked, &format!("Select {label}"))
-                            && !selected.remove(&s.id)
-                        {
-                            selected.insert(s.id);
-                        }
-                    });
+                    if editable {
+                        row.col(|ui| {
+                            if sheet::check_cell(ui, &p, picked, &format!("Select {label}"))
+                                && !selected.remove(&s.id)
+                            {
+                                selected.insert(s.id);
+                            }
+                        });
+                    }
                     row.col(|ui| sheet::id_cell(ui, &p, s.id));
                     row.col(|ui| {
                         sheet::name_cell(ui, &p, s.name.as_deref());
@@ -226,6 +234,19 @@ pub fn ui(
                         }
                         sheet::bottom_line(ui, &p, rect);
                         sheet::left_line(ui, &p, rect);
+                        if !editable {
+                            let edit = Edit {
+                                id: egui::Id::unique(("switch", s.id)),
+                                pointer: &ptr,
+                                display: if s.value { "ON" } else { "OFF" },
+                                name: &label,
+                                label: &label,
+                                style: CellStyle::text(0.0),
+                                input: Input::Variable,
+                            };
+                            sheet::read_only_cell(ui, rect, &edit);
+                            return;
+                        }
                         ui.add_space(12.0);
                         if on_off(ui, &p, s.value, &label).clicked() {
                             edits.extend(doc.command(&ptr, Value::Bool(!s.value), &label));

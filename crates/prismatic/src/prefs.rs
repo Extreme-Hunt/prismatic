@@ -6,8 +6,10 @@
 //! that isn't JSON at all is kept aside and replaced by defaults; it never
 //! stops the app from starting.
 
+use prismatic_core::{file, CoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -321,6 +323,9 @@ pub fn move_item<T>(list: &mut Vec<T>, from: usize, to: usize) -> bool {
 #[derive(Debug, Clone)]
 pub struct PrefsStore {
     dir: Option<PathBuf>,
+    /// The file is there but couldn't be read (or moved aside), so it isn't
+    /// replaced: the settings in it may be fine.
+    keep_file: Cell<bool>,
 }
 
 /// The result of loading: the preferences, and a message for the user if
@@ -335,17 +340,24 @@ impl PrefsStore {
     pub fn platform() -> Self {
         let dir = directories::ProjectDirs::from("com", "extremehunt", "prismatic")
             .map(|d| d.config_dir().to_path_buf());
-        Self { dir }
+        Self {
+            dir,
+            keep_file: Cell::new(false),
+        }
     }
 
     pub fn in_dir(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: Some(dir.into()),
+            keep_file: Cell::new(false),
         }
     }
 
     pub fn in_memory() -> Self {
-        Self { dir: None }
+        Self {
+            dir: None,
+            keep_file: Cell::new(false),
+        }
     }
 
     pub fn path(&self) -> Option<PathBuf> {
@@ -359,8 +371,10 @@ impl PrefsStore {
                 problem: None,
             };
         };
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
+        self.keep_file.set(false);
+        let text = match std::fs::read(&path) {
+            // Damaged text isn't valid JSON either.
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Loaded {
                     prefs: Prefs::default(),
@@ -368,12 +382,13 @@ impl PrefsStore {
                 }
             }
             Err(e) => {
+                self.keep_file.set(true);
                 return Loaded {
                     prefs: Prefs::default(),
                     problem: Some(format!(
-                        "Couldn't read your preferences ({e}), so default settings are in use."
+                        "Couldn't read your preferences ({e}), so default settings are in use. Changes to them aren't kept until Prismatic is restarted."
                     )),
-                }
+                };
             }
         };
         match Prefs::from_json(&text) {
@@ -389,8 +404,10 @@ impl PrefsStore {
                     Some(name) => format!(
                         "Your preferences file was damaged, so default settings are in use. The old file was kept as {name}."
                     ),
-                    None => "Your preferences file was damaged, so default settings are in use."
-                        .to_string(),
+                    None => {
+                        self.keep_file.set(true);
+                        "Your preferences file is damaged and couldn't be moved aside, so default settings are in use. Changes to them aren't kept.".to_string()
+                    }
                 };
                 Loaded {
                     prefs: Prefs::default(),
@@ -401,14 +418,16 @@ impl PrefsStore {
     }
 
     /// Write the preferences, replacing the file in one step.
-    pub fn save(&self, prefs: &Prefs) -> std::io::Result<()> {
+    pub fn save(&self, prefs: &Prefs) -> prismatic_core::Result<()> {
         let (Some(dir), Some(path)) = (self.dir.as_ref(), self.path()) else {
             return Ok(());
         };
-        std::fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!("{FILE_NAME}.tmp"));
-        std::fs::write(&tmp, prefs.to_json())?;
-        std::fs::rename(&tmp, &path)
+        if self.keep_file.get() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(dir)
+            .map_err(|e| CoreError::io("Failed to create", dir.as_path(), e))?;
+        file::replace(&path, prefs.to_json().as_bytes())
     }
 }
 
@@ -669,6 +688,24 @@ mod tests {
             std::fs::read_to_string(dir.join(CORRUPT_FILE_NAME)).unwrap(),
             "{ not json"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_replaced() {
+        let dir = temp_dir("unreadable");
+        // A folder in its place fails to read on every system.
+        std::fs::create_dir(dir.join(FILE_NAME)).unwrap();
+        let store = PrefsStore::in_dir(&dir);
+        let loaded = store.load();
+        assert!(loaded.problem.is_some());
+        store.save(&loaded.prefs).expect("no second message");
+        assert!(dir.join(FILE_NAME).is_dir());
+        // Readable again: saving works again.
+        std::fs::remove_dir(dir.join(FILE_NAME)).unwrap();
+        store.load();
+        store.save(&loaded.prefs).unwrap();
+        assert!(dir.join(FILE_NAME).is_file());
         std::fs::remove_dir_all(&dir).ok();
     }
 

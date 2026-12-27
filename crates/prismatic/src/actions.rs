@@ -67,6 +67,9 @@ pub enum EditorAction {
     Save,
     /// Save, then do the action if the save worked.
     SaveThen(Box<AppAction>),
+    /// Save over a file that something else changed since it was opened (already
+    /// confirmed), then do the action.
+    Overwrite(Option<Box<AppAction>>),
     /// Read the save from disk again and show what changed there.
     Reload,
     Undo,

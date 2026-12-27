@@ -33,7 +33,7 @@ use egui::{Align, Id, Key, Layout, Rect, RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use prismatic_core::engines::sqlite::TableMeta;
-use prismatic_core::sqlite_edit::{self, TableQueryResult};
+use prismatic_core::sqlite_edit::{self, CellChange, TableQueryResult};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -47,7 +47,7 @@ type PageKey = (String, usize, usize, u64);
 
 enum JobKind {
     Save {
-        count: usize,
+        changes: Vec<CellChange>,
         then: Option<AppAction>,
     },
     Insert {
@@ -65,10 +65,17 @@ struct Job {
 }
 
 struct Editing {
+    table: String,
     rowid: i64,
     column: String,
     text: String,
+    /// The value on disk.
+    original: Value,
+    /// Take focus when next drawn.
     focus: bool,
+    /// Drawn this frame. Once scrolled out of view it isn't, and nothing
+    /// would say that it lost focus.
+    drawn: bool,
 }
 
 /// A finished write, for the editor to report.
@@ -88,7 +95,8 @@ pub struct State {
     generation: u64,
     loading: Option<(PageKey, Task<Result<TableQueryResult, String>>)>,
     loaded: Option<(PageKey, TableQueryResult)>,
-    error: Option<String>,
+    /// The page that couldn't be read, and why.
+    error: Option<(PageKey, String)>,
     /// Row counts read since the save was parsed (after adds and deletes).
     counts: HashMap<String, i64>,
     editing: Option<Editing>,
@@ -190,6 +198,7 @@ impl State {
                 },
                 old: cell_text(original),
                 new: cell_text(new),
+                problem: None,
                 undo: EditorAction::UndoCell {
                     table: table.to_string(),
                     rowid,
@@ -203,6 +212,20 @@ impl State {
         self.pending.remove(table, rowid, column);
     }
 
+    /// Keep the text of the cell being edited, as leaving the cell would.
+    pub fn commit_editing(&mut self) {
+        if let Some(e) = self.editing.take() {
+            let new = parse_cell(&e.text, &e.original);
+            self.pending
+                .set(&e.table, e.rowid, &e.column, &e.original, new);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_cell(&mut self, table: &str, rowid: i64, column: &str, old: &Value, new: Value) {
+        self.pending.set(table, rowid, column, old, new);
+    }
+
     /// Drop the pending edits and read the page again.
     pub fn discard(&mut self) {
         self.pending.clear();
@@ -210,20 +233,24 @@ impl State {
         self.generation += 1;
     }
 
+    /// The database was read again, so the counts from before are old.
+    pub fn recount(&mut self) {
+        self.counts.clear();
+    }
+
     pub fn save(&mut self, ctx: &egui::Context, db: &Path, then: Option<AppAction>) -> bool {
         if self.job.is_some() || self.pending.is_empty() {
             return false;
         }
         let changes = self.pending.changes();
-        let count = changes.len();
-        let db = db.to_path_buf();
+        let (db, written) = (db.to_path_buf(), changes.clone());
         let task = tasks::spawn(ctx, "sqlite-save", move |_| {
-            sqlite_edit::update_rows(&db, &changes)
+            sqlite_edit::update_rows(&db, &written)
                 .map(|n| n as i64)
                 .map_err(|e| e.to_string())
         });
         self.job = Some(Job {
-            kind: JobKind::Save { count, then },
+            kind: JobKind::Save { changes, then },
             task,
         });
         true
@@ -275,8 +302,8 @@ impl State {
                         self.error = None;
                         self.loaded = Some((key, page));
                     }
-                    Some(Err(e)) => self.error = Some(e),
-                    None => self.error = Some("reading stopped unexpectedly".into()),
+                    Some(Err(e)) => self.error = Some((key, e)),
+                    None => self.error = Some((key, "reading stopped unexpectedly".into())),
                 }
             }
         }
@@ -296,12 +323,13 @@ impl State {
             }
         };
         Some(match (job.kind, result) {
-            (JobKind::Save { count, then }, Ok(_)) => {
-                self.pending.clear();
+            (JobKind::Save { changes, then }, Ok(_)) => {
+                // Not all of them: a cell may have been edited meanwhile.
+                self.pending.mark_saved(&changes);
                 Done {
                     message: Ok(format!(
                         "Saved {}. Backup kept in save_backups.",
-                        plural(count, "change", "changes")
+                        plural(changes.len(), "change", "changes")
                     )),
                     wrote: true,
                     then,
@@ -407,7 +435,7 @@ pub fn rail(
                 state.table = Some(t.name.clone());
                 state.page = 0;
                 state.selected.clear();
-                state.editing = None;
+                state.commit_editing();
             }
         }
     }
@@ -442,7 +470,8 @@ pub fn ui(
     // Read the page when the table, page, page size or data changed.
     let key: PageKey = (table.clone(), state.page, page_size, state.generation);
     let have = state.loaded.as_ref().is_some_and(|(k, _)| *k == key)
-        || state.loading.as_ref().is_some_and(|(k, _)| *k == key);
+        || state.loading.as_ref().is_some_and(|(k, _)| *k == key)
+        || state.error.as_ref().is_some_and(|(k, _)| *k == key);
     if !have {
         let (db2, t, offset) = (PathBuf::from(db), table.clone(), state.page * page_size);
         let task = tasks::spawn(ui.ctx(), "sqlite-page", move |_| {
@@ -537,7 +566,7 @@ pub fn ui(
                 .inner;
             if next.clicked() {
                 state.page += 1;
-                state.editing = None;
+                state.commit_editing();
             }
             let shown = page.as_ref().map_or(0, |pg| pg.rows.len());
             ui.label(
@@ -551,7 +580,7 @@ pub fn ui(
                 .inner;
             if prev.clicked() {
                 state.page -= 1;
-                state.editing = None;
+                state.commit_editing();
             }
             if state.loading.is_some() || state.job.is_some() {
                 ui.spinner();
@@ -559,7 +588,7 @@ pub fn ui(
         });
     });
 
-    if let Some(e) = &state.error {
+    if let Some((_, e)) = state.error.as_ref().filter(|(k, _)| *k == key) {
         ui.label(RichText::new(format!("Couldn't read {table}: {e}.")).color(p.danger));
         return;
     }
@@ -592,6 +621,9 @@ fn rows(ui: &mut Ui, p: &Palette, state: &mut State, table: &str, page: &TableQu
         })
         .collect();
     let scroll_to = state.scroll_to.take();
+    if let Some(e) = &mut state.editing {
+        e.drawn = false;
+    }
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     sheet::top_rule(ui, ui.available_width());
     egui::ScrollArea::horizontal()
@@ -682,6 +714,9 @@ fn rows(ui: &mut Ui, p: &Palette, state: &mut State, table: &str, page: &TableQu
                     });
                 });
         });
+    if state.editing.as_ref().is_some_and(|e| !e.drawn && !e.focus) {
+        state.commit_editing();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -715,6 +750,7 @@ fn cell(
         let Some(e) = state.editing.as_mut() else {
             return;
         };
+        e.drawn = true;
         let id = Id::unique(("sqlite_edit", table, rowid, column));
         let r = ui.put(
             inside,
@@ -909,10 +945,13 @@ fn cell(
     let enter = response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     if response.clicked() || enter {
         state.editing = Some(Editing {
+            table: table.to_string(),
             rowid,
             column: column.to_string(),
             text: edit_text(&value),
+            original: original.clone(),
             focus: true,
+            drawn: true,
         });
     }
 }

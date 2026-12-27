@@ -18,7 +18,7 @@ twofish = "0.8"
 lz-str = "0.2"
 zip = "9"
 uesave = "0.7"
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup", "serialize"] }
 quick-xml = { version = "0.43", features = ["serialize"] }
 dirs = "7"
 # Shift_JIS text in Wolf RPG Editor saves.

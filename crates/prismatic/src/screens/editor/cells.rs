@@ -2,12 +2,13 @@
 //! that keeps what was typed until it can be used, value parsers and the
 //! search-result empty state. [`super::sheet`] puts these fields in tables.
 
-use crate::editor::model::Document;
+use crate::editor::model::{Document, EditCommand};
 use crate::fonts::role;
 use crate::theme::palette;
 use crate::widgets;
 use egui::{Color32, Id, Margin, Response, RichText, Stroke, TextEdit, Ui};
 use serde_json::Value;
+use std::rc::Rc;
 
 /// Space between a field's edge and its text.
 pub const PAD: f32 = 10.0;
@@ -74,40 +75,179 @@ impl CellStyle {
     }
 }
 
-/// Text being typed into a cell, kept until it is committed or reverted.
-#[derive(Clone, Default)]
+/// What a cell accepts. Plain data rather than a closure, so typed text can
+/// be read after its cell is no longer drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Input {
+    /// A whole number in a range.
+    Whole { min: i64, max: i64 },
+    /// An item number; 0 is "none", stored as null.
+    ItemOrNone { max: i64 },
+    /// Any number.
+    Number,
+    /// A variable's value (see [`parse_variable`]).
+    Variable,
+    /// Text that can't be empty.
+    Name,
+}
+
+impl Input {
+    /// Read typed text, or say why it can't be used. `current` is the value
+    /// the save has now.
+    pub fn parse(self, text: &str, current: &Value) -> Result<Value, String> {
+        match self {
+            Self::Whole { min, max } => parse_int(text, min, max),
+            Self::ItemOrNone { max } => {
+                parse_int(text, 0, max).map(|v| if v == 0 { Value::Null } else { v })
+            }
+            Self::Number => parse_float(text),
+            Self::Variable => parse_variable(text, current),
+            Self::Name if text.is_empty() => Err("Enter a name.".into()),
+            Self::Name => Ok(Value::String(text.to_string())),
+        }
+    }
+}
+
+/// Text typed into a cell that isn't in the save (yet): still being typed,
+/// or refused. It knows where it belongs, so it can be committed without
+/// its cell, which isn't drawn once it is scrolled out of view.
+#[derive(Clone)]
 struct Draft {
     text: String,
     error: Option<String>,
+    pointer: String,
+    label: String,
+    input: Input,
+    /// The pass that last drew the cell.
+    drawn: u64,
+}
+
+/// Every draft, by the cell's id. There are only ever a few.
+#[derive(Clone, Default)]
+struct Drafts(Vec<(Id, Draft)>);
+
+fn drafts<R>(ctx: &egui::Context, f: impl FnOnce(&mut Vec<(Id, Draft)>) -> R) -> R {
+    let id = Id::unique("cell_drafts");
+    ctx.data_mut(|d| f(&mut d.get_temp_mut_or_default::<Drafts>(id).0))
+}
+
+fn draft_of(ctx: &egui::Context, id: Id) -> Option<Draft> {
+    drafts(ctx, |list| {
+        list.iter().find(|(i, _)| *i == id).map(|(_, d)| d.clone())
+    })
+}
+
+/// Typed text the save can't take, for the bottom bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refused {
+    pub pointer: String,
+    pub label: String,
+    pub text: String,
+    pub error: String,
+}
+
+impl Refused {
+    /// "Gold isn't changed: Enter a whole number …"
+    pub fn message(&self) -> String {
+        format!("{} isn't changed: {}", self.label, self.error)
+    }
+}
+
+/// The drafts that were refused, in the order they were typed.
+pub fn refused(ctx: &egui::Context) -> Vec<Refused> {
+    drafts(ctx, |list| {
+        list.iter()
+            .filter_map(|(_, d)| {
+                Some(Refused {
+                    pointer: d.pointer.clone(),
+                    label: d.label.clone(),
+                    text: d.text.clone(),
+                    error: d.error.clone()?,
+                })
+            })
+            .collect()
+    })
+}
+
+/// Which drafts [`commit_drafts`] takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Commit {
+    /// Those whose cell this pass didn't draw.
+    NotDrawn,
+    /// Every one, before the save is written or left.
+    All,
+}
+
+/// Read drafts the way leaving their cell would. Returns the edits, and a
+/// message for each draft refused now; refused text stays in its cell.
+pub fn commit_drafts(
+    ctx: &egui::Context,
+    doc: &Document,
+    which: Commit,
+) -> (Vec<EditCommand>, Vec<String>) {
+    let pass = ctx.cumulative_pass_nr();
+    let mut commands = Vec::new();
+    let mut messages = Vec::new();
+    drafts(ctx, |list| {
+        list.retain_mut(|(_, d)| {
+            if d.error.is_some() || (which == Commit::NotDrawn && d.drawn == pass) {
+                return true;
+            }
+            let current = doc.get(&d.pointer).unwrap_or(&Value::Null);
+            match d.input.parse(d.text.trim(), current) {
+                Ok(v) => {
+                    commands.extend(doc.command(&d.pointer, v, &d.label));
+                    false
+                }
+                Err(e) => {
+                    messages.push(format!("{} isn't changed: {e}", d.label));
+                    d.error = Some(e);
+                    true
+                }
+            }
+        });
+    });
+    (commands, messages)
+}
+
+/// Throw away the text typed for the value at `pointer`.
+pub fn drop_draft(ctx: &egui::Context, pointer: &str) {
+    drafts(ctx, |list| list.retain(|(_, d)| d.pointer != pointer));
+}
+
+/// An editable value of the save.
+pub struct Edit<'a> {
+    pub id: Id,
+    /// Where the value is.
+    pub pointer: &'a str,
+    /// The value as text.
+    pub display: &'a str,
+    /// The accessible name ("Potion quantity").
+    pub name: &'a str,
+    /// What the change is called in the bottom bar, usually the name.
+    pub label: &'a str,
+    pub style: CellStyle,
+    pub input: Input,
 }
 
 pub struct CellOutput {
-    /// A valid new value, once the field was left (Enter, Tab or a click
-    /// elsewhere). Esc reverts instead.
-    pub committed: Option<Value>,
+    /// The edit, once the field was left (Enter, Tab or a click elsewhere)
+    /// with a new valid value. Esc reverts instead.
+    pub committed: Option<EditCommand>,
     /// Why the typed text can't be used; the text stays in the field.
     pub error: Option<String>,
     pub response: Response,
 }
 
-/// An editable value. `display` is the value as text; `parse` turns typed
-/// text into a value or explains why it can't. `name` is the accessible
-/// name ("Gold", "Potion quantity").
-pub fn cell(
-    ui: &mut Ui,
-    id: Id,
-    display: &str,
-    style: CellStyle,
-    name: &str,
-    parse: &dyn Fn(&str) -> Result<Value, String>,
-) -> CellOutput {
+/// The text field of an editable value.
+pub fn cell(ui: &mut Ui, doc: &Document, edit: &Edit<'_>, style: CellStyle) -> CellOutput {
     let p = palette(ui.ctx());
-    let draft_id = id.with("draft");
-    let mut draft: Option<Draft> = ui.data(|d| d.get_temp(draft_id));
+    let id = edit.id;
+    let mut draft = draft_of(ui.ctx(), id);
     let mut text = draft
         .as_ref()
         .map(|d| d.text.clone())
-        .unwrap_or_else(|| display.to_string());
+        .unwrap_or_else(|| edit.display.to_string());
     let error = draft.as_ref().and_then(|d| d.error.clone());
 
     let previous = ui.ctx().read_response(id);
@@ -145,7 +285,7 @@ pub fn cell(
     } else {
         ui.available_height().min(40.0)
     };
-    let mut edit = TextEdit::singleline(&mut text)
+    let mut field = TextEdit::singleline(&mut text)
         .id(id)
         .frame(frame)
         .font(font)
@@ -156,16 +296,16 @@ pub fn cell(
         .min_size(egui::vec2(0.0, height))
         .align(egui::Align2::LEFT_CENTER);
     if style.numeric {
-        edit = edit.align(egui::Align2::RIGHT_CENTER);
+        field = field.align(egui::Align2::RIGHT_CENTER);
     }
     // A field is at least as high as a button, which rows needn't be.
     let button_height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, height);
-    let output = edit.show(ui);
+    let output = field.show(ui);
     ui.spacing_mut().interact_size.y = button_height;
     let response = output.response.response.clone();
     let accessible = match &error {
-        Some(e) => format!("{name}, {e}"),
-        None => name.to_string(),
+        Some(e) => format!("{}, {e}", edit.name),
+        None => edit.name.to_string(),
     };
     let response = response.accessible_name(accessible);
 
@@ -175,32 +315,43 @@ pub fn cell(
         draft = Some(Draft {
             text: text.clone(),
             error: None,
+            pointer: edit.pointer.to_string(),
+            label: edit.label.to_string(),
+            input: edit.input,
+            drawn: 0,
         });
     }
     if response.lost_focus() {
         if escape {
             draft = None;
-        } else if let Some(d) = &draft {
-            match parse(d.text.trim()) {
+        } else if let Some(d) = &mut draft {
+            let current = doc.get(edit.pointer).unwrap_or(&Value::Null);
+            match edit.input.parse(d.text.trim(), current) {
                 Ok(v) => {
-                    committed = Some(v);
+                    committed = doc.command(edit.pointer, v, edit.label);
                     draft = None;
                 }
-                Err(e) => {
-                    draft = Some(Draft {
-                        text: d.text.clone(),
-                        error: Some(e),
-                    });
-                }
+                Err(e) => d.error = Some(e),
             }
         }
     }
     let error = draft.as_ref().and_then(|d| d.error.clone());
-    ui.data_mut(|d| match &draft {
-        Some(draft) => {
-            d.insert_temp(draft_id, draft.clone());
+    let pass = ui.ctx().cumulative_pass_nr();
+    drafts(ui.ctx(), |list| {
+        let at = list.iter().position(|(i, _)| *i == id);
+        match (draft, at) {
+            (Some(mut d), at) => {
+                d.drawn = pass;
+                match at {
+                    Some(i) => list[i].1 = d,
+                    None => list.push((id, d)),
+                }
+            }
+            (None, Some(i)) => {
+                list.remove(i);
+            }
+            (None, None) => {}
         }
-        None => d.remove::<Draft>(draft_id),
     });
     let response = match &error {
         Some(e) => response.on_hover_text(RichText::new(e).color(p.danger)),
@@ -213,17 +364,39 @@ pub fn cell(
     }
 }
 
-/// Throw away a cell's typed text (after undo, reload or discard).
+/// Throw away all typed text (after a reload, a restore or Discard all).
 pub fn clear_drafts(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove_by_type::<Draft>());
+    ctx.data_mut(|d| d.remove_by_type::<Drafts>());
 }
 
 /// Whether the text typed into cell `id` was refused.
 pub fn has_error(ctx: &egui::Context, id: Id) -> bool {
-    ctx.data(|d| {
-        d.get_temp::<Draft>(id.with("draft"))
-            .is_some_and(|d| d.error.is_some())
+    drafts(ctx, |list| {
+        list.iter().any(|(i, d)| *i == id && d.error.is_some())
     })
+}
+
+/// A value worked out from `K` and kept until `K` changes, for lists too
+/// long to filter every frame.
+pub struct Cached<K, V>(Option<(K, Rc<V>)>);
+
+impl<K, V> Default for Cached<K, V> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<K: PartialEq, V> Cached<K, V> {
+    pub fn get(&mut self, key: K, make: impl FnOnce(&K) -> V) -> Rc<V> {
+        match &self.0 {
+            Some((k, v)) if *k == key => Rc::clone(v),
+            _ => {
+                let v = Rc::new(make(&key));
+                self.0 = Some((key, Rc::clone(&v)));
+                v
+            }
+        }
+    }
 }
 
 /// What the value at `pointer` was, if it has changed: numbers with

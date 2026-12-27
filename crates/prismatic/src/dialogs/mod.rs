@@ -101,8 +101,14 @@ pub struct DialogStack {
 
 impl DialogStack {
     /// Open a dialog on top. `opener` gets keyboard focus back on close;
-    /// if `None`, the widget focused now is used.
-    pub fn push(&mut self, ctx: &egui::Context, dialog: Box<dyn Dialog>, opener: Option<Id>) {
+    /// if `None`, the widget focused now is used. Returns the dialog's
+    /// number, for [`Self::is_open`].
+    pub fn push(
+        &mut self,
+        ctx: &egui::Context,
+        dialog: Box<dyn Dialog>,
+        opener: Option<Id>,
+    ) -> u64 {
         let opener = opener.or_else(|| ctx.memory(|m| m.focused()));
         self.serial += 1;
         self.entries.push(Entry {
@@ -111,6 +117,12 @@ impl DialogStack {
             shown: false,
             serial: self.serial,
         });
+        self.serial
+    }
+
+    /// Whether the dialog `push` gave this number is still open.
+    pub fn is_open(&self, serial: u64) -> bool {
+        self.entries.iter().any(|e| e.serial == serial)
     }
 
     pub fn is_empty(&self) -> bool {

@@ -1,12 +1,12 @@
 //! Small shared widgets: the primary button, icon buttons with accessible
-//! names, clickable rows and cards, engine logos, text helpers, and the
+//! names, engine logos, text helpers, and the
 //! keyboard focus ring.
 
 use crate::fonts::{self, role};
 use crate::theme::{mix, palette, Palette, RADIUS};
 use egui::{
-    Color32, FontId, Id, InnerResponse, Margin, Response, RichText, Role, Sense, Shape, Stroke,
-    StrokeKind, Ui, UiBuilder, Vec2, Widget, WidgetInfo,
+    Color32, FontId, Id, Margin, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, Vec2, Widget, WidgetInfo,
 };
 use std::sync::Arc;
 
@@ -204,49 +204,6 @@ fn icon_button_inner(ui: &mut Ui, icon: &str, name: &str, side: f32, ink: Color3
         );
     }
     response
-}
-
-/// A full-width clickable region (a row or card) whose contents can hold
-/// other widgets. Hover shows a fill; `selected` shows the
-/// selection tint. `name` is the accessible
-/// name of the whole region.
-pub fn clickable<R>(
-    ui: &mut Ui,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    name: &str,
-    selected: bool,
-    margin: Margin,
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> InnerResponse<R> {
-    let p = palette(ui.ctx());
-    let bg = ui.painter().add(Shape::Noop);
-    let InnerResponse { inner, response } = ui.scope_builder(
-        UiBuilder::new()
-            .id_salt(id_salt)
-            .sense(Sense::click())
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-        |ui| {
-            egui::Frame::new()
-                .inner_margin(margin)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    add_contents(ui)
-                })
-                .inner
-        },
-    );
-    let enabled = ui.is_enabled();
-    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, name));
-    let rect = response.rect;
-    let fill = if selected {
-        p.selection_tint
-    } else if response.hovered() && enabled {
-        p.panel
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().set(bg, Shape::rect_filled(rect, 0, fill));
-    InnerResponse { inner, response }
 }
 
 /// An engine's logo, centred in a box `width` wide and `size` high; square
