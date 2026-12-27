@@ -244,7 +244,7 @@ pub const CTRL: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl"
 };
-const ALT: &str = if cfg!(target_os = "macos") {
+pub const ALT: &str = if cfg!(target_os = "macos") {
     "Option"
 } else {
     "Alt"
@@ -380,6 +380,10 @@ pub fn check_blocked(shortcut: KeyboardShortcut) -> Option<Blocked> {
     if !m.command && !m.alt && !is_function_key(key) {
         return Some(Blocked::NeedsModifier);
     }
+    // app.rs quits with it.
+    if cfg!(target_os = "macos") && m.command && !m.alt && key == Q {
+        return Some(Blocked::CloseWindow);
+    }
     if m.command && !m.alt {
         if !m.shift && matches!(key, A | C | V | X) {
             return Some(Blocked::TextEditing);
@@ -483,16 +487,21 @@ mod tests {
         parse_combo(text).unwrap()
     }
 
+    /// A shortcut as this system shows it.
+    fn shown(text: &str) -> String {
+        text.replace("Ctrl", CTRL).replace("Alt", ALT)
+    }
+
     #[test]
     fn defaults_match_the_design_record() {
         let k = Keymap::default();
-        assert_eq!(k.text(Command::Save), "Ctrl+S");
-        assert_eq!(k.text(Command::Redo), "Ctrl+Shift+Z");
-        assert_eq!(k.text(Command::RedoAlt), "Ctrl+Y");
-        assert_eq!(k.text(Command::OpenFolder), "Ctrl+O");
-        assert_eq!(k.text(Command::OpenSettings), "Ctrl+,");
+        assert_eq!(k.text(Command::Save), shown("Ctrl+S"));
+        assert_eq!(k.text(Command::Redo), shown("Ctrl+Shift+Z"));
+        assert_eq!(k.text(Command::RedoAlt), shown("Ctrl+Y"));
+        assert_eq!(k.text(Command::OpenFolder), shown("Ctrl+O"));
+        assert_eq!(k.text(Command::OpenSettings), shown("Ctrl+,"));
         assert_eq!(k.text(Command::ShowShortcuts), "F1");
-        assert_eq!(k.text(Command::ShowShortcutsAlt), "Ctrl+/");
+        assert_eq!(k.text(Command::ShowShortcutsAlt), shown("Ctrl+/"));
     }
 
     #[test]
@@ -502,11 +511,11 @@ mod tests {
         map.insert("reload".to_string(), "Ctrl+Nonsense".to_string());
         map.insert("toggle_batch".to_string(), String::new());
         let k = Keymap::from_prefs(&map);
-        assert_eq!(k.text(Command::Save), "Ctrl+Alt+W");
-        assert_eq!(k.text(Command::Reload), "Ctrl+R");
+        assert_eq!(k.text(Command::Save), shown("Ctrl+Alt+W"));
+        assert_eq!(k.text(Command::Reload), shown("Ctrl+R"));
         assert_eq!(k.text(Command::ToggleBatch), "", "empty means unbound");
         assert_eq!(k.tip("Select all", Command::ToggleBatch), "Select all");
-        assert_eq!(k.tip("Save", Command::Save), "Save (Ctrl+Alt+W)");
+        assert_eq!(k.tip("Save", Command::Save), shown("Save (Ctrl+Alt+W)"));
     }
 
     #[test]
@@ -525,9 +534,9 @@ mod tests {
     fn stored_and_displayed_forms() {
         let s = sc("Ctrl+Comma");
         assert_eq!(format_combo(s), "Ctrl+Comma");
-        assert_eq!(display_combo(s), "Ctrl+,");
+        assert_eq!(display_combo(s), shown("Ctrl+,"));
         assert_eq!(sc(","), KeyboardShortcut::new(Modifiers::NONE, Key::Comma));
-        assert_eq!(display_combo(sc("Alt+Minus")), "Alt+-");
+        assert_eq!(display_combo(sc("Alt+Minus")), shown("Alt+-"));
     }
 
     #[test]
@@ -601,13 +610,13 @@ mod tests {
         let mut map = crate::prefs::default_keybindings();
         swap(&mut map, Command::Save, sc("Ctrl+B"), Command::ToggleBatch);
         let k = Keymap::from_prefs(&map);
-        assert_eq!(k.text(Command::Save), "Ctrl+B");
-        assert_eq!(k.text(Command::ToggleBatch), "Ctrl+S");
+        assert_eq!(k.text(Command::Save), shown("Ctrl+B"));
+        assert_eq!(k.text(Command::ToggleBatch), shown("Ctrl+S"));
 
         let mut map = crate::prefs::default_keybindings();
         replace(&mut map, Command::Save, sc("Ctrl+B"), Command::ToggleBatch);
         let k = Keymap::from_prefs(&map);
-        assert_eq!(k.text(Command::Save), "Ctrl+B");
+        assert_eq!(k.text(Command::Save), shown("Ctrl+B"));
         assert_eq!(k.text(Command::ToggleBatch), "");
         assert!(!is_default(&map, Command::Save));
 
@@ -623,7 +632,7 @@ mod tests {
         map.insert("save".into(), "Ctrl+Alt+S".into());
         assert_eq!(reset(&mut map, Command::Save), Some(Command::Reload));
         let k = Keymap::from_prefs(&map);
-        assert_eq!(k.text(Command::Save), "Ctrl+S");
+        assert_eq!(k.text(Command::Save), shown("Ctrl+S"));
         assert_eq!(k.text(Command::Reload), "");
     }
 
