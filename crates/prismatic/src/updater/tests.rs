@@ -2,7 +2,7 @@ use super::*;
 
 /// latest.json as the release job writes it (same shape as the sample the
 /// 1.0.0 updater was checked against).
-const SAMPLE: &str = r#"{
+const X86_64_SAMPLE: &str = r#"{
   "version": "2.0.0",
   "notes": "Prismatic 2.0.0",
   "pub_date": "2026-12-22T12:00:00Z",
@@ -16,6 +16,11 @@ const SAMPLE: &str = r#"{
   }
 }"#;
 
+/// The sample with this build's architecture in its keys and Linux files.
+fn sample() -> String {
+    X86_64_SAMPLE.replace("x86_64", ARCH)
+}
+
 fn v(s: &str) -> semver::Version {
     semver::Version::parse(s).unwrap()
 }
@@ -23,7 +28,9 @@ fn v(s: &str) -> semver::Version {
 const MSI: InstallKind = InstallKind::Msi { per_machine: false };
 
 fn pick(kind: InstallKind) -> UpdateInfo {
-    select_update(SAMPLE, &v("1.0.0"), kind).unwrap().unwrap()
+    select_update(&sample(), &v("1.0.0"), kind)
+        .unwrap()
+        .unwrap()
 }
 
 #[test]
@@ -36,10 +43,16 @@ fn each_install_kind_gets_its_own_file() {
     );
     assert_eq!(
         file(InstallKind::AppImage),
-        "prismatic-2.0.0-linux-x86_64.AppImage"
+        format!("prismatic-2.0.0-linux-{ARCH}.AppImage")
     );
-    assert_eq!(file(InstallKind::Deb), "prismatic-2.0.0-linux-x86_64.deb");
-    assert_eq!(file(InstallKind::Rpm), "prismatic-2.0.0-linux-x86_64.rpm");
+    assert_eq!(
+        file(InstallKind::Deb),
+        format!("prismatic-2.0.0-linux-{ARCH}.deb")
+    );
+    assert_eq!(
+        file(InstallKind::Rpm),
+        format!("prismatic-2.0.0-linux-{ARCH}.rpm")
+    );
     assert_eq!(pick(MSI).signature, "S-msi");
     let info = pick(InstallKind::Deb);
     assert_eq!(info.version, v("2.0.0"));
@@ -52,8 +65,9 @@ fn only_the_appimage_falls_back_to_the_generic_key() {
     // A manifest with only the generic keys (what 1.0.0's release had).
     let only_generic = r#"{"version":"2.1.0","platforms":{
         "windows-x86_64":{"url":"https://h/setup.exe","signature":"a"},
-        "linux-x86_64":{"url":"https://h/x.AppImage","signature":"b"}}}"#;
-    let one = |kind| select_update(only_generic, &v("2.0.0"), kind);
+        "linux-x86_64":{"url":"https://h/x.AppImage","signature":"b"}}}"#
+        .replace("x86_64", ARCH);
+    let one = |kind| select_update(&only_generic, &v("2.0.0"), kind);
     // Never a setup program for a copy that the MSI installed.
     assert!(matches!(one(MSI), Err(UpdateError::NoDownload { .. })));
     assert_eq!(
@@ -75,9 +89,40 @@ fn only_the_appimage_falls_back_to_the_generic_key() {
     ));
 }
 
+/// 1.0.0 looks these up, so they must not change.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_x86_64_keys_are_those_of_1_0_0() {
+    assert_eq!(MSI.manifest_keys(), ["windows-x86_64-msi"]);
+    assert_eq!(
+        InstallKind::AppImage.manifest_keys(),
+        ["linux-x86_64-appimage", "linux-x86_64"]
+    );
+}
+
+#[test]
+fn copies_that_cannot_update_themselves_get_the_release_page() {
+    for kind in [
+        InstallKind::Tarball,
+        InstallKind::Flatpak,
+        InstallKind::MacApp,
+    ] {
+        assert!(!kind.updates_itself());
+        // Whatever files the release has.
+        let info = select_update(r#"{"version":"2.1.0"}"#, &v("2.0.0"), kind);
+        assert_eq!(info.unwrap().unwrap().url, RELEASE_PAGE);
+        assert_eq!(select_update(&sample(), &v("2.0.0"), kind).unwrap(), None);
+        let update = VerifiedUpdate {
+            info: pick(kind),
+            bytes: b"MZ".to_vec(),
+        };
+        assert!(matches!(install(update), Err(UpdateError::Unsupported(_))));
+    }
+}
+
 #[test]
 fn only_newer_versions_are_offered() {
-    let at = |current: &str| select_update(SAMPLE, &v(current), MSI).unwrap();
+    let at = |current: &str| select_update(&sample(), &v(current), MSI).unwrap();
     assert!(at("1.0.0").is_some());
     assert!(
         at("2.0.0-dev").is_some(),
@@ -86,7 +131,7 @@ fn only_newer_versions_are_offered() {
     assert!(at("2.0.0").is_none());
     assert!(at("2.0.1").is_none());
     assert!(at("10.0.0").is_none());
-    let v_prefixed = SAMPLE.replace("\"version\": \"2.0.0\"", "\"version\": \"v2.0.0\"");
+    let v_prefixed = sample().replace("\"version\": \"2.0.0\"", "\"version\": \"v2.0.0\"");
     assert!(select_update(&v_prefixed, &v("1.9.9"), MSI)
         .unwrap()
         .is_some());
@@ -101,11 +146,15 @@ fn bad_manifests_are_errors() {
         r#"{"version":"two","platforms":{}}"#,
         r#"{"version":"2.0.0","platforms":{"windows-x86_64-msi":{"url":"http://h/x.msi","signature":"s"}}}"#,
     ] {
-        assert!(select_update(bad, &current, MSI).is_err(), "{bad}");
+        assert!(
+            select_update(&bad.replace("x86_64", ARCH), &current, MSI).is_err(),
+            "{bad}"
+        );
     }
     // `name` is accepted for the version, as in the plugin.
-    let named = r#"{"name":"3.0.0","platforms":{"linux-x86_64-deb":{"url":"https://h/x.deb","signature":"s"}}}"#;
-    assert!(select_update(named, &current, InstallKind::Deb)
+    let named = r#"{"name":"3.0.0","platforms":{"linux-x86_64-deb":{"url":"https://h/x.deb","signature":"s"}}}"#
+        .replace("x86_64", ARCH);
+    assert!(select_update(&named, &current, InstallKind::Deb)
         .unwrap()
         .is_some());
 }

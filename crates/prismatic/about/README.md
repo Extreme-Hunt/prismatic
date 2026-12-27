@@ -2,7 +2,8 @@
 
 `../assets/licenses/rust-crates.txt` lists the licences of the Rust crates
 compiled into Prismatic, shown in Settings › About. It is generated; after
-changing dependencies, regenerate it from the repository root:
+changing dependencies, regenerate it from the repository root. It names no versions, so an update that brings in
+no new crate leaves it right:
 
 ```sh
 cargo about generate -c crates/prismatic/about/about.toml \

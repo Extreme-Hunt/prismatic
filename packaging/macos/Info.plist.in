@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Adapted from ReasonCraft (https://github.com/Extreme-Hunt/ReasonCraft, packaging/macos/Info.plist.in
+     at 8afba81), itself adapted from WordCraft (https://github.com/storytold/wordcraft), used under
+     MIT OR Apache-2.0; changed: Prismatic's identity, no file type.
+
+     Template: package.sh substitutes @VERSION@ (numeric X.Y.Z). -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>Prismatic</string>
+  <key>CFBundleName</key>
+  <string>Prismatic</string>
+  <key>CFBundleExecutable</key>
+  <string>Prismatic</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.extremehunt.prismatic</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>CFBundleIconFile</key>
+  <string>Prismatic</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.utilities</string>
+  <!-- As MACOSX_DEPLOYMENT_TARGET in package.sh. Big Sur is the first release on Apple silicon. -->
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>NSRequiresAquaSystemAppearance</key>
+  <false/>
+</dict>
+</plist>

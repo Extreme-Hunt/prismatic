@@ -6,8 +6,8 @@ use crate::{
     constants::{Constants, DEFAULT_SYMBOL, MARSHAL_VERSION, NUMBER_PADDING, UTF8_ENCODING_SYMBOL},
     types::{self, Object, Value, ValueType},
 };
-use gxhash::{HashMap, HashMapExt};
 use num_bigint::{BigInt, Sign};
+use std::collections::HashMap;
 use std::{mem::take, str::FromStr};
 
 /// Struct for dumping [`Value`] to [`Vec<u8>`] Marshal data.

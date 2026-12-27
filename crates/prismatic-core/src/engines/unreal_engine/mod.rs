@@ -23,6 +23,10 @@ impl EnginePlugin for UnrealPlugin {
                 "Select the folder containing your .sav save files.\n\
                  Usually somewhere in AppData."
                     .to_string()
+            } else if cfg!(target_os = "macos") {
+                "Select the folder containing your .sav save files.\n\
+                 Usually in ~/Library/Application Support/Epic/<game>/Saved/SaveGames."
+                    .to_string()
             } else {
                 "Select the folder containing your .sav save files.\n\
                  Usually inside your Wine prefix under AppData/Local/<game>/Saved/SaveGames."

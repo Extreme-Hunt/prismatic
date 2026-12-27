@@ -1,0 +1,35 @@
+# Adapted from ReasonCraft (https://github.com/Extreme-Hunt/ReasonCraft,
+# packaging/linux/flatpak/io.github.Extreme_Hunt.ReasonCraft.bundle.yml at 8afba81), itself adapted
+# from WordCraft (https://github.com/storytold/wordcraft), used under MIT OR Apache-2.0; changed:
+# Prismatic's identity, access to files and the network, and the package type.
+#
+# The single-file Flatpak bundle of a release, built by packaging/linux/flatpak-bundle.sh. It
+# repackages the release's tar.gz, unpacked into stage/ next to a copy of this file, so it holds the
+# same binary as the other packages. The freedesktop runtime has the X11, Wayland, xkbcommon, EGL
+# and GL libraries that the binary opens at run time.
+id: com.extremehunt.prismatic
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: prismatic
+finish-args:
+  # Display: Wayland first; X11 only when no Wayland compositor is running.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  # Games and their saves are anywhere: Steam libraries, Wine prefixes, other drives.
+  - --filesystem=host
+  # Only to look for a new version.
+  - --share=network
+modules:
+  - name: prismatic
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/bin /app/share
+      - install -Dm755 bin/prismatic /app/bin/prismatic
+      - cp -R share/. /app/share/
+      - echo flatpak > /app/share/prismatic/package-type
+    sources:
+      - type: dir
+        path: stage

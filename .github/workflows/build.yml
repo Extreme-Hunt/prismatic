@@ -1,6 +1,6 @@
 name: Build
 
-# Builds the app and its installers on Windows and Linux and checks them.
+# Builds the app and its packages for every platform and checks them.
 # release.yml calls this workflow, so a release holds what every pull request
 # tests. Nothing is signed or published here: the job that signs runs none of
 # the code that this one does. The installers are kept as workflow artifacts.
@@ -24,15 +24,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  windows:
-    name: Build (Windows)
-    runs-on: windows-latest
+  windows-packages:
+    name: Windows (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: x86
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
 
       # WiX 5.0.2 exactly (MS-RL; later versions come with another licence).
       - name: Install WiX
@@ -42,27 +55,36 @@ jobs:
           ./packaging/windows/install-wix.ps1 -ToolPath $tools -Extensions UI, Util
           $tools >> $env:GITHUB_PATH
 
-      - name: Build the MSI and the standalone exe
+      - name: Build the MSI, the standalone exe and the portable zip
         shell: pwsh
-        run: ./packaging/windows/package.ps1
+        run: ./packaging/windows/package.ps1 -Arch ${{ matrix.arch }}
 
       - name: Install, update and uninstall the MSI
         shell: pwsh
         run: |
           $env:DIST = Join-Path $env:RUNNER_TEMP 'update'
-          ./packaging/windows/package.ps1 -SkipBuild
-          ./packaging/windows/install-msi-smoke.ps1 -Msi (Get-Item dist/release/*.msi) -UpdateMsi (Get-Item $env:DIST/*.msi) -Standalone (Get-Item dist/release/*-standalone.exe)
+          ./packaging/windows/package.ps1 -Arch ${{ matrix.arch }} -SkipBuild
+          ./packaging/windows/install-msi-smoke.ps1 -Arch ${{ matrix.arch }} -Msi (Get-Item dist/release/*.msi) -UpdateMsi (Get-Item $env:DIST/*.msi) -Standalone (Get-Item dist/release/*-standalone.exe) -Portable (Get-Item dist/release/*-portable.zip)
 
       - uses: actions/upload-artifact@v7
         with:
-          name: installers-Windows
+          name: installers-windows-${{ matrix.arch }}
           path: dist/release/
           if-no-files-found: error
           retention-days: 14
 
-  linux:
-    name: Build (Linux)
-    runs-on: ubuntu-24.04
+  linux-packages:
+    name: Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     # Ubuntu 22.04 (glibc 2.35): the binary runs on that and every newer distro.
     container:
       image: ubuntu:22.04@sha256:e0f80c829509ef4df9e76bd8944eb7b8ec25cbb379b112a7f9448b2c77a77c9b
@@ -79,14 +101,18 @@ jobs:
       - uses: ./.github/actions/setup-linux-packaging
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
 
       - name: Check the scripts
-        run: shellcheck packaging/linux/*.sh .github/scripts/*.sh
+        run: shellcheck packaging/linux/*.sh packaging/macos/*.sh .github/scripts/*.sh
 
-      - name: Build the deb, rpm and AppImage
+      - name: Build the deb, rpm, tar.gz and AppImage
         run: packaging/linux/package.sh
 
+      # x86_64 only, as in the release: sign.sh takes that minisign.
       - name: Check the signing script
+        if: matrix.arch == 'x86_64'
         run: .github/scripts/sign-test.sh
 
       # Resolves the dependencies in nfpm.yaml and runs the installed app.
@@ -102,9 +128,124 @@ jobs:
           rpm --root "$root" -i --nodeps --noscripts dist/release/*.rpm
           "$root/usr/bin/prismatic" --version | tee /dev/stderr | grep -q "(RPM package)$"
 
+      - name: Run the tar.gz
+        run: |
+          root=$(mktemp -d)
+          tar -xzf dist/release/*.tar.gz -C "$root" --strip-components=1
+          "$root/bin/prismatic" --version | tee /dev/stderr | grep -q "(tar.gz archive)$"
+
       - uses: actions/upload-artifact@v7
         with:
-          name: installers-Linux
+          name: installers-linux-${{ matrix.arch }}
           path: dist/release/
           if-no-files-found: error
           retention-days: 14
+
+  # The Flatpak bundle, repackaged from the tar.gz.
+  flatpak:
+    name: Flatpak (${{ matrix.arch }})
+    needs: linux-packages
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: installers-linux-${{ matrix.arch }}
+          path: dist
+
+      # flatpak-builder needs unprivileged user namespaces, which Ubuntu
+      # 24.04's AppArmor restricts by default; dbus-run-session gives
+      # `flatpak run` a session bus.
+      - name: Install Flatpak
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder librsvg2-common dbus
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Build, install and run the Flatpak
+        run: dbus-run-session -- packaging/linux/flatpak-bundle.sh dist/*.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-flatpak-${{ matrix.arch }}
+          path: dist/*.flatpak
+          if-no-files-found: error
+          retention-days: 14
+
+  wayland:
+    name: Linux (window on Wayland)
+    needs: linux-packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: installers-linux-x86_64
+          path: dist
+
+      - name: Install sway and Mesa
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            sway grim jq libegl1 libgl1 libegl-mesa0 libgl1-mesa-dri libwayland-egl1 libxkbcommon0
+
+      - name: Run the app on Wayland
+        run: packaging/linux/run-on-wayland.sh dist/*.tar.gz "$RUNNER_TEMP/wayland"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wayland-screenshot
+          path: ${{ runner.temp }}/wayland/
+          retention-days: 14
+
+  macos:
+    name: Build (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build and run the DMG
+        run: packaging/macos/package.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-macos
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 14
+
+  # The ruleset on master requires checks with these two names. They always
+  # run: a skipped check would count as passed.
+  windows:
+    name: Build (Windows)
+    needs: windows-packages
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.windows-packages.result }}" = success
+
+  linux:
+    name: Build (Linux)
+    needs: [linux-packages, flatpak, wayland]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.linux-packages.result }} ${{ needs.flatpak.result }} ${{ needs.wayland.result }}" = "success success success"

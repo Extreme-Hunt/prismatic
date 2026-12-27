@@ -21,10 +21,14 @@ runs:
     - name: Install nfpm
       shell: bash
       run: |
-        file=nfpm_2.47.0_Linux_x86_64.tar.gz
+        case "$(uname -m)" in
+          x86_64) arch=x86_64 sha256=0660ca602b2d2d2ae4781a06c692b3eeb9d437ffea05b831d76e41f4a3188783 ;;
+          aarch64) arch=arm64 sha256=1c0f5f2999b9a974bfb04fdb0cc3306096de530ac5dbb25d739cc5f5219c919c ;;
+        esac
+        file=nfpm_2.47.0_Linux_$arch.tar.gz
         curl --proto '=https' -fsSL -o "$RUNNER_TEMP/$file" \
           "https://github.com/goreleaser/nfpm/releases/download/v2.47.0/$file"
-        echo "0660ca602b2d2d2ae4781a06c692b3eeb9d437ffea05b831d76e41f4a3188783  $RUNNER_TEMP/$file" \
+        echo "$sha256  $RUNNER_TEMP/$file" \
           | sha256sum -c -
         tar -xzf "$RUNNER_TEMP/$file" -C /usr/local/bin nfpm
 

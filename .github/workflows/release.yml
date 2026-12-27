@@ -1,7 +1,7 @@
 name: Release
 
 # Pushing a tag `vX.Y.Z` (matching crates/prismatic/Cargo.toml) builds,
-# signs and publishes the installers, then latest.json, which every
+# signs and publishes the packages, then latest.json, which every
 # installed copy (1.0.0 included) reads to find the update.
 
 on:
@@ -68,7 +68,8 @@ jobs:
         env:
           UPDATER_SIGNING_KEY: ${{ secrets.UPDATER_SIGNING_KEY }}
           UPDATER_SIGNING_KEY_PASSWORD: ${{ secrets.UPDATER_SIGNING_KEY_PASSWORD }}
-        run: .github/scripts/sign.sh dist/*
+        # The files that latest.json points at.
+        run: .github/scripts/sign.sh dist/*.msi dist/*.exe dist/*.AppImage dist/*.deb dist/*.rpm
 
       - uses: actions/upload-artifact@v7
         with:
@@ -82,6 +83,9 @@ jobs:
     name: Publish
     permissions:
       contents: write
+      # Build provenance: the token Sigstore certifies, and storing it.
+      id-token: write
+      attestations: write
 
     steps:
       - uses: actions/checkout@v7
@@ -116,10 +120,26 @@ jobs:
       - name: Verify the signatures
         shell: bash
         run: |
-          for file in dist/*; do
-            case "$file" in *.sig) continue ;; esac
-            cargo xtask verify "$file" "$file.sig"
+          for sig in dist/*.sig; do
+            cargo xtask verify "${sig%.sig}" "$sig"
           done
+
+      # latest.json holds the signatures; people get checksums.
+      - name: Write SHA256SUMS.txt
+        shell: bash
+        working-directory: dist
+        run: |
+          rm -- *.sig
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          cat SHA256SUMS.txt
+
+      # A signed statement that this workflow built each file from this commit;
+      # `gh attestation verify` checks it.
+      - name: Attest the build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: dist/SHA256SUMS.txt
 
       - name: Publish the release
         shell: bash

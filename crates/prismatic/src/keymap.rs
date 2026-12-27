@@ -238,13 +238,25 @@ pub fn parse_combo(text: &str) -> Option<KeyboardShortcut> {
     Some(KeyboardShortcut::new(modifiers, key?))
 }
 
-fn modifier_parts(m: Modifiers) -> Vec<&'static str> {
+/// The command and option keys as people read them on this system.
+pub const CTRL: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+const ALT: &str = if cfg!(target_os = "macos") {
+    "Option"
+} else {
+    "Alt"
+};
+
+fn modifier_parts(m: Modifiers, ctrl: &'static str, alt: &'static str) -> Vec<&'static str> {
     let mut parts = Vec::new();
     if m.command || m.ctrl || m.mac_cmd {
-        parts.push("Ctrl");
+        parts.push(ctrl);
     }
     if m.alt {
-        parts.push("Alt");
+        parts.push(alt);
     }
     if m.shift {
         parts.push("Shift");
@@ -255,14 +267,15 @@ fn modifier_parts(m: Modifiers) -> Vec<&'static str> {
 /// Shortcut → "Ctrl+Shift+Z", the form stored in preferences (key names,
 /// so "Ctrl+Comma" rather than "Ctrl+,", which can't be split on `+`).
 pub fn format_combo(shortcut: KeyboardShortcut) -> String {
-    let mut parts = modifier_parts(shortcut.modifiers);
+    let mut parts = modifier_parts(shortcut.modifiers, "Ctrl", "Alt");
     parts.push(shortcut.logical_key.name());
     parts.join("+")
 }
 
-/// Shortcut → the text people read: "Ctrl+,", "Ctrl+/", "F1".
+/// Shortcut → the text people read: "Ctrl+,", "Ctrl+/", "F1" ("Cmd+," on
+/// macOS).
 pub fn display_combo(shortcut: KeyboardShortcut) -> String {
-    let mut parts = modifier_parts(shortcut.modifiers);
+    let mut parts = modifier_parts(shortcut.modifiers, CTRL, ALT);
     let key = match shortcut.logical_key {
         // egui's symbol for Minus is the typographic minus sign.
         Key::Minus => "-",

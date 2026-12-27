@@ -55,10 +55,15 @@ From 2.0.0 on, Prismatic checks for updates on its own.
   Ctrl+/).
 - A "System font" choice for the interface and value fonts, next to the
   bundled IBM Plex Sans and IBM Plex Mono.
+- Downloads for more systems: Windows on ARM and 32-bit Windows, 64-bit ARM
+  Linux, and macOS 11 or later (one app for Apple silicon and Intel).
+- More kinds of download: a portable zip for Windows, and a Flatpak and a tar.gz
+  for Linux. Every release lists its checksums in `SHA256SUMS.txt`.
 - Update checks at startup, with a setting: Automatic (download and verify in
   the background, then offer to restart), Notify (offer the update) or Off.
   Updates are checked against the release signature, and the standalone exe
-  updates itself in place.
+  updates itself in place. The Flatpak, the tar.gz and the macOS app link to a
+  new version instead.
 
 ### Fixed
 

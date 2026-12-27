@@ -1,6 +1,5 @@
 use crate::VALUE_INSTANCE_COUNTER;
 use bitflags::bitflags;
-use gxhash::GxBuildHasher;
 use indexmap::{map::Entry, IndexMap};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{from_str, to_string, to_string_pretty, Number};
@@ -39,7 +38,7 @@ impl<T> SafeCell<T> {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Object(pub IndexMap<String, Value, GxBuildHasher>);
+pub struct Object(pub IndexMap<String, Value>);
 
 impl Object {
     #[must_use]
@@ -49,15 +48,12 @@ impl Object {
 
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
-        Object(IndexMap::with_capacity_and_hasher(
-            capacity,
-            GxBuildHasher::default(),
-        ))
+        Object(IndexMap::with_capacity(capacity))
     }
 }
 
 impl Deref for Object {
-    type Target = IndexMap<String, Value, GxBuildHasher>;
+    type Target = IndexMap<String, Value>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -91,7 +87,7 @@ impl Hash for Object {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct HashMap(pub IndexMap<Value, Value, GxBuildHasher>);
+pub struct HashMap(pub IndexMap<Value, Value>);
 
 impl HashMap {
     #[must_use]
@@ -101,10 +97,7 @@ impl HashMap {
 
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
-        HashMap(IndexMap::with_capacity_and_hasher(
-            capacity,
-            GxBuildHasher::default(),
-        ))
+        HashMap(IndexMap::with_capacity(capacity))
     }
 }
 
@@ -121,7 +114,7 @@ impl<I: IntoIterator<Item = (Value, Value)>> From<I> for HashMap {
 }
 
 impl Deref for HashMap {
-    type Target = IndexMap<Value, Value, GxBuildHasher>;
+    type Target = IndexMap<Value, Value>;
 
     fn deref(&self) -> &Self::Target {
         &self.0

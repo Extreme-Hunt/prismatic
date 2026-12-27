@@ -3,8 +3,8 @@
 //!
 //! Every platform entry points at a raw installer (no zip) and carries the
 //! content of its `.sig` file. 1.0.0 looks up `{os}-x86_64-{installer}` and
-//! then `{os}-x86_64`; 2.x also uses `windows-x86_64-portable` for the
-//! standalone exe.
+//! then `{os}-x86_64`; 2.x also has `portable` for the standalone exe, and
+//! the architectures `i686` and `aarch64`.
 //!
 //! There is no setup program since 2.0.0, so no `windows-x86_64-nsis` or
 //! `windows-x86_64` entry: copies of 1.0.0 installed with it, and its
@@ -14,36 +14,24 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-/// Which asset each key points at, by file-name pattern.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Asset {
-    Msi,
-    AppImage,
-    Deb,
-    Rpm,
-    Portable,
-}
-
-impl Asset {
-    fn matches(self, name: &str) -> bool {
-        match self {
-            Asset::Msi => name.ends_with(".msi"),
-            Asset::AppImage => name.ends_with(".AppImage"),
-            Asset::Deb => name.ends_with(".deb"),
-            Asset::Rpm => name.ends_with(".rpm"),
-            Asset::Portable => name.ends_with("-standalone.exe"),
-        }
-    }
-}
-
-/// latest.json keys, in the order they are written.
-const KEYS: &[(&str, Asset)] = &[
-    ("windows-x86_64-msi", Asset::Msi),
-    ("windows-x86_64-portable", Asset::Portable),
-    ("linux-x86_64", Asset::AppImage),
-    ("linux-x86_64-appimage", Asset::AppImage),
-    ("linux-x86_64-deb", Asset::Deb),
-    ("linux-x86_64-rpm", Asset::Rpm),
+/// latest.json keys and the end of the file name each points at, in the order
+/// they are written. The portable zip, tar.gz, Flatpak and DMG have none: the
+/// zip holds the standalone exe, and the others don't update themselves
+/// (crates/prismatic/src/install.rs).
+const KEYS: &[(&str, &str)] = &[
+    ("windows-x86_64-msi", "-windows-x64.msi"),
+    ("windows-x86_64-portable", "-windows-x64-standalone.exe"),
+    ("windows-i686-msi", "-windows-x86.msi"),
+    ("windows-i686-portable", "-windows-x86-standalone.exe"),
+    ("windows-aarch64-msi", "-windows-arm64.msi"),
+    ("windows-aarch64-portable", "-windows-arm64-standalone.exe"),
+    ("linux-x86_64", "-linux-x86_64.AppImage"),
+    ("linux-x86_64-appimage", "-linux-x86_64.AppImage"),
+    ("linux-x86_64-deb", "-linux-x86_64.deb"),
+    ("linux-x86_64-rpm", "-linux-x86_64.rpm"),
+    ("linux-aarch64-appimage", "-linux-aarch64.AppImage"),
+    ("linux-aarch64-deb", "-linux-aarch64.deb"),
+    ("linux-aarch64-rpm", "-linux-aarch64.rpm"),
 ];
 
 pub struct Args {
@@ -113,14 +101,14 @@ pub fn build(
     }
     let base_url = base_url.trim_end_matches('/');
     let mut platforms = Map::new();
-    for (key, asset) in KEYS {
+    for (key, ending) in KEYS {
         let found: Vec<&(String, String)> = signed_assets
             .iter()
-            .filter(|(name, _)| asset.matches(name))
+            .filter(|(name, _)| name.ends_with(ending))
             .collect();
         let (name, signature) = match found.as_slice() {
             [one] => *one,
-            [] => bail!("no signed asset for {key} ({asset:?}); expected its file and .sig"),
+            [] => bail!("no signed asset for {key}; expected a file *{ending} and its .sig"),
             many => bail!(
                 "several assets match {key}: {:?}",
                 many.iter().map(|(n, _)| n).collect::<Vec<_>>()
@@ -206,16 +194,22 @@ mod tests {
     }
 
     fn assets() -> Vec<(String, String)> {
-        [
-            "prismatic-2.0.0-windows-x64.msi",
-            "prismatic-2.0.0-windows-x64-standalone.exe",
-            "prismatic-2.0.0-linux-x86_64.AppImage",
-            "prismatic-2.0.0-linux-x86_64.deb",
-            "prismatic-2.0.0-linux-x86_64.rpm",
-        ]
-        .iter()
-        .map(|n| (n.to_string(), format!("SIG-{n}")))
-        .collect()
+        let windows = ["x64", "x86", "arm64"].map(|arch| {
+            ["", "-standalone"].map(|kind| {
+                let ext = if kind.is_empty() { "msi" } else { "exe" };
+                format!("windows-{arch}{kind}.{ext}")
+            })
+        });
+        let linux = ["x86_64", "aarch64"]
+            .map(|arch| ["AppImage", "deb", "rpm"].map(|ext| format!("linux-{arch}.{ext}")));
+        let names = windows
+            .into_iter()
+            .flatten()
+            .chain(linux.into_iter().flatten());
+        names
+            .map(|n| format!("prismatic-2.0.0-{n}"))
+            .map(|n| (n.clone(), format!("SIG-{n}")))
+            .collect()
     }
 
     const BASE: &str = "https://github.com/Extreme-Hunt/prismatic/releases/download/v2.0.0";
@@ -287,6 +281,24 @@ mod tests {
         );
         let top: Vec<&String> = manifest.as_object().unwrap().keys().collect();
         assert_eq!(top, ["version", "notes", "pub_date", "platforms"]);
+    }
+
+    #[test]
+    fn each_architecture_gets_its_own_files() {
+        let manifest = build("2.0.0", "", "d", BASE, &assets()).unwrap();
+        let file = |key: &str| {
+            let url = manifest["platforms"][key]["url"].as_str().unwrap();
+            url.strip_prefix(&format!("{BASE}/prismatic-2.0.0-"))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(file("windows-i686-msi"), "windows-x86.msi");
+        assert_eq!(
+            file("windows-aarch64-portable"),
+            "windows-arm64-standalone.exe"
+        );
+        assert_eq!(file("linux-aarch64-deb"), "linux-aarch64.deb");
+        assert_eq!(file("linux-x86_64"), "linux-x86_64.AppImage");
     }
 
     #[test]

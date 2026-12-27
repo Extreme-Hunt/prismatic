@@ -22,7 +22,7 @@ use crate::actions::AppAction;
 use crate::app::Cx;
 use crate::fonts;
 use crate::install::InstallKind;
-use crate::keymap::{self, Blocked, Command, Keymap, Proposal};
+use crate::keymap::{self, Blocked, Command, Keymap, Proposal, CTRL};
 use crate::prefs::{self, Prefs, ThemeMode, UpdateMode};
 use crate::screens::editor::sheet;
 use crate::theme::{self, palette, AccentFit, Palette};
@@ -291,7 +291,7 @@ impl Settings {
             font_hint(ui, p, &cx.prefs.mono_font, status.mono_fallback, false);
         });
         let range = format!(
-            "From {:.0}% to {:.0}%. Ctrl+= and Ctrl+- also zoom; Ctrl+0 goes back to 100%.",
+            "From {:.0}% to {:.0}%. {CTRL}+= and {CTRL}+- also zoom; {CTRL}+0 goes back to 100%.",
             prefs::ZOOM_RANGE.start() * 100.0,
             prefs::ZOOM_RANGE.end() * 100.0
         );
@@ -773,7 +773,10 @@ fn general(ui: &mut Ui, cx: &mut Cx<'_>, p: &Palette) {
                 .show(ui, |ui| hint(ui, p, about));
         }
     });
-    let version = format!("You have version {}.", crate::updater::CURRENT_VERSION);
+    let mut version = format!("You have version {}.", crate::updater::CURRENT_VERSION);
+    if InstallKind::current().is_some_and(|kind| !kind.updates_itself()) {
+        version.push_str(" This copy can't update itself: a new version is a download.");
+    }
     row(ui, p, "Version", &version, |ui, _| {
         update_row(ui, p, &cx.update_status, cx.actions)
     });
@@ -1109,9 +1112,14 @@ fn notice(ui: &mut Ui, p: &Palette, what: &str, licence: &str, text: &str) {
 /// The shortcuts that can't be changed, for the Shortcuts page and the
 /// overlay.
 pub fn fixed_shortcuts() -> [(&'static str, &'static str); 6] {
+    let (zoom, reset) = if cfg!(target_os = "macos") {
+        ("Cmd+= / Cmd+-", "Cmd+0")
+    } else {
+        ("Ctrl+= / Ctrl+-", "Ctrl+0")
+    };
     [
-        ("Ctrl+= / Ctrl+-", "Zoom in / out"),
-        ("Ctrl+0", "Reset zoom"),
+        (zoom, "Zoom in / out"),
+        (reset, "Reset zoom"),
         ("Esc", "Close a dialog or cancel an edit"),
         ("Enter", "Edit the focused value or cell"),
         ("Arrow keys", "Move between rows and cells"),
@@ -1141,10 +1149,24 @@ fn update_row(ui: &mut Ui, p: &Palette, status: &UpdateStatus, actions: &mut Vec
                 RichText::new(format!("You're on the latest version ({version}).")).color(p.text),
             );
         }
-        UpdateStatus::Available(v) => {
+        UpdateStatus::Available {
+            version: v,
+            installs,
+        } => {
+            let (label, about) = if *installs {
+                (
+                    format!("Update to {v}"),
+                    "Downloads the update, checks its signature and restarts Prismatic",
+                )
+            } else {
+                (
+                    format!("Download {v}"),
+                    "Opens the download page in your browser",
+                )
+            };
             if ui
-                .add(PrimaryButton::new(format!("Update to {v}")))
-                .on_hover_text("Downloads the update, checks its signature and restarts Prismatic")
+                .add(PrimaryButton::new(label))
+                .on_hover_text(about)
                 .clicked()
             {
                 actions.push(AppAction::InstallUpdate);

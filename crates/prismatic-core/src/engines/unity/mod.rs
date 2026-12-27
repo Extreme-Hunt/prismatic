@@ -22,6 +22,10 @@ impl EnginePlugin for UnityPlugin {
                 "Select the folder containing your Unity save files.\n\
                  Usually in AppData/LocalLow/CompanyName/GameName."
                     .to_string()
+            } else if cfg!(target_os = "macos") {
+                "Select the folder containing your Unity save files.\n\
+                 Usually in ~/Library/Application Support/CompanyName/GameName."
+                    .to_string()
             } else {
                 "Select the folder containing your Unity save files.\n\
                  Usually in ~/.config/unity3d/CompanyName/GameName (native)\n\
