@@ -1,0 +1,30 @@
+name: Test the signing key
+
+# Started by hand, before a release or after changing the secrets: signs a
+# dummy file as the release does. sign.sh fails if the password is wrong or the
+# signature doesn't fit packaging/updater.pub. Publishes and keeps nothing.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # As the release's sign job: nothing else may run next to the key.
+  test:
+    name: Sign a dummy file
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Sign and verify
+        env:
+          UPDATER_SIGNING_KEY: ${{ secrets.UPDATER_SIGNING_KEY }}
+          UPDATER_SIGNING_KEY_PASSWORD: ${{ secrets.UPDATER_SIGNING_KEY_PASSWORD }}
+        run: |
+          echo "signing test" > "$RUNNER_TEMP/dummy"
+          .github/scripts/sign.sh "$RUNNER_TEMP/dummy"

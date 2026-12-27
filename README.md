@@ -148,7 +148,9 @@ Releases are built, signed and published by [`.github/workflows/release.yml`](.g
 One-time setup (repository owner): under **Settings → Secrets and variables → Actions**, add two repository secrets:
 
 - `UPDATER_SIGNING_KEY`: the content of the updater private key file, the key with ID `7E925295FA6C13FA`. Its public key is in [`packaging/updater.pub`](packaging/updater.pub) and built into every release since 1.0.0.
-- `UPDATER_SIGNING_KEY_PASSWORD`: the key's password (an empty value if it has none).
+- `UPDATER_SIGNING_KEY_PASSWORD`: the key's password (leave it out if it has none).
+
+To check them, run the [Test the signing key](.github/workflows/test-signing-key.yml) workflow from the Actions tab. It signs a dummy file and publishes nothing.
 
 The release fails if the key is missing, and checks every signature against `packaging/updater.pub` before publishing, so a wrong key can't reach users.
 
