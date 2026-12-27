@@ -50,6 +50,12 @@ fn unsaved(h: &H) -> usize {
     h.state().editor().map_or(0, |e| e.unsaved_count())
 }
 
+/// A text with shortcuts as this system shows them.
+fn shown(text: &str) -> String {
+    use prismatic::keymap::{ALT, CTRL};
+    text.replace("Ctrl", CTRL).replace("Alt", ALT)
+}
+
 #[test]
 fn ctrl_comma_opens_settings_and_escape_returns_focus() {
     let mut h = harness(App::with_prefs(Prefs::default()));
@@ -206,7 +212,7 @@ fn rebound_save_saves_with_the_new_combo_only() {
     assert_eq!(
         prismatic::keymap::Keymap::from_prefs(&h.state().prefs().keybindings)
             .tip("Save", prismatic::keymap::Command::Save),
-        "Save (Ctrl+Alt+S)"
+        shown("Save (Ctrl+Alt+S)")
     );
 
     edit_gold(&mut h, "4321");
@@ -231,7 +237,7 @@ fn conflicting_combo_offers_swap_and_blocked_combo_says_why() {
     start_change(&mut h, "Save");
     h.key_press_modifiers(Modifiers::COMMAND, Key::C);
     h.run_steps(3);
-    h.get_by_label_contains("Ctrl+C can't be a shortcut: text fields use it");
+    h.get_by_label_contains(&shown("Ctrl+C can't be a shortcut: text fields use it"));
     assert_eq!(h.state().prefs().keybindings["save"], "Ctrl+S");
     h.key_press(Key::Escape);
     h.run_steps(3);
@@ -246,13 +252,16 @@ fn conflicting_combo_offers_swap_and_blocked_combo_says_why() {
     start_change(&mut h, "Save");
     h.key_press_modifiers(Modifiers::COMMAND, Key::B);
     h.run_steps(3);
-    h.get_by_label("Ctrl+B is already the shortcut for Select all or none.");
+    h.get_by_label(&shown(
+        "Ctrl+B is already the shortcut for Select all or none.",
+    ));
     assert_eq!(
         h.state().prefs().keybindings["save"],
         "Ctrl+S",
         "nothing changed yet"
     );
-    h.get_by_label_contains("Swap: Save gets Ctrl+B").click();
+    h.get_by_label_contains(&shown("Swap: Save gets Ctrl+B"))
+        .click();
     h.run_steps(3);
     let keys = &h.state().prefs().keybindings;
     assert_eq!(keys["save"], "Ctrl+B");
@@ -262,7 +271,7 @@ fn conflicting_combo_offers_swap_and_blocked_combo_says_why() {
     start_change(&mut h, "Reload the save");
     h.key_press_modifiers(Modifiers::COMMAND, Key::B);
     h.run_steps(3);
-    h.get_by_label("Ctrl+B is already the shortcut for Save.");
+    h.get_by_label(&shown("Ctrl+B is already the shortcut for Save."));
     h.get_by_role_and_label(Role::Button, "Replace").click();
     h.run_steps(3);
     let keys = &h.state().prefs().keybindings;
@@ -290,8 +299,8 @@ fn shortcuts_overlay_lists_the_current_bindings() {
     h.key_press(Key::F1);
     h.run_steps(3);
     assert_eq!(h.state().dialog_count(), 1);
-    h.get_by_label("Save: Ctrl+Alt+S");
-    h.get_by_label("Settings: Ctrl+,");
+    h.get_by_label(&shown("Save: Ctrl+Alt+S"));
+    h.get_by_label(&shown("Settings: Ctrl+,"));
     h.key_press(Key::Escape);
     h.run_steps(3);
     assert_eq!(h.state().dialog_count(), 0);

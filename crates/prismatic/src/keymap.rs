@@ -238,13 +238,25 @@ pub fn parse_combo(text: &str) -> Option<KeyboardShortcut> {
     Some(KeyboardShortcut::new(modifiers, key?))
 }
 
-fn modifier_parts(m: Modifiers) -> Vec<&'static str> {
+/// The command and option keys as people read them on this system.
+pub const CTRL: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+pub const ALT: &str = if cfg!(target_os = "macos") {
+    "Option"
+} else {
+    "Alt"
+};
+
+fn modifier_parts(m: Modifiers, ctrl: &'static str, alt: &'static str) -> Vec<&'static str> {
     let mut parts = Vec::new();
     if m.command || m.ctrl || m.mac_cmd {
-        parts.push("Ctrl");
+        parts.push(ctrl);
     }
     if m.alt {
-        parts.push("Alt");
+        parts.push(alt);
     }
     if m.shift {
         parts.push("Shift");
@@ -255,14 +267,15 @@ fn modifier_parts(m: Modifiers) -> Vec<&'static str> {
 /// Shortcut → "Ctrl+Shift+Z", the form stored in preferences (key names,
 /// so "Ctrl+Comma" rather than "Ctrl+,", which can't be split on `+`).
 pub fn format_combo(shortcut: KeyboardShortcut) -> String {
-    let mut parts = modifier_parts(shortcut.modifiers);
+    let mut parts = modifier_parts(shortcut.modifiers, "Ctrl", "Alt");
     parts.push(shortcut.logical_key.name());
     parts.join("+")
 }
 
-/// Shortcut → the text people read: "Ctrl+,", "Ctrl+/", "F1".
+/// Shortcut → the text people read: "Ctrl+,", "Ctrl+/", "F1" ("Cmd+," on
+/// macOS).
 pub fn display_combo(shortcut: KeyboardShortcut) -> String {
-    let mut parts = modifier_parts(shortcut.modifiers);
+    let mut parts = modifier_parts(shortcut.modifiers, CTRL, ALT);
     let key = match shortcut.logical_key {
         // egui's symbol for Minus is the typographic minus sign.
         Key::Minus => "-",
@@ -367,6 +380,10 @@ pub fn check_blocked(shortcut: KeyboardShortcut) -> Option<Blocked> {
     if !m.command && !m.alt && !is_function_key(key) {
         return Some(Blocked::NeedsModifier);
     }
+    // app.rs quits with it.
+    if cfg!(target_os = "macos") && m.command && !m.alt && key == Q {
+        return Some(Blocked::CloseWindow);
+    }
     if m.command && !m.alt {
         if !m.shift && matches!(key, A | C | V | X) {
             return Some(Blocked::TextEditing);
@@ -470,16 +487,21 @@ mod tests {
         parse_combo(text).unwrap()
     }
 
+    /// A shortcut as this system shows it.
+    fn shown(text: &str) -> String {
+        text.replace("Ctrl", CTRL).replace("Alt", ALT)
+    }
+
     #[test]
     fn defaults_match_the_design_record() {
         let k = Keymap::default();
-        assert_eq!(k.text(Command::Save), "Ctrl+S");
-        assert_eq!(k.text(Command::Redo), "Ctrl+Shift+Z");
-        assert_eq!(k.text(Command::RedoAlt), "Ctrl+Y");
-        assert_eq!(k.text(Command::OpenFolder), "Ctrl+O");
-        assert_eq!(k.text(Command::OpenSettings), "Ctrl+,");
+        assert_eq!(k.text(Command::Save), shown("Ctrl+S"));
+        assert_eq!(k.text(Command::Redo), shown("Ctrl+Shift+Z"));
+        assert_eq!(k.text(Command::RedoAlt), shown("Ctrl+Y"));
+        assert_eq!(k.text(Command::OpenFolder), shown("Ctrl+O"));
+        assert_eq!(k.text(Command::OpenSettings), shown("Ctrl+,"));
         assert_eq!(k.text(Command::ShowShortcuts), "F1");
-        assert_eq!(k.text(Command::ShowShortcutsAlt), "Ctrl+/");
+        assert_eq!(k.text(Command::ShowShortcutsAlt), shown("Ctrl+/"));
     }
 
     #[test]
@@ -489,11 +511,11 @@ mod tests {
         map.insert("reload".to_string(), "Ctrl+Nonsense".to_string());
         map.insert("toggle_batch".to_string(), String::new());
         let k = Keymap::from_prefs(&map);
-        assert_eq!(k.text(Command::Save), "Ctrl+Alt+W");
-        assert_eq!(k.text(Command::Reload), "Ctrl+R");
+        assert_eq!(k.text(Command::Save), shown("Ctrl+Alt+W"));
+        assert_eq!(k.text(Command::Reload), shown("Ctrl+R"));
         assert_eq!(k.text(Command::ToggleBatch), "", "empty means unbound");
         assert_eq!(k.tip("Select all", Command::ToggleBatch), "Select all");
-        assert_eq!(k.tip("Save", Command::Save), "Save (Ctrl+Alt+W)");
+        assert_eq!(k.tip("Save", Command::Save), shown("Save (Ctrl+Alt+W)"));
     }
 
     #[test]
@@ -512,9 +534,9 @@ mod tests {
     fn stored_and_displayed_forms() {
         let s = sc("Ctrl+Comma");
         assert_eq!(format_combo(s), "Ctrl+Comma");
-        assert_eq!(display_combo(s), "Ctrl+,");
+        assert_eq!(display_combo(s), shown("Ctrl+,"));
         assert_eq!(sc(","), KeyboardShortcut::new(Modifiers::NONE, Key::Comma));
-        assert_eq!(display_combo(sc("Alt+Minus")), "Alt+-");
+        assert_eq!(display_combo(sc("Alt+Minus")), shown("Alt+-"));
     }
 
     #[test]
@@ -588,13 +610,13 @@ mod tests {
         let mut map = crate::prefs::default_keybindings();
         swap(&mut map, Command::Save, sc("Ctrl+B"), Command::ToggleBatch);
         let k = Keymap::from_prefs(&map);
-        assert_eq!(k.text(Command::Save), "Ctrl+B");
-        assert_eq!(k.text(Command::ToggleBatch), "Ctrl+S");
+        assert_eq!(k.text(Command::Save), shown("Ctrl+B"));
+        assert_eq!(k.text(Command::ToggleBatch), shown("Ctrl+S"));
 
         let mut map = crate::prefs::default_keybindings();
         replace(&mut map, Command::Save, sc("Ctrl+B"), Command::ToggleBatch);
         let k = Keymap::from_prefs(&map);
-        assert_eq!(k.text(Command::Save), "Ctrl+B");
+        assert_eq!(k.text(Command::Save), shown("Ctrl+B"));
         assert_eq!(k.text(Command::ToggleBatch), "");
         assert!(!is_default(&map, Command::Save));
 
@@ -610,7 +632,7 @@ mod tests {
         map.insert("save".into(), "Ctrl+Alt+S".into());
         assert_eq!(reset(&mut map, Command::Save), Some(Command::Reload));
         let k = Keymap::from_prefs(&map);
-        assert_eq!(k.text(Command::Save), "Ctrl+S");
+        assert_eq!(k.text(Command::Save), shown("Ctrl+S"));
         assert_eq!(k.text(Command::Reload), "");
     }
 

@@ -22,6 +22,7 @@ use crate::editor::humanize::humanize_path;
 use crate::editor::model::{Document, EditCommand};
 use crate::editor::rawtree::{self, Filters, Kind, Row, SearchResult};
 use crate::fonts::role;
+use crate::keymap::CTRL;
 use crate::tasks::{self, Task};
 use crate::theme::{palette, Palette};
 use crate::widgets;
@@ -755,11 +756,11 @@ pub fn ui(
                     toggle = Some(row.pointer.clone());
                     ui.close();
                 }
-                if ui.button("Copy value (Ctrl+C)").clicked() {
+                if ui.button(format!("Copy value ({CTRL}+C)")).clicked() {
                     copy = Some((row.pointer.clone(), false));
                     ui.close();
                 }
-                if ui.button("Copy path (Ctrl+Shift+C)").clicked() {
+                if ui.button(format!("Copy path ({CTRL}+Shift+C)")).clicked() {
                     copy = Some((row.pointer.clone(), true));
                     ui.close();
                 }

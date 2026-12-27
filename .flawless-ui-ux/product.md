@@ -10,7 +10,7 @@ The core promise is that a save is never lost. Every write is preceded by a back
 
 ## Platforms and stack
 
-- Windows and Linux desktop. No macOS target today. *(confirmed)*
+- Windows, Linux and macOS desktop. *(macOS since the user request of 2026-12-27)*
 - Being rewritten from Tauri + Svelte to native Rust with egui. The Rust engine code is kept. *(confirmed, user request)*
 
 ## Supported engines
@@ -34,7 +34,7 @@ RPG Maker MV/MZ, RPG Maker VX Ace, Ren'Py, Wolf RPG Editor, Unity (JSON/XML/ES3)
 
 ## Delivery constraints
 
-- Keep the installers (MSI, deb, rpm, AppImage) and the standalone Windows exe; no setup.exe. *(confirmed, user request 2026-12-24)*
+- Keep the installers (MSI, deb, rpm, AppImage) and the standalone Windows exe; no setup.exe. *(confirmed, user request 2026-12-24)* The same releases as ReasonCraft besides: portable zip, tar.gz, Flatpak, universal macOS DMG, and the ARM and 32-bit Windows builds. *(user request 2026-12-27)*
 - Keep auto-update: existing 1.0.0 installs must be able to update to the egui version through the published `latest.json` and its minisign signature. *(confirmed)*
 - App identifier `com.extremehunt.prismatic`, product name "Prismatic", GPL-3.0. *(repository observation)*
 

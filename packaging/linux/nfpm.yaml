@@ -4,9 +4,9 @@
 #
 # .deb and .rpm packages (nfpm: https://nfpm.goreleaser.com). Run by package.sh, which stages the
 # file tree, substitutes its path for ${STAGE} (nfpm doesn't expand env vars in `src`) and exports
-# VERSION. The name is the one of the 1.0.0 packages, so these upgrade them.
+# VERSION and NFPM_ARCH. The name is the one of the 1.0.0 packages, so these upgrade them.
 name: prismatic
-arch: amd64
+arch: ${NFPM_ARCH}
 platform: linux
 version: ${VERSION}
 # semver: 2.1.0-rc.1 becomes 2.1.0~rc.1 in deb/rpm, so pre-releases sort before the release.
@@ -27,7 +27,8 @@ description: |-
 # run time, so they are not ELF NEEDED entries and the packages have to name them. The file dialogs
 # go through the XDG desktop portal, or zenity without one.
 #
-# The rpm names the libraries by soname, which is the same on every rpm distribution.
+# The rpm names the libraries by soname, which is the same on every rpm distribution; `(64bit)`
+# marks a library of any 64-bit architecture.
 #
 # glibc 2.35: the build runs on Ubuntu 22.04, so the binary needs that version at most.
 overrides:

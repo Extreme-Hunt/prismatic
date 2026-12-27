@@ -5,7 +5,7 @@
 <h1 align="center">Prismatic</h1>
 
 <p align="center">
-  A save editor for single-player games on Windows and Linux.<br>
+  A save editor for single-player games on Windows, Linux and macOS.<br>
   Change gold, items, party members, variables and switches, or anything else in the raw save, without losing a save.
 </p>
 
@@ -45,18 +45,26 @@ Debug mode is a switch at the bottom left of the editor. It lists the files it a
 
 Get the latest release from the [Releases page](https://github.com/Extreme-Hunt/prismatic/releases/latest).
 
-**Windows** (64-bit, Windows 10 or later):
+**Windows** 10 or later. Most computers need the `x64` files; `arm64` is for Windows on ARM and `x86` for 32-bit Windows.
 
 - `….msi`: installer. Installs for you alone (no administrator rights) or for everyone.
-- `…-standalone.exe`: no installation; run it from any folder.
+- `…-standalone.exe`: no installation; run it from any folder. `…-portable.zip` holds the same exe with the licences.
 
-**Linux** (x86_64):
+**Linux** on `x86_64` or `aarch64` (64-bit ARM), with glibc 2.35 or later:
 
 - `….deb` for Debian, Ubuntu and derivatives: `sudo apt install ./prismatic-*.deb`
 - `….rpm` for Fedora, openSUSE and derivatives: `sudo dnf install ./prismatic-*.rpm`
-- `….AppImage` for any distribution with glibc 2.35 or later: `chmod +x prismatic-*.AppImage`, then run it.
+- `….AppImage` for any distribution: `chmod +x prismatic-*.AppImage`, then run it.
+- `….flatpak`: `flatpak install --user ./prismatic-*.flatpak`. It can read and change all your files, as games keep saves anywhere.
+- `….tar.gz`: unpack it anywhere and run `bin/prismatic`.
 
-Prismatic checks for updates at startup and verifies each download against the release signature. **Settings → General → Updates** chooses Automatic (download in the background, then offer to restart), Notify (offer the update) or Off.
+**macOS** 11 or later, Apple silicon and Intel:
+
+- `…-macos-universal.dmg`: open it and drag Prismatic to Applications. The app isn't notarized by Apple, so macOS blocks it the first time. On macOS 15 and later, allow it under **System Settings → Privacy & Security → Open Anyway**; on macOS 11 to 14, right-click the app and choose **Open**.
+
+`SHA256SUMS.txt` lists the checksums, and `gh attestation verify <file> --repo Extreme-Hunt/prismatic` shows that GitHub built a file from this repository.
+
+Prismatic checks for updates at startup and verifies each download against the release signature. **Settings → General → Updates** chooses Automatic (download in the background, then offer to restart), Notify (offer the update) or Off. The Flatpak, the tar.gz and the macOS app don't replace themselves: they tell you about a new version and link to it.
 
 **Updating from 1.0.0:** on Linux, use **Settings → Check for updates** once and 1.0.0 installs 2.0.0 over itself. On Windows, download the MSI and open it: it replaces a 1.0.0 installed with the MSI (choose *Everyone*), and asks you to uninstall one installed with `setup.exe` first. From 2.0.0 on, Prismatic checks for updates on its own. Settings from 1.x are not carried over. See the [changelog](CHANGELOG.md).
 
@@ -68,12 +76,12 @@ Engines marked *game folder* want the folder the game is installed in and find t
 |---|---|---|
 | RPG Maker MV / MZ | game folder (with `Game.exe`) | `www/save` (MV) or `save` (MZ) |
 | RPG Maker VX Ace | game folder (with `Game.exe` and `Data`) | `Save*.rvdata2` in the game folder |
-| Ren'Py | game folder (with `game` and `renpy`) | `game/saves`, and `%APPDATA%\RenPy\<game>` on Windows or `~/.renpy/<game>` on Linux |
+| Ren'Py | game folder (with `game` and `renpy`) | `game/saves`, and `%APPDATA%\RenPy\<game>` on Windows `~/.renpy/<game>` on Linux or `~/Library/RenPy/<game>` on macOS |
 | Wolf RPG Editor | game folder (with `Game.exe` and `Data`) | `Save` |
 | Pixel Game Maker MV | game folder (with `Resources`) | `Resources/save` |
-| Unity | save folder | Windows: `%USERPROFILE%\AppData\LocalLow\<company>\<game>`; Linux: `~/.config/unity3d/<company>/<game>` |
+| Unity | save folder | Windows: `%USERPROFILE%\AppData\LocalLow\<company>\<game>`; Linux: `~/.config/unity3d/<company>/<game>`; macOS: `~/Library/Application Support/<company>/<game>` |
 | Unreal Engine | save folder | Usually `%LOCALAPPDATA%\<game>\Saved\SaveGames` |
-| Flash / AIR | save folder | Windows: `%APPDATA%\Macromedia\Flash Player\#SharedObjects`; Linux: `~/.macromedia/Flash_Player/#SharedObjects` |
+| Flash / AIR | save folder | Windows: `%APPDATA%\Macromedia\Flash Player\#SharedObjects`; Linux: `~/.macromedia/Flash_Player/#SharedObjects`; macOS: `~/Library/Preferences/Macromedia/Flash Player/#SharedObjects` |
 | SugarCube / Twine 2 | save folder | Wherever you exported the `.save` files (often Downloads) |
 | SQLite | save folder | Next to the game's data; depends on the game |
 
@@ -103,8 +111,6 @@ sudo apt-get install libwayland-dev libxkbcommon-dev libxcb-render0-dev \
 ```
 
 On Windows, the MSVC toolchain (Visual Studio Build Tools) is the default; the GNU toolchain works too, with MSYS2's `windres` on the `PATH` for the exe's icon.
-
-[`.cargo/config.toml`](.cargo/config.toml) builds with the `+aes,+sse2` target features, which `gxhash` (used by marshal-rs for VX Ace saves) requires. Builds need an x86_64 CPU with AES-NI.
 
 Checks, as CI runs them:
 
@@ -137,7 +143,7 @@ prismatic/
 
 ## Releasing
 
-Releases are built, signed and published by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a version tag is pushed. The packages are built and tested by [`build.yml`](.github/workflows/build.yml), the workflow that also checks every pull request, with [`packaging/windows/package.ps1`](packaging/windows/package.ps1) (WiX 5) and [`packaging/linux/package.sh`](packaging/linux/package.sh) (nfpm and appimagetool), which also run locally. A separate job signs them with [`sign.sh`](.github/scripts/sign.sh); it is the only one that gets the key, and it compiles nothing. Then come `cargo xtask latest-json` and `cargo xtask verify` (see [`xtask/src/main.rs`](xtask/src/main.rs)).
+Releases are built, signed and published by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a version tag is pushed. The packages are built and tested by [`build.yml`](.github/workflows/build.yml), the workflow that also checks every pull request, with [`packaging/windows/package.ps1`](packaging/windows/package.ps1) (WiX 5), [`packaging/linux/package.sh`](packaging/linux/package.sh) (nfpm and appimagetool), [`packaging/linux/flatpak-bundle.sh`](packaging/linux/flatpak-bundle.sh) and [`packaging/macos/package.sh`](packaging/macos/package.sh), which also run locally. A separate job signs them with [`sign.sh`](.github/scripts/sign.sh); it is the only one that gets the key, and it compiles nothing. Then come `cargo xtask latest-json` and `cargo xtask verify` (see [`xtask/src/main.rs`](xtask/src/main.rs)).
 
 One-time setup (repository owner): under **Settings → Secrets and variables → Actions**, add two repository secrets:
 
@@ -151,7 +157,7 @@ To release:
 1. Set `version` in [`crates/prismatic/Cargo.toml`](crates/prismatic/Cargo.toml), for example `2.0.0`, and make sure `CHANGELOG.md` has a `## [2.0.0]` section; it becomes the release notes.
 2. Tag and push: `git tag v2.0.0 && git push origin v2.0.0`. The tag must match the version.
 
-The workflow builds the MSI and the standalone exe on Windows and the deb, rpm and AppImage on Linux, signs them, publishes the release as the latest one, and uploads `latest.json` last.
+The workflow builds every package under [Download and install](#download-and-install), signs those that update themselves, adds `SHA256SUMS.txt`, publishes the release as the latest one, and uploads `latest.json` last.
 
 ## Licence
 

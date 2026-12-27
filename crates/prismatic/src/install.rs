@@ -5,8 +5,10 @@
 //! - MSI: the installer records its folder in the registry, under HKLM when
 //!   it installed for everyone and under HKCU otherwise.
 //! - AppImage: its runtime sets `$APPIMAGE` and `$APPDIR`.
-//! - deb and rpm: `share/prismatic/package-type` next to the `bin` folder
-//!   says `deb` or `rpm` (written by `packaging/linux/package.sh`).
+//! - deb, rpm, tar.gz and Flatpak: `share/prismatic/package-type` next to the
+//!   `bin` folder names the package (written by `packaging/linux/package.sh`
+//!   and the Flatpak manifest).
+//! - macOS: the binary runs from inside an `.app` bundle.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -17,11 +19,17 @@ pub enum InstallKind {
         /// Installed for everyone, not for one user.
         per_machine: bool,
     },
-    /// The standalone exe (Windows, no installer).
+    /// The standalone exe, or the same one from the portable zip (Windows, no
+    /// installer).
     Portable,
     AppImage,
     Deb,
     Rpm,
+    /// Unpacked from the tar.gz.
+    Tarball,
+    Flatpak,
+    /// Copied from the DMG.
+    MacApp,
 }
 
 impl InstallKind {
@@ -33,6 +41,14 @@ impl InstallKind {
         *CURRENT.get_or_init(|| detect(&std::env::current_exe().ok()?))
     }
 
+    /// Whether the updater can install over this copy. For the others it only
+    /// tells about a new version and links to it: an unpacked tar.gz has no
+    /// one folder to replace, a Flatpak can't change itself, and macOS asks the
+    /// user to allow each new copy of an app without a Developer ID.
+    pub fn updates_itself(self) -> bool {
+        !matches!(self, Self::Tarball | Self::Flatpak | Self::MacApp)
+    }
+
     /// In words, for Settings › About and `--version`.
     pub fn label(kind: Option<Self>) -> &'static str {
         match kind {
@@ -42,6 +58,9 @@ impl InstallKind {
             Some(Self::AppImage) => "AppImage",
             Some(Self::Deb) => "Debian package",
             Some(Self::Rpm) => "RPM package",
+            Some(Self::Tarball) => "tar.gz archive",
+            Some(Self::Flatpak) => "Flatpak",
+            Some(Self::MacApp) => "macOS app",
             None => "not packaged (built from source)",
         }
     }
@@ -64,13 +83,18 @@ fn detect(exe: &Path) -> Option<InstallKind> {
     linux_kind(exe, app_dir.as_deref().map(Path::new))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn detect(exe: &Path) -> Option<InstallKind> {
+    mac_kind(exe)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn detect(_exe: &Path) -> Option<InstallKind> {
     None
 }
 
 /// The MSI's folders for everyone and for this user, if it recorded them. An
-/// exe outside them is a standalone one, also beside an installed copy.
+/// exe outside them is a portable one, also beside an installed copy.
 #[cfg(any(windows, test))]
 fn windows_kind(exe: &Path, machine: Option<&Path>, user: Option<&Path>) -> InstallKind {
     let is_in = |folder: Option<&Path>| folder.is_some_and(|f| same_folder(exe.parent(), f));
@@ -102,8 +126,20 @@ fn linux_kind(exe: &Path, app_dir: Option<&Path>) -> Option<InstallKind> {
     match std::fs::read_to_string(file).ok()?.trim() {
         "deb" => Some(InstallKind::Deb),
         "rpm" => Some(InstallKind::Rpm),
+        "tar.gz" => Some(InstallKind::Tarball),
+        "flatpak" => Some(InstallKind::Flatpak),
         _ => None,
     }
+}
+
+/// `Prismatic.app/Contents/MacOS/Prismatic`.
+#[cfg(any(target_os = "macos", test))]
+fn mac_kind(exe: &Path) -> Option<InstallKind> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?.extension()?;
+    (macos.ends_with("MacOS") && contents.ends_with("Contents") && bundle == "app")
+        .then_some(InstallKind::MacApp)
 }
 
 /// `Software\Prismatic\InstallDir` under `hive` (`packaging/windows/prismatic.wxs`).
@@ -169,7 +205,7 @@ mod tests {
         };
         assert_eq!(kind(&machine), InstallKind::Msi { per_machine: true });
         assert_eq!(kind(&user), InstallKind::Msi { per_machine: false });
-        // A standalone exe on a computer that has an installed copy too.
+        // A portable copy on a computer that has an installed copy too.
         assert_eq!(kind(&dir.folder("downloads")), InstallKind::Portable);
         let exe = user.join("prismatic.exe");
         assert_eq!(windows_kind(&exe, None, None), InstallKind::Portable);
@@ -198,11 +234,24 @@ mod tests {
         for (text, kind) in [
             ("deb\n", Some(InstallKind::Deb)),
             ("rpm\n", Some(InstallKind::Rpm)),
+            ("tar.gz\n", Some(InstallKind::Tarball)),
+            ("flatpak\n", Some(InstallKind::Flatpak)),
             ("else\n", None),
         ] {
             std::fs::write(&package_type, text).unwrap();
             assert_eq!(linux_kind(&exe, None), kind, "{text}");
         }
+    }
+
+    #[test]
+    fn the_macos_app_is_recognised_by_its_bundle() {
+        let kind = |exe: &str| mac_kind(Path::new(exe));
+        assert_eq!(
+            kind("/Applications/Prismatic.app/Contents/MacOS/Prismatic"),
+            Some(InstallKind::MacApp)
+        );
+        assert_eq!(kind("/src/prismatic/target/release/prismatic"), None);
+        assert_eq!(kind("/prismatic"), None);
     }
 
     #[test]

@@ -4,9 +4,10 @@
 //!
 //! 1. [`check`] fetches [`MANIFEST_URL`] and compares its version with the
 //!    running one. The platform entry is chosen from how this copy was
-//!    installed ([`InstallKind`]): `{os}-x86_64-{installer}`,
-//!    then `{os}-x86_64` where that is the same kind of file, and
-//!    `windows-x86_64-portable` for the standalone exe.
+//!    installed ([`InstallKind`]) and its architecture:
+//!    `{os}-{arch}-{installer}`, then `linux-x86_64` for the AppImage, as
+//!    1.0.0 did. Copies that can't update themselves
+//!    ([`InstallKind::updates_itself`]) get a link to the release instead.
 //! 2. [`download_and_verify`] downloads the file and checks its minisign
 //!    signature against the key in `packaging/updater.pub` (key ID
 //!    7E925295FA6C13FA, the one built into 1.0.0).
@@ -23,12 +24,23 @@ use base64::Engine;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+#[cfg(any(windows, target_os = "linux", test))]
+use std::path::Path;
 use std::time::Duration;
 
 /// Where every release publishes its manifest.
 pub const MANIFEST_URL: &str =
     "https://github.com/Extreme-Hunt/prismatic/releases/latest/download/latest.json";
+
+/// Where people download a new version themselves.
+pub const RELEASE_PAGE: &str = "https://github.com/Extreme-Hunt/prismatic/releases/latest";
+
+/// This build's architecture in latest.json keys, as Tauri names them.
+const ARCH: &str = if cfg!(target_arch = "x86") {
+    "i686"
+} else {
+    std::env::consts::ARCH
+};
 
 /// The updater public key (base64 of the minisign public-key file).
 pub const PUBLIC_KEY: &str = include_str!("../../../../packaging/updater.pub");
@@ -62,15 +74,17 @@ pub type Result<T> = std::result::Result<T, UpdateError>;
 pub use crate::install::InstallKind;
 
 impl InstallKind {
-    /// The latest.json keys to try, in order. The generic `linux-x86_64`
-    /// is the AppImage, so only an AppImage may use it.
-    pub fn manifest_keys(self) -> Vec<&'static str> {
+    /// The latest.json keys to try, in order; none for a copy that doesn't
+    /// update itself. The generic `linux-{arch}` is the AppImage, so only an
+    /// AppImage may use it.
+    pub fn manifest_keys(self) -> Vec<String> {
         match self {
-            Self::Msi { .. } => vec!["windows-x86_64-msi"],
-            Self::Portable => vec!["windows-x86_64-portable"],
-            Self::AppImage => vec!["linux-x86_64-appimage", "linux-x86_64"],
-            Self::Deb => vec!["linux-x86_64-deb"],
-            Self::Rpm => vec!["linux-x86_64-rpm"],
+            Self::Msi { .. } => vec![format!("windows-{ARCH}-msi")],
+            Self::Portable => vec![format!("windows-{ARCH}-portable")],
+            Self::AppImage => vec![format!("linux-{ARCH}-appimage"), format!("linux-{ARCH}")],
+            Self::Deb => vec![format!("linux-{ARCH}-deb")],
+            Self::Rpm => vec![format!("linux-{ARCH}-rpm")],
+            Self::Tarball | Self::Flatpak | Self::MacApp => Vec::new(),
         }
     }
 }
@@ -81,8 +95,9 @@ pub struct UpdateInfo {
     pub version: semver::Version,
     pub notes: String,
     pub pub_date: Option<String>,
+    /// The file, or [`RELEASE_PAGE`] for a copy that doesn't update itself.
     pub url: String,
-    /// base64 of the minisign signature text.
+    /// base64 of the minisign signature text (empty with [`RELEASE_PAGE`]).
     pub signature: String,
     pub kind: InstallKind,
 }
@@ -133,8 +148,18 @@ pub fn select_update(
     if version <= *current {
         return Ok(None);
     }
+    if !kind.updates_itself() {
+        return Ok(Some(UpdateInfo {
+            version,
+            notes: manifest.notes.unwrap_or_default(),
+            pub_date: manifest.pub_date,
+            url: RELEASE_PAGE.into(),
+            signature: String::new(),
+            kind,
+        }));
+    }
     let keys = kind.manifest_keys();
-    let Some(entry) = keys.iter().find_map(|k| manifest.platforms.get(*k)) else {
+    let Some(entry) = keys.iter().find_map(|k| manifest.platforms.get(k)) else {
         return Err(UpdateError::NoDownload {
             version: version.to_string(),
             tried: keys.join(", "),
@@ -287,6 +312,11 @@ pub fn install(update: VerifiedUpdate) -> Result<()> {
         InstallKind::AppImage => ty == FileType::AppImage,
         InstallKind::Deb => ty == FileType::Deb,
         InstallKind::Rpm => ty == FileType::Rpm,
+        InstallKind::Tarball | InstallKind::Flatpak | InstallKind::MacApp => {
+            return Err(UpdateError::Unsupported(
+                InstallKind::label(Some(update.info.kind)).into(),
+            ))
+        }
     };
     if !expected {
         return Err(UpdateError::Install(format!(
@@ -298,7 +328,8 @@ pub fn install(update: VerifiedUpdate) -> Result<()> {
 }
 
 /// A fresh folder in the temp directory for the downloaded installer.
-fn temp_dir_for(version: &semver::Version) -> Result<PathBuf> {
+#[cfg(any(windows, target_os = "linux"))]
+fn temp_dir_for(version: &semver::Version) -> Result<std::path::PathBuf> {
     let base = std::env::temp_dir();
     for attempt in 0..100u32 {
         let dir = base.join(format!(
@@ -318,7 +349,7 @@ fn temp_dir_for(version: &semver::Version) -> Result<PathBuf> {
 
 /// Replace `target` with `bytes` atomically: write a temp file in the same
 /// folder, copy the permissions, then rename it over the original.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 fn replace_file(target: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let dir = target
@@ -443,7 +474,7 @@ mod platform {
         match update.info.kind {
             InstallKind::AppImage => {
                 let appimage = std::env::var_os("APPIMAGE")
-                    .map(PathBuf::from)
+                    .map(std::path::PathBuf::from)
                     .ok_or_else(|| UpdateError::Unsupported("AppImage without $APPIMAGE".into()))?;
                 replace_file(&appimage, &update.bytes)?;
                 relaunch(&appimage)

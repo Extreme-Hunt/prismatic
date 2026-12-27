@@ -44,10 +44,9 @@ impl RenpyPlugin {
                 }
             }
 
-            // Linux native: ~/.renpy/<save_dir>/
-            #[cfg(target_os = "linux")]
-            if let Some(home) = dirs::home_dir() {
-                let renpy_saves = home.join(".renpy").join(&save_dir_name);
+            // ~/.renpy/<save_dir>/ on Linux, ~/Library/RenPy/<save_dir>/ on macOS
+            if let Some(saves) = crate::platform::renpy_saves_dir() {
+                let renpy_saves = saves.join(&save_dir_name);
                 if renpy_saves.is_dir() {
                     dirs.push(renpy_saves);
                 }
@@ -77,11 +76,9 @@ impl RenpyPlugin {
             }
         }
 
-        // Also check ~/.renpy/ on Linux for any directory matching the game name
-        #[cfg(target_os = "linux")]
+        // Also check there for any directory matching the game name
         if dirs.is_empty() {
-            if let Some(home) = dirs::home_dir() {
-                let renpy_dir = home.join(".renpy");
+            if let Some(renpy_dir) = crate::platform::renpy_saves_dir() {
                 if renpy_dir.is_dir() {
                     let game_name = game_dir
                         .file_name()
@@ -265,6 +262,10 @@ impl EnginePlugin for RenpyPlugin {
             save_dir_hint: Some(if cfg!(target_os = "windows") {
                 "Select the game folder (the one containing the game and renpy folders).\n\
                  Saves are read from game/saves and %APPDATA%\\RenPy\\<save directory>."
+                    .to_string()
+            } else if cfg!(target_os = "macos") {
+                "Select the game folder (the one containing the game and renpy folders).\n\
+                 Saves are read from game/saves and ~/Library/RenPy/<save directory>."
                     .to_string()
             } else {
                 "Select the game folder (the one containing the game and renpy folders).\n\

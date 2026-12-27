@@ -1,6 +1,6 @@
 # Adapted from ReasonCraft (https://github.com/Extreme-Hunt/ReasonCraft, packaging/windows/install-msi-smoke.ps1
 # at da8fcf6), used under MIT OR Apache-2.0; changed: also updates as the in-app updater does, and
-# the copies left by Prismatic 1.0.0.
+# the copies left by Prismatic 1.0.0 (x64 only, as 1.0.0 was).
 
 <#
 .SYNOPSIS
@@ -9,8 +9,9 @@
 .DESCRIPTION
   1. Per user: installs with the updater's arguments, runs the installed exe with --version, updates
      it the same way (one product stays registered, the app is started again) and uninstalls.
-  2. Over the 1.0.0 MSI (test-v1.wxs, per machine): a per-user install is refused; with ALLUSERS=1
-     it replaces 1.0.0 in the same folder. Then uninstalls.
+  2. Per machine: x64 over the 1.0.0 MSI (test-v1.wxs, per machine), where a per-user install is
+     refused and one with ALLUSERS=1 replaces 1.0.0 in the same folder; the others afresh. Then
+     uninstalls.
   3. With a copy from 1.0.0's setup program registered: refused.
 
   It changes the machine it runs on, so it runs only in GitHub Actions or with -AllowInstall (a test
@@ -21,8 +22,10 @@ param(
   [Parameter(Mandatory = $true)] [string] $Msi,
   # A second build of the package (each has its own product code), to update to.
   [Parameter(Mandatory = $true)] [string] $UpdateMsi,
-  # Must not take itself for the installed copy beside it.
+  # Neither must take itself for the installed copy beside it.
   [Parameter(Mandatory = $true)] [string] $Standalone,
+  [Parameter(Mandatory = $true)] [string] $Portable,
+  [Parameter(Mandatory = $true)] [ValidateSet('x64', 'x86', 'arm64')] [string] $Arch,
   [switch] $AllowInstall
 )
 $ErrorActionPreference = 'Stop'
@@ -34,7 +37,9 @@ if ($env:GITHUB_ACTIONS -ne 'true' -and -not $AllowInstall) {
 $Msi = (Resolve-Path -LiteralPath $Msi).Path
 $UpdateMsi = (Resolve-Path -LiteralPath $UpdateMsi).Path
 $userDir = Join-Path $env:LOCALAPPDATA 'Programs\Prismatic'
-$machineDir = Join-Path $env:ProgramFiles 'Prismatic'
+# An x86 package goes into Program Files (x86) and the 32-bit view of the registry.
+$machineDir = Join-Path $(if ($Arch -eq 'x86') { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }) 'Prismatic'
+$machineKey = if ($Arch -eq 'x86') { 'HKLM:\Software\WOW6432Node\Prismatic' } else { 'HKLM:\Software\Prismatic' }
 $setupKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Prismatic'
 foreach ($existing in $userDir, $machineDir, $setupKey) {
   if (Test-Path -LiteralPath $existing) { throw "$existing exists already: this check must not touch an installed copy." }
@@ -86,8 +91,10 @@ try {
   Write-Output '== per user'
   Invoke-Msiexec 'install' "/i `"$Msi`" $perUser"
   Assert-Runs (Resolve-Path -LiteralPath $Standalone).Path 'standalone exe'
+  Expand-Archive -LiteralPath $Portable -DestinationPath (Join-Path $work 'portable')
+  Assert-Runs (Get-Item (Join-Path $work 'portable\*\prismatic.exe')).FullName 'standalone exe'
   Assert-Runs (Join-Path $userDir 'prismatic.exe') 'installed with the MSI for one user'
-  if (Test-Path 'HKLM:\Software\Prismatic') { throw 'A per-user install must not register under HKLM (the app would take itself for per-machine).' }
+  if (Test-Path $machineKey) { throw 'A per-user install must not register under HKLM (the app would take itself for per-machine).' }
   Invoke-Msiexec 'update' "/i `"$UpdateMsi`" $perUser"
   Assert-Runs (Join-Path $userDir 'prismatic.exe') 'installed with the MSI for one user'
   if (@(Get-InstalledVersions).Count -ne 1) { throw 'Expected one registered product after the update.' }
@@ -95,24 +102,28 @@ try {
   Invoke-Msiexec 'uninstall' "/x `"$UpdateMsi`""
   if (Test-Path -LiteralPath $userDir) { throw "Uninstalling left $userDir behind." }
 
-  Write-Output '== over the 1.0.0 MSI'
-  # With 1.0.0's file version: Windows Installer keeps an exe that is newer than the package's.
-  $v1Source = Join-Path $work 'v1.cs'
-  $v1Exe = Join-Path $work 'v1.exe'
-  Set-Content -LiteralPath $v1Source -Value '[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")] class V1 { static void Main() { } }'
-  & (Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo "/out:$v1Exe" $v1Source
-  if ($LASTEXITCODE -ne 0) { throw 'Building the 1.0.0 stand-in exe failed.' }
-  wix build (Join-Path $PSScriptRoot 'test-v1.wxs') -arch x64 -d "Exe=$v1Exe" -pdbtype none -o $v1
-  if ($LASTEXITCODE -ne 0) { throw 'Building the 1.0.0 stand-in failed.' }
-  Invoke-Msiexec 'v1' "/i `"$v1`""
-  Invoke-Msiexec 'v1-per-user' "/i `"$Msi`" $perUser" 1603
-  Assert-Log 'v1-per-user' 'already installed for everyone' 'The per-user install beside 1.0.0 was refused for another reason.'
-  Invoke-Msiexec 'v1-upgrade' "/i `"$Msi`" $perMachine"
+  if ($Arch -eq 'x64') {
+    Write-Output '== over the 1.0.0 MSI'
+    # With 1.0.0's file version: Windows Installer keeps an exe that is newer than the package's.
+    $v1Source = Join-Path $work 'v1.cs'
+    $v1Exe = Join-Path $work 'v1.exe'
+    Set-Content -LiteralPath $v1Source -Value '[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")] class V1 { static void Main() { } }'
+    & (Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo "/out:$v1Exe" $v1Source
+    if ($LASTEXITCODE -ne 0) { throw 'Building the 1.0.0 stand-in exe failed.' }
+    wix build (Join-Path $PSScriptRoot 'test-v1.wxs') -arch x64 -d "Exe=$v1Exe" -pdbtype none -o $v1
+    if ($LASTEXITCODE -ne 0) { throw 'Building the 1.0.0 stand-in failed.' }
+    Invoke-Msiexec 'v1' "/i `"$v1`""
+    Invoke-Msiexec 'v1-per-user' "/i `"$Msi`" $perUser" 1603
+    Assert-Log 'v1-per-user' 'already installed for everyone' 'The per-user install beside 1.0.0 was refused for another reason.'
+  } else {
+    Write-Output '== per machine'
+  }
+  Invoke-Msiexec 'machine' "/i `"$Msi`" $perMachine"
   $versions = @(Get-InstalledVersions)
   if ($versions.Count -ne 1 -or $versions[0] -eq '1.0.0') { throw "Expected only the new version, found: $($versions -join ', ')." }
   Assert-Runs (Join-Path $machineDir 'prismatic.exe') 'installed with the MSI for everyone'
-  if (-not (Get-ItemProperty 'HKLM:\Software\Prismatic').InstallDir) { throw 'A per-machine install must record InstallDir under HKLM (the app reads it).' }
-  Invoke-Msiexec 'v1-uninstall' "/x `"$Msi`""
+  if (-not (Get-ItemProperty $machineKey).InstallDir) { throw 'A per-machine install must record InstallDir under HKLM (the app reads it).' }
+  Invoke-Msiexec 'machine-uninstall' "/x `"$Msi`""
   if (Test-Path -LiteralPath $machineDir) { throw "Uninstalling left $machineDir behind." }
 
   Write-Output "== beside 1.0.0's setup program"

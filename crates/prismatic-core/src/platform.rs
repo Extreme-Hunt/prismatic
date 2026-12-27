@@ -1,12 +1,47 @@
 use std::path::PathBuf;
 
+/// The user's configuration folder, for `%APPDATA%` and native saves:
+/// `~/.config`, on macOS `~/Library/Application Support`.
+fn config_dir() -> Option<PathBuf> {
+    sandboxed("HOST_XDG_CONFIG_HOME", ".config").or_else(dirs::config_dir)
+}
+
+/// The user's data folder, for `%LOCALAPPDATA%`: `~/.local/share`, on macOS
+/// `~/Library/Application Support`.
+fn data_local_dir() -> Option<PathBuf> {
+    sandboxed("HOST_XDG_DATA_HOME", ".local/share").or_else(dirs::data_local_dir)
+}
+
+/// In a Flatpak the XDG folders are the app's own; games use the system's.
+/// `None` outside a Flatpak.
+fn sandboxed(host_variable: &str, in_home: &str) -> Option<PathBuf> {
+    std::env::var_os("FLATPAK_ID")?;
+    match std::env::var_os(host_variable) {
+        Some(dir) if !dir.is_empty() => Some(dir.into()),
+        _ => Some(dirs::home_dir()?.join(in_home)),
+    }
+}
+
+/// Where Ren'Py keeps saves besides the game's own folder: `~/.renpy`, on
+/// macOS `~/Library/RenPy`. `None` on Windows (`%APPDATA%\RenPy`).
+pub fn renpy_saves_dir() -> Option<PathBuf> {
+    let folder = if cfg!(target_os = "windows") {
+        return None;
+    } else if cfg!(target_os = "macos") {
+        "Library/RenPy"
+    } else {
+        ".renpy"
+    };
+    Some(dirs::home_dir()?.join(folder))
+}
+
 /// Expand Windows-style `%VAR%` placeholders in a path string.
 ///
 /// On Windows: resolves APPDATA, LOCALAPPDATA, USERPROFILE from the environment.
-/// On Linux: maps Windows variable names to XDG equivalents via the `dirs` crate:
-///   - `%APPDATA%`      -> `dirs::config_dir()`  (~/.config)
-///   - `%LOCALAPPDATA%` -> `dirs::data_local_dir()` (~/.local/share)
-///   - `%USERPROFILE%`  -> `dirs::home_dir()` (~)
+/// Elsewhere: maps Windows variable names to the system's own folders:
+///   - `%APPDATA%`      -> `config_dir()`
+///   - `%LOCALAPPDATA%` -> `data_local_dir()`
+///   - `%USERPROFILE%`  -> the home folder
 ///
 /// Unknown `%VAR%` placeholders are left as-is.
 /// Normalizes path separators after expansion.
@@ -25,11 +60,11 @@ pub fn expand_env(path: &str) -> String {
             result = result.replace("%USERPROFILE%", &userprofile);
         }
     } else {
-        // On Linux, map Windows env var names to XDG equivalents
-        if let Some(dir) = dirs::config_dir() {
+        // Elsewhere, map Windows env var names to the equivalents
+        if let Some(dir) = config_dir() {
             result = result.replace("%APPDATA%", &dir.to_string_lossy());
         }
-        if let Some(dir) = dirs::data_local_dir() {
+        if let Some(dir) = data_local_dir() {
             result = result.replace("%LOCALAPPDATA%", &dir.to_string_lossy());
         }
         if let Some(dir) = dirs::home_dir() {

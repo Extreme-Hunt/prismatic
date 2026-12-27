@@ -278,6 +278,12 @@ impl App {
         }
 
         let mut actions = Vec::new();
+        // Quitting closes the window, which asks about unsaved edits. The app
+        // menu, whose Quit wouldn't, is off (main.rs).
+        #[cfg(target_os = "macos")]
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         // Closing the window with unsaved edits asks first.
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.unsaved() > 0
         {
@@ -642,6 +648,10 @@ impl App {
                 self.dialogs.push(ctx, Box::new(ShortcutsOverlay), opener);
             }
             AppAction::InstallUpdate => {
+                if let Some(page) = self.updates.download_page() {
+                    ctx.open_url(egui::OpenUrl::new_tab(page));
+                    return (more, false);
+                }
                 // Installing quits the app, so never with edits unsaved.
                 let unsaved = match &self.screen {
                     Screen::Editor(editor) => editor.unsaved_count(),

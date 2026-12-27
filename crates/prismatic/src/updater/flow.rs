@@ -11,6 +11,9 @@
 //!   the error with Retry. An error is never reported as "up to date".
 //! - [`AppAction::InstallUpdate`] (the toast and Settings buttons)
 //!   downloads if needed and installs; installing exits the app.
+//! - A copy that can't update itself ([`crate::install::InstallKind::updates_itself`]) gets
+//!   "Download" instead, in every mode: a link to the release
+//!   ([`UpdateFlow::download_page`]).
 //!
 //! The check itself is a [`CheckFn`], so tests swap in one that never
 //! touches the network ([`UpdateFlow::with_checker`]).
@@ -35,7 +38,11 @@ pub enum UpdateStatus {
     Checking,
     /// The last manual check found nothing newer.
     UpToDate,
-    Available(String),
+    Available {
+        version: String,
+        /// Prismatic installs it; otherwise it links to the download.
+        installs: bool,
+    },
     Downloading {
         version: String,
         /// 0–100, when the size is known.
@@ -149,7 +156,10 @@ impl UpdateFlow {
                 Some(Outcome::Failed(e)) => UpdateStatus::Failed(e.clone()),
             },
             State::Checking { .. } => UpdateStatus::Checking,
-            State::Available(info) => UpdateStatus::Available(info.version.to_string()),
+            State::Available(info) => UpdateStatus::Available {
+                version: info.version.to_string(),
+                installs: info.kind.updates_itself(),
+            },
             State::Downloading {
                 version, percent, ..
             } => UpdateStatus::Downloading {
@@ -158,6 +168,14 @@ impl UpdateFlow {
             },
             State::Ready(update) => UpdateStatus::Ready(update.info().version.to_string()),
             State::Installing { version, .. } => UpdateStatus::Installing(version.clone()),
+        }
+    }
+
+    /// Where to download the found update, for a copy that can't update itself.
+    pub fn download_page(&self) -> Option<&str> {
+        match &self.state {
+            State::Available(info) if !info.kind.updates_itself() => Some(&info.url),
+            _ => None,
         }
     }
 
@@ -240,13 +258,14 @@ impl UpdateFlow {
                 let finished = task.is_finished();
                 match polled.result {
                     Some(Ok(Some(info))) => {
-                        if self.mode == UpdateMode::Auto && !manual {
+                        let installs = info.kind.updates_itself();
+                        if self.mode == UpdateMode::Auto && !manual && installs {
                             self.spawn_download(ctx, info, false);
                         } else {
                             if !manual {
                                 notify.info_with_action(
                                     format!("Version {} is available", info.version),
-                                    "Update",
+                                    if installs { "Update" } else { "Download" },
                                     AppAction::InstallUpdate,
                                 );
                             }

@@ -24,6 +24,11 @@ impl EnginePlugin for FlashSolPlugin {
                  Typically found in:\n\
                  C:\\Users\\<you>\\AppData\\Roaming\\Macromedia\\Flash Player\\#SharedObjects"
                     .to_string()
+            } else if cfg!(target_os = "macos") {
+                "Select the folder containing your .sol save files.\n\
+                 Typically found in:\n\
+                 ~/Library/Preferences/Macromedia/Flash Player/#SharedObjects"
+                    .to_string()
             } else {
                 "Select the folder containing your .sol save files.\n\
                  Typically found in:\n\

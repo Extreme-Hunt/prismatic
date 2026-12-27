@@ -55,6 +55,10 @@ windows-sys = { version = "0.101", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Turns off the default app menu (main.rs); the same winit as eframe's.
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { version = "0.30", default-features = false }
+
 [build-dependencies]
 # Icon and version info in prismatic.exe (MSVC rc.exe or GNU windres).
 winresource = "0.1"

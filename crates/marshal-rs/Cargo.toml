@@ -43,9 +43,6 @@ version = "2.10.0"
 [dependencies.encoding_rs]
 version = "0.8.35"
 
-[dependencies.gxhash]
-version = "5.0.0"
-
 [dependencies.indexmap]
 version = "2.12.1"
 features = ["serde"]

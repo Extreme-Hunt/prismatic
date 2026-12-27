@@ -65,11 +65,16 @@ pub fn formats(info: &EngineInfo) -> String {
 /// `None` for engines whose folder is the game's own install folder.
 pub fn default_dir(engine_id: &str) -> Option<String> {
     let windows = cfg!(target_os = "windows");
+    let macos = cfg!(target_os = "macos");
     let dir = match engine_id {
         "flash" if windows => "%APPDATA%\\Macromedia\\Flash Player\\#SharedObjects".to_string(),
+        "flash" if macos => {
+            "%USERPROFILE%/Library/Preferences/Macromedia/Flash Player/#SharedObjects".to_string()
+        }
         "flash" => "%USERPROFILE%/.macromedia/Flash_Player/#SharedObjects".to_string(),
         "unreal-engine" => "%LOCALAPPDATA%".to_string(),
         "unity" if windows => "%LOCALAPPDATA%Low".to_string(),
+        "unity" if macos => "%APPDATA%".to_string(),
         "unity" => "%APPDATA%/unity3d".to_string(),
         "sugarcube" => return downloads_dir(),
         _ => return None,
