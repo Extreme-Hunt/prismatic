@@ -97,6 +97,10 @@ From 2.0.0 on, Prismatic checks for updates on its own.
 - The update behaviour setting was stored but never used.
 - A failed update check was reported as "You're on the latest version".
 
+- An update that failed could leave no Prismatic installed; now the old version
+  stays. Unsaved edits are asked about right before an update restarts the app,
+  a download that stops receiving data reports an error, and an update is
+  accepted only if it was signed as that version for your system.
 - RPG Maker VX Ace: saving lost links between the game's objects and damaged
   some numbers. Now only the values you edited change, large numbers, decimals,
   EXP and equipment are saved correctly, and a save that can't be written back

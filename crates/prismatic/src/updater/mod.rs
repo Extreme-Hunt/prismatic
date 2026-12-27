@@ -10,12 +10,13 @@
 //!    ([`InstallKind::updates_itself`]) get a link to the release instead.
 //! 2. [`download_and_verify`] downloads the file and checks its minisign
 //!    signature against the key in `packaging/updater.pub` (key ID
-//!    7E925295FA6C13FA, the one built into 1.0.0).
-//! 3. [`install`] hands over: `msiexec /i <msi> /passive` in the scope of
-//!    this copy (for one user, or `ALLUSERS=1`), the
-//!    AppImage or the portable exe replaced in place, or `pkexec dpkg -i` /
-//!    `pkexec rpm -U`. On success the process exits (the installer or the
-//!    new copy starts the app again).
+//!    7E925295FA6C13FA, the one built into 1.0.0), and that it was signed as
+//!    the offered version's file for this installation.
+//! 3. [`install`] replaces the AppImage or the portable exe in place, or runs
+//!    `pkexec dpkg -i` / `pkexec rpm -U`.
+//! 4. [`Restart::run`] starts the new copy, or for an MSI
+//!    `msiexec /i <msi> /passive` in the scope of this copy (for one user, or
+//!    `ALLUSERS=1`), which starts the app again. Then the app exits.
 
 pub mod flow;
 
@@ -26,6 +27,7 @@ use std::collections::HashMap;
 use std::io::Read;
 #[cfg(any(windows, target_os = "linux", test))]
 use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// Where every release publishes its manifest.
@@ -65,6 +67,8 @@ pub enum UpdateError {
     Signature(String),
     #[error("couldn't install the update: {0}")]
     Install(String),
+    #[error("the update is installed, but couldn't be started: {0}")]
+    Restart(String),
     #[error("couldn't install the update: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -86,6 +90,27 @@ impl InstallKind {
             Self::Rpm => vec![format!("linux-{ARCH}-rpm")],
             Self::Tarball | Self::Flatpak | Self::MacApp => Vec::new(),
         }
+    }
+
+    /// The name that `version`'s file for this copy has in a release, as the
+    /// scripts in `packaging/` name it; none for a copy that doesn't update
+    /// itself.
+    fn file_name(self, version: &semver::Version) -> Option<String> {
+        let windows_arch = match ARCH {
+            "x86_64" => "x64",
+            "i686" => "x86",
+            "aarch64" => "arm64",
+            other => other,
+        };
+        let ending = match self {
+            Self::Msi { .. } => format!("windows-{windows_arch}.msi"),
+            Self::Portable => format!("windows-{windows_arch}-standalone.exe"),
+            Self::AppImage => format!("linux-{ARCH}.AppImage"),
+            Self::Deb => format!("linux-{ARCH}.deb"),
+            Self::Rpm => format!("linux-{ARCH}.rpm"),
+            Self::Tarball | Self::Flatpak | Self::MacApp => return None,
+        };
+        Some(format!("prismatic-{version}-{ending}"))
     }
 }
 
@@ -187,6 +212,8 @@ fn agent(global_timeout: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_global(global_timeout)
+        // A download may take long, but not stand still.
+        .timeout_per_read(Some(Duration::from_secs(30)))
         .user_agent(format!("Prismatic/{CURRENT_VERSION}"))
         .build()
         .into()
@@ -212,10 +239,19 @@ pub fn check() -> Result<Option<UpdateInfo>> {
 /// called as bytes arrive (`total` when the server sends a length).
 pub fn download_and_verify(
     info: &UpdateInfo,
-    mut progress: impl FnMut(u64, Option<u64>),
+    progress: impl FnMut(u64, Option<u64>),
 ) -> Result<VerifiedUpdate> {
-    let response = agent(None)
-        .get(&info.url)
+    let bytes = download(&agent(None), &info.url, progress)?;
+    verify_download(info.clone(), bytes, PUBLIC_KEY)
+}
+
+fn download(
+    agent: &ureq::Agent,
+    url: &str,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>> {
+    let response = agent
+        .get(url)
         .call()
         .map_err(|e| UpdateError::Network(e.to_string()))?;
     let total = response.body().content_length();
@@ -242,17 +278,29 @@ pub fn download_and_verify(
         }
         progress(bytes.len() as u64, total);
     }
-    verify_download(info.clone(), bytes, PUBLIC_KEY)
+    Ok(bytes)
 }
 
 /// Check `bytes` against the update's signature and `public_key`, the way
-/// tauri-plugin-updater 2.10.0 does.
+/// tauri-plugin-updater 2.10.0 does, and that they were signed as the offered
+/// file: latest.json isn't signed, so its version alone proves nothing.
 fn verify_download(info: UpdateInfo, bytes: Vec<u8>, public_key: &str) -> Result<VerifiedUpdate> {
-    verify_signature(&bytes, &info.signature, public_key)?;
+    let comment = verify_signature(&bytes, &info.signature, public_key)?;
+    // `timestamp:<seconds>\tfile:<name>`, from .github/scripts/sign.sh.
+    let signed = comment.split('\t').find_map(|f| f.strip_prefix("file:"));
+    let wanted = info.kind.file_name(&info.version);
+    if signed.is_none() || signed != wanted.as_deref() {
+        return Err(UpdateError::Signature(format!(
+            "it was signed as {}, not as {}",
+            signed.unwrap_or("an unnamed file"),
+            wanted.as_deref().unwrap_or("a file for this installation"),
+        )));
+    }
     Ok(VerifiedUpdate { info, bytes })
 }
 
-pub fn verify_signature(data: &[u8], signature_b64: &str, public_key_b64: &str) -> Result<()> {
+/// Returns the signature's trusted comment, which the signature covers too.
+fn verify_signature(data: &[u8], signature_b64: &str, public_key_b64: &str) -> Result<String> {
     let bad = |e: String| UpdateError::Signature(e);
     let pk_text = decode_text(public_key_b64).map_err(|e| bad(format!("public key: {e}")))?;
     let public_key = minisign_verify::PublicKey::decode(&pk_text)
@@ -262,7 +310,8 @@ pub fn verify_signature(data: &[u8], signature_b64: &str, public_key_b64: &str) 
         .map_err(|e| bad(format!("signature: {e}")))?;
     public_key
         .verify(data, &signature, true)
-        .map_err(|e| bad(e.to_string()))
+        .map_err(|e| bad(e.to_string()))?;
+    Ok(signature.trusted_comment().to_string())
 }
 
 fn decode_text(b64: &str) -> std::result::Result<String, String> {
@@ -300,11 +349,11 @@ fn file_type(bytes: &[u8]) -> FileType {
     }
 }
 
-/// Install a verified update. On success this does not return: it starts
-/// the installer (which restarts the app) or the replaced copy, and exits.
-/// Call it off the UI thread: the Linux package managers wait for a
-/// password.
-pub fn install(update: VerifiedUpdate) -> Result<()> {
+/// Do the part of the install that the running app survives, and return what
+/// restarts it. Call it off the UI thread: the Linux package managers wait
+/// for a password. The app exits only in [`Restart::run`], so its caller can
+/// first ask about edits made in the meantime.
+pub fn install(update: VerifiedUpdate) -> Result<Restart> {
     let ty = file_type(&update.bytes);
     let expected = match update.info.kind {
         InstallKind::Msi { .. } => ty == FileType::Msi,
@@ -327,9 +376,37 @@ pub fn install(update: VerifiedUpdate) -> Result<()> {
     platform::install(update)
 }
 
+/// The last step of an update, from [`install`].
+#[derive(Debug)]
+pub enum Restart {
+    /// The new version is in place; start this file.
+    Program(PathBuf),
+    /// The MSI replaces the files itself, so the app has to be closed for it.
+    /// It is written to disk only when it runs: until then nobody can change it.
+    #[cfg(windows)]
+    Msi(Box<VerifiedUpdate>),
+}
+
+impl Restart {
+    /// Start the new version or the installer. The caller exits the app when
+    /// this succeeds.
+    pub fn run(&self) -> Result<()> {
+        match self {
+            Self::Program(exe) => std::process::Command::new(exe)
+                .spawn()
+                .map(drop)
+                .map_err(|e| {
+                    UpdateError::Restart(format!("{e}. Close Prismatic and open it again"))
+                }),
+            #[cfg(windows)]
+            Self::Msi(update) => platform::run_msi(update),
+        }
+    }
+}
+
 /// A fresh folder in the temp directory for the downloaded installer.
 #[cfg(any(windows, target_os = "linux"))]
-fn temp_dir_for(version: &semver::Version) -> Result<std::path::PathBuf> {
+fn temp_dir_for(version: &semver::Version) -> Result<PathBuf> {
     let base = std::env::temp_dir();
     for attempt in 0..100u32 {
         let dir = base.join(format!(
@@ -347,16 +424,12 @@ fn temp_dir_for(version: &semver::Version) -> Result<std::path::PathBuf> {
     ))
 }
 
-/// Replace `target` with `bytes` atomically: write a temp file in the same
-/// folder, copy the permissions, then rename it over the original.
-#[cfg(any(target_os = "linux", test))]
+/// Replace `target` with `bytes`. The new file is first written in full beside
+/// it, so a full disk leaves the old one in place.
+#[cfg(any(windows, target_os = "linux", test))]
 fn replace_file(target: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
-    let dir = target
-        .parent()
-        .ok_or_else(|| UpdateError::Install(format!("{} has no folder", target.display())))?;
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let temp = dir.join(format!(".{name}.update-{}", std::process::id()));
+    let temp = beside(target, "update")?;
     let result = (|| -> std::io::Result<()> {
         let mut file = std::fs::File::create(&temp)?;
         file.write_all(bytes)?;
@@ -364,7 +437,7 @@ fn replace_file(target: &Path, bytes: &[u8]) -> Result<()> {
         drop(file);
         let permissions = std::fs::metadata(target)?.permissions();
         std::fs::set_permissions(&temp, permissions)?;
-        std::fs::rename(&temp, target)
+        swap_in(&temp, target)
     })();
     if let Err(e) = result {
         std::fs::remove_file(&temp).ok();
@@ -376,23 +449,128 @@ fn replace_file(target: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// `.{name}.{what}-{pid}` in the folder of `target`.
+#[cfg(any(windows, target_os = "linux", test))]
+fn beside(target: &Path, what: &str) -> Result<PathBuf> {
+    let dir = target
+        .parent()
+        .ok_or_else(|| UpdateError::Install(format!("{} has no folder", target.display())))?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    Ok(dir.join(format!(".{name}.{what}-{}", std::process::id())))
+}
+
+#[cfg(all(unix, any(target_os = "linux", test)))]
+fn swap_in(new: &Path, target: &Path) -> std::io::Result<()> {
+    std::fs::rename(new, target)
+}
+
+/// Windows can't overwrite or delete a running exe, but it can rename it. The
+/// old one is put back if the new one can't take its place; otherwise
+/// [`clean_up`] removes it when the new version starts.
+#[cfg(windows)]
+fn swap_in(new: &Path, target: &Path) -> std::io::Result<()> {
+    let old = beside(target, "old").map_err(|e| std::io::Error::other(e.to_string()))?;
+    std::fs::rename(target, &old)?;
+    std::fs::rename(new, target).map_err(|e| match std::fs::rename(&old, target) {
+        Ok(()) => e,
+        Err(undo) => std::io::Error::other(format!(
+            "{e}; the old version is now {} ({undo})",
+            old.display()
+        )),
+    })
+}
+
+/// Remove what earlier updates left behind, in the background: the old
+/// standalone exe, and the MSI, which its installer needed after the app had
+/// closed. Linux updates leave nothing.
+pub fn clean_up() {
+    #[cfg(windows)]
+    std::thread::spawn(|| {
+        if let Ok(exe) = std::env::current_exe() {
+            // The version that started this one may still be closing.
+            for _ in 0..20 {
+                if remove_old_exes(&exe) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+        // Old enough that no installer still reads it.
+        let day = Duration::from_secs(24 * 60 * 60);
+        remove_installers(&std::env::temp_dir(), day);
+    });
+}
+
+/// Whether none is left of the files that [`swap_in`] renamed.
+#[cfg(windows)]
+fn remove_old_exes(exe: &Path) -> bool {
+    let (Some(dir), Some(name)) = (exe.parent(), exe.file_name()) else {
+        return true;
+    };
+    let prefix = format!(".{}.old-", name.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    let mut none_left = true;
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let pid = file.to_str().and_then(|n| n.strip_prefix(&prefix));
+        if pid.is_some_and(|p| p.parse::<u32>().is_ok()) {
+            none_left &= std::fs::remove_file(entry.path()).is_ok();
+        }
+    }
+    none_left
+}
+
+/// Remove the folders of [`temp_dir_for`] in `temp` that are older than `age`.
+#[cfg(windows)]
+fn remove_installers(temp: &Path, age: Duration) {
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name
+            .to_str()
+            .is_some_and(|n| n.starts_with("Prismatic-") && n.contains("-updater-"));
+        let old = entry
+            .metadata()
+            .ok()
+            .filter(|m| m.is_dir())
+            .and_then(|m| m.modified().ok()?.elapsed().ok())
+            .is_some_and(|elapsed| elapsed >= age);
+        if ours && old {
+            std::fs::remove_dir_all(entry.path()).ok();
+        }
+    }
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
-    pub(super) fn install(update: VerifiedUpdate) -> Result<()> {
+    pub(super) fn install(update: VerifiedUpdate) -> Result<Restart> {
+        if matches!(update.info.kind, InstallKind::Msi { .. }) {
+            return Ok(Restart::Msi(Box::new(update)));
+        }
+        let exe = std::env::current_exe()?;
+        // Through a link, the file it points to.
+        replace_file(&exe.canonicalize()?, &update.bytes)?;
+        Ok(Restart::Program(exe))
+    }
+
+    pub(super) fn run_msi(update: &VerifiedUpdate) -> Result<()> {
         let info = &update.info;
-        let InstallKind::Msi { per_machine } = info.kind else {
-            return replace_portable(&update);
-        };
+        let per_machine = info.kind == InstallKind::Msi { per_machine: true };
         let dir = temp_dir_for(&info.version)?;
         let path = dir.join(format!("Prismatic-{}-installer.msi", info.version));
-        std::fs::write(&path, &update.bytes)?;
         let (file, params) = msiexec_command(&path, per_machine);
-        shell_execute(&file, &params)?;
-        std::process::exit(0);
+        let result = std::fs::write(&path, &update.bytes)
+            .map_err(UpdateError::from)
+            .and_then(|()| shell_execute(&file, &params));
+        if result.is_err() {
+            std::fs::remove_dir_all(&dir).ok();
+        }
+        result
     }
 
     /// `msiexec` and its parameters. The MSI installs for one user unless told
@@ -448,19 +626,6 @@ mod platform {
         }
         Ok(())
     }
-
-    fn replace_portable(update: &VerifiedUpdate) -> Result<()> {
-        let exe = std::env::current_exe()?;
-        let dir = temp_dir_for(&update.info.version)?;
-        let new_exe = dir.join("prismatic.exe");
-        std::fs::write(&new_exe, &update.bytes)?;
-        self_replace::self_replace(&new_exe).map_err(|e| {
-            UpdateError::Install(format!("couldn't replace {}: {e}", exe.display()))
-        })?;
-        std::fs::remove_dir_all(&dir).ok();
-        std::process::Command::new(&exe).spawn()?;
-        std::process::exit(0);
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -468,24 +633,24 @@ mod platform {
     use super::*;
     use std::process::Command;
 
-    pub(super) fn install(update: VerifiedUpdate) -> Result<()> {
+    pub(super) fn install(update: VerifiedUpdate) -> Result<Restart> {
         // Resolve before replacing: afterwards /proc/self/exe reads "(deleted)".
         let exe = std::env::current_exe()?;
         match update.info.kind {
             InstallKind::AppImage => {
                 let appimage = std::env::var_os("APPIMAGE")
-                    .map(std::path::PathBuf::from)
+                    .map(PathBuf::from)
                     .ok_or_else(|| UpdateError::Unsupported("AppImage without $APPIMAGE".into()))?;
                 replace_file(&appimage, &update.bytes)?;
-                relaunch(&appimage)
+                Ok(Restart::Program(appimage))
             }
             InstallKind::Deb => {
                 package_install(&update, "prismatic.deb", "dpkg", "-i")?;
-                relaunch(&exe)
+                Ok(Restart::Program(exe))
             }
             InstallKind::Rpm => {
                 package_install(&update, "prismatic.rpm", "rpm", "-U")?;
-                relaunch(&exe)
+                Ok(Restart::Program(exe))
             }
             other => Err(UpdateError::Unsupported(format!("{other:?} on Linux"))),
         }
@@ -522,17 +687,12 @@ mod platform {
             ))),
         }
     }
-
-    fn relaunch(exe: &Path) -> Result<()> {
-        Command::new(exe).spawn()?;
-        std::process::exit(0);
-    }
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
     use super::*;
-    pub(super) fn install(_update: VerifiedUpdate) -> Result<()> {
+    pub(super) fn install(_update: VerifiedUpdate) -> Result<Restart> {
         Err(UpdateError::Unsupported(std::env::consts::OS.into()))
     }
 }

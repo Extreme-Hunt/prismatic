@@ -294,7 +294,7 @@ impl App {
             self.shortcuts(&ctx, &mut actions);
         }
         self.poll_detect(&ctx, &mut actions);
-        self.updates.poll(&ctx, &mut self.notify);
+        actions.extend(self.updates.poll(&ctx, &mut self.notify));
 
         let mut requests = Vec::new();
         let mut clear_drafts = false;
@@ -658,11 +658,15 @@ impl App {
                     Screen::Start => 0,
                 };
                 if unsaved > 0 {
-                    self.notify.info_with_action(
-                        "Save or discard your changes, then update",
-                        "Update",
-                        AppAction::InstallUpdate,
-                    );
+                    let (message, label) = match self.updates.status() {
+                        UpdateStatus::Ready(_) => (
+                            "Save or discard your changes, then restart to update",
+                            "Restart to update",
+                        ),
+                        _ => ("Save or discard your changes, then update", "Update"),
+                    };
+                    self.notify
+                        .info_with_action(message, label, AppAction::InstallUpdate);
                 } else {
                     self.updates.install_now(ctx, &mut self.notify);
                 }
