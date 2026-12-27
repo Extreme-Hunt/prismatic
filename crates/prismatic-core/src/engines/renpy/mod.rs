@@ -7,7 +7,7 @@ use crate::error::{format_err, CoreError, Result};
 use crate::file;
 use chrono::Local;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 const DEBUG_PATCH_FILE: &str = "01-debug-patch.rpy";
@@ -156,101 +156,56 @@ impl RenpyPlugin {
             .map_err(|e| format_err!("Failed to read {name} entry: {e}"))
     }
 
-    /// Parse a .save ZIP file and extract the JSON metadata + raw log data
-    fn parse_save_zip(save_path: &Path) -> Result<serde_json::Value> {
-        let file =
-            fs::File::open(save_path).map_err(|e| format!("Failed to open save file: {e}"))?;
-        let mut archive =
-            zip::ZipArchive::new(file).map_err(|e| format!("Failed to open ZIP archive: {e}"))?;
-
-        let metadata = Self::read_entry(&mut archive, "json")?
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
-
-        // The log is pickle data, which our own VM reads: it knows Ren'Py's types
-        let log_data = match Self::read_entry(&mut archive, "log")? {
-            Some(bytes) => pickle::parse_pickle(&bytes)
-                .map_err(|e| format!("Couldn't understand the save's data: {e}"))?,
-            None => serde_json::Value::Null,
+    /// The variables, and all of the save for the raw view.
+    fn read_log(log: Option<&[u8]>) -> Result<(Vec<pickle::Named>, serde_json::Value)> {
+        let Some(log) = log else {
+            return Ok((Vec::new(), serde_json::Value::Null));
         };
-
-        // Combine metadata and log data
-        let mut combined = serde_json::Map::new();
-        combined.insert("_metadata".into(), metadata);
-        combined.insert("_save_data".into(), log_data);
-        Ok(serde_json::Value::Object(combined))
+        // The log is pickle data, which our own VM reads: it knows Ren'Py's types
+        pickle::read(log)
+            .and_then(|pickle| Ok((pickle.named(), pickle.to_json()?)))
+            .map_err(|e| format_err!("Couldn't understand the save's data: {e}"))
     }
 
-    /// Extract variables from the parsed save data
-    fn extract_variables(raw: &serde_json::Value) -> Option<Vec<Variable>> {
-        // The variables, and the log to roll them back with.
-        let save_data = match raw.get("_save_data")? {
-            serde_json::Value::Array(parts) => parts.first()?,
-            other => other,
-        };
+    fn open_zip(save_path: &Path) -> Result<zip::ZipArchive<fs::File>> {
+        let file =
+            fs::File::open(save_path).map_err(|e| format!("Failed to open save file: {e}"))?;
+        zip::ZipArchive::new(file).map_err(|e| format_err!("Failed to open ZIP archive: {e}"))
+    }
 
-        // Ren'Py stores variables in a dict-like structure
-        // The exact structure depends on the game, but common patterns:
-        // - Direct key-value pairs at top level
-        // - Nested under "store" namespace
-        let mut variables = Vec::new();
-        let mut id = 0u32;
+    fn variables_of(named: Vec<pickle::Named>) -> Vec<Variable> {
+        let variables = (0..).zip(named).map(|(id, named)| Variable {
+            id,
+            name: Some(named.name),
+            value: named.value,
+            group: named.group,
+        });
+        variables.collect()
+    }
 
-        fn extract_from_object(
-            obj: &serde_json::Map<String, serde_json::Value>,
-            vars: &mut Vec<Variable>,
-            id: &mut u32,
-            prefix: &str,
-        ) {
-            for (key, value) in obj {
-                // Skip internal Ren'Py keys
-                if key.starts_with("_") && !key.starts_with("_game") {
-                    continue;
-                }
-                // Skip complex objects for the variable view (they'll be in raw editor)
-                match value {
-                    serde_json::Value::Number(_)
-                    | serde_json::Value::Bool(_)
-                    | serde_json::Value::String(_) => {
-                        let name = if prefix.is_empty() {
-                            key.clone()
-                        } else {
-                            format!("{prefix}.{key}")
-                        };
-                        vars.push(Variable {
-                            id: *id,
-                            name: Some(name),
-                            value: value.clone(),
-                            group: if prefix.is_empty() {
-                                None
-                            } else {
-                                Some(prefix.to_string())
-                            },
-                        });
-                        *id += 1;
+    /// The save with another log.
+    fn with_log(archive: &mut zip::ZipArchive<fs::File>, log: &[u8]) -> Result<Vec<u8>> {
+        let failed = |e: zip::result::ZipError| format_err!("Failed to write the save: {e}");
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..archive.len() {
+            let entry = archive.by_index_raw(i).map_err(failed)?;
+            match &*entry.name().map_err(failed)? {
+                "log" => {
+                    let mut options = zip::write::SimpleFileOptions::default()
+                        .compression_method(entry.compression());
+                    if let Some(time) = entry.last_modified() {
+                        options = options.last_modified_time(time);
                     }
-                    serde_json::Value::Object(inner) => {
-                        let new_prefix = if prefix.is_empty() {
-                            key.clone()
-                        } else {
-                            format!("{prefix}.{key}")
-                        };
-                        extract_from_object(inner, vars, id, &new_prefix);
-                    }
-                    _ => {}
+                    out.start_file("log", options).map_err(failed)?;
+                    out.write_all(log).map_err(|e| failed(e.into()))?;
                 }
+                // Made with a key of the player's for the old log. With a
+                // wrong one Ren'Py never opens the save; without one it asks.
+                "signatures" => {}
+                _ => out.raw_copy_file(entry).map_err(failed)?,
             }
         }
-
-        if let Some(obj) = save_data.as_object() {
-            extract_from_object(obj, &mut variables, &mut id, "");
-        }
-
-        if variables.is_empty() {
-            None
-        } else {
-            Some(variables)
-        }
+        Ok(out.finish().map_err(failed)?.into_inner())
     }
 }
 
@@ -334,9 +289,15 @@ impl EnginePlugin for RenpyPlugin {
     }
 
     fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData> {
-        let raw = Self::parse_save_zip(save_path)?;
+        let mut archive = Self::open_zip(save_path)?;
+        let metadata = Self::read_entry(&mut archive, "json")?
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+        let log = Self::read_entry(&mut archive, "log")?;
+        let (named, shown) = Self::read_log(log.as_deref())?;
 
-        let variables = Self::extract_variables(&raw);
+        let raw = serde_json::json!({ "_metadata": metadata, "_save_data": shown });
+        let variables = Some(Self::variables_of(named)).filter(|v| !v.is_empty());
 
         Ok(SaveData {
             raw,
@@ -349,13 +310,46 @@ impl EnginePlugin for RenpyPlugin {
         })
     }
 
-    fn write_save(&self, _save_path: &Path, _data: &SaveData) -> Result<()> {
-        // It would take a new pickle, and Ren'Py 8 signs its saves.
-        Err("Prismatic can't write Ren'Py saves".into())
+    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
+        let mut archive = Self::open_zip(save_path)?;
+        let Some(log) = Self::read_entry(&mut archive, "log")? else {
+            return Err("the save holds no game data".into());
+        };
+        let pickle = pickle::read(&log)?;
+        let named = pickle.named();
+        let mut expected = named.clone();
+        let mut edits = Vec::new();
+        for variable in data.variables.iter().flatten() {
+            let old = named
+                .get(variable.id as usize)
+                .filter(|old| Some(&old.name) == variable.name.as_ref())
+                .ok_or("the save changed since it was opened. Reload it first")?;
+            if old.value != variable.value {
+                expected[variable.id as usize].value = variable.value.clone();
+                edits.push((old, &variable.value));
+            }
+        }
+        if edits.is_empty() {
+            return Ok(());
+        }
+
+        let log = pickle.edit(&edits)?;
+        // Better no save than a damaged one: what is written must read back
+        // with the edits and nothing else changed.
+        let written = pickle::read(&log)?.named();
+        if !pickle::same_values(&expected, &written) {
+            return Err("this edit can't be written without damaging the save".into());
+        }
+        let bytes = Self::with_log(&mut archive, &log)?;
+        // Windows doesn't replace a file that is open.
+        drop(archive);
+        file::replace(save_path, &bytes)
     }
 
+    /// The log to roll back with is made of Ren'Py's own objects, so only the
+    /// variables can be edited.
     fn write_scope(&self) -> WriteScope {
-        WriteScope::NONE
+        WriteScope::SECTIONS_ONLY
     }
 
     fn resolve_names(&self, game_dir: &Path) -> Result<NameMap> {
@@ -473,6 +467,7 @@ impl RenpyPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn debug_patch_state_comes_from_disk_and_revert_removes_compiled_file() {
@@ -514,37 +509,125 @@ mod tests {
         dir
     }
 
+    /// The game data of saves by Ren'Py 7 and 8, with made-up variables. When
+    /// the save is loaded, the game undoes the last two steps, in which
+    /// `gold`, `fresh`, `hero` and `bag` changed.
+    const LOGS: [&[u8]; 2] = [
+        include_bytes!("test_log_2.pickle"),
+        include_bytes!("test_log_5.pickle"),
+    ];
+
     fn write_zip(path: &Path, log: &[u8]) {
         let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
-        for (name, bytes) in [("json", &br#"{"_save_name": "x"}"#[..]), ("log", log)] {
+        let entries: [(&str, &[u8]); 5] = [
+            ("screenshot.png", b"picture"),
+            ("extra_info", b""),
+            ("json", br#"{"_save_name": "Chapter 1"}"#),
+            ("log", log),
+            ("signatures", b"signature AAAA BBBB"),
+        ];
+        for (name, bytes) in entries {
             zip.start_file::<_, ()>(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
-            std::io::Write::write_all(&mut zip, bytes).unwrap();
+            zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap();
     }
 
+    fn set(data: &mut SaveData, name: &str, value: serde_json::Value) {
+        let mut variables = data.variables.iter_mut().flatten();
+        let variable = variables.find(|v| v.name.as_deref() == Some(name));
+        variable.unwrap_or_else(|| panic!("no {name}")).value = value;
+    }
+
+    fn values(data: &SaveData) -> Vec<(String, serde_json::Value)> {
+        let variables = data.variables.iter().flatten();
+        variables
+            .map(|v| (v.name.clone().unwrap(), v.value.clone()))
+            .collect()
+    }
+
     #[test]
-    fn a_save_is_shown_and_never_written() {
-        let dir = temp_dir("view");
+    fn edits_reach_the_save_and_what_the_game_goes_back_to() {
+        let dir = temp_dir("edit");
         let path = dir.join("1-1-LT1.save");
-        // ({"store.gold": 5}, None): the variables, then the rollback log.
-        write_zip(&path, b"}U\x0astore.goldK\x05sN\x86.");
-        let before = fs::read(&path).unwrap();
-        let data = RenpyPlugin.parse_save(&path, &dir).unwrap();
-        assert_eq!(data.raw["_metadata"]["_save_name"], "x");
-        let variables = data.variables.as_ref().unwrap();
-        assert_eq!(variables[0].name.as_deref(), Some("store.gold"));
-        assert_eq!(variables[0].value, 5);
+        for log in LOGS {
+            write_zip(&path, log);
+            let mut data = RenpyPlugin.parse_save(&path, &dir).unwrap();
+            assert_eq!(
+                RenpyPlugin.write_scope_for(&path, &data),
+                WriteScope::SECTIONS_ONLY
+            );
+            let names: Vec<_> = values(&data).into_iter().map(|(name, _)| name).collect();
+            let expected = "gold big health easy name same_name place fresh hero.hp hero.title \
+                            bag.rope bag.map ui.volume";
+            assert_eq!(names.join(" "), expected);
 
-        assert_eq!(RenpyPlugin.write_scope(), WriteScope::NONE);
-        assert!(RenpyPlugin.write_save(&path, &data).is_err());
-        assert_eq!(fs::read(&path).unwrap(), before);
+            set(&mut data, "gold", json!(99_999));
+            set(&mut data, "big", json!(-5_000_000_000_i64));
+            set(&mut data, "health", json!(1));
+            set(&mut data, "easy", json!(false));
+            set(&mut data, "name", json!("Zo\u{eb}"));
+            set(&mut data, "hero.hp", json!(500));
+            set(&mut data, "hero.title", json!("Captain ".repeat(60)));
+            set(&mut data, "bag.rope", json!(9));
+            RenpyPlugin.write_save(&path, &data).unwrap();
 
-        write_zip(&path, b"}U");
-        let error = RenpyPlugin.parse_save(&path, &dir).unwrap_err().to_string();
-        assert!(error.contains("Couldn't understand"), "{error}");
+            let mut again = RenpyPlugin.parse_save(&path, &dir).unwrap();
+            set(&mut data, "health", json!(1.0));
+            assert_eq!(values(&again), values(&data));
+            // The steps the game undoes, and the one before them.
+            let shown = again.raw["_save_data"][1]["log"].to_string();
+            assert!(!shown.contains("100") && !shown.contains("110"), "{shown}");
+            assert!(shown.contains("Older"), "{shown}");
+
+            let mut archive = RenpyPlugin::open_zip(&path).unwrap();
+            let entries: Vec<_> = (0..archive.len())
+                .map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned())
+                .collect();
+            assert_eq!(entries, ["screenshot.png", "extra_info", "json", "log"]);
+            let picture = RenpyPlugin::read_entry(&mut archive, "screenshot.png");
+            assert_eq!(picture.unwrap().unwrap(), b"picture");
+            drop(archive);
+
+            // Nothing to change: not a byte is written.
+            let before = fs::read(&path).unwrap();
+            RenpyPlugin.write_save(&path, &again).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), before);
+
+            // The game sets it when it loads the save.
+            set(&mut again, "fresh", json!(8));
+            let refused = RenpyPlugin.write_save(&path, &again).unwrap_err();
+            assert!(refused.to_string().contains("save again"), "{refused}");
+            set(&mut again, "fresh", json!(7));
+            set(&mut again, "gold", json!("much"));
+            assert!(RenpyPlugin.write_save(&path, &again).is_err());
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn damaged_saves_are_errors() {
+        for log in LOGS {
+            for len in 0..log.len() {
+                assert!(pickle::read(&log[..len]).is_err(), "{len}");
+            }
+            for i in 0..log.len() {
+                for bit in 0..8 {
+                    let mut bytes = log.to_vec();
+                    bytes[i] ^= 1 << bit;
+                    let Ok(pickle) = pickle::read(&bytes) else {
+                        continue;
+                    };
+                    let _ = pickle.to_json();
+                    let named = pickle.named();
+                    if let Some(first) = named.first() {
+                        let _ = pickle.edit(&[(first, &json!(1))]);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

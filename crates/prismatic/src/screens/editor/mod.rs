@@ -1781,7 +1781,10 @@ impl EditorScreen {
         match self.tab {
             Tab::Party => party::ui(ui, doc, &mut self.party, &query, toggle, out),
             Tab::Inventory => inventory::ui(ui, doc, &mut self.inventory, &query, toggle, out),
-            Tab::Variables => variables::ui(ui, doc, &mut self.variables, &query, toggle, out),
+            Tab::Variables => {
+                let note = crate::engine_meta::save_note(&self.engine.id);
+                variables::ui(ui, doc, &mut self.variables, &query, toggle, note, out);
+            }
             Tab::Switches => switches::ui(ui, doc, &mut self.switches, &query, toggle, out),
             Tab::Raw => {
                 let mut raw_out = raw::Output::default();

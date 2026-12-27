@@ -396,3 +396,29 @@ fn system_fonts_fill_in_scripts_the_bundled_ones_lack() {
         }
     }
 }
+
+#[test]
+fn a_renpy_save_is_edited_and_says_what_the_game_will_ask() {
+    let root = common::temp_dir("typing_renpy");
+    let saves = root.join("game").join("saves");
+    std::fs::create_dir_all(root.join("renpy")).unwrap();
+    std::fs::create_dir_all(&saves).unwrap();
+    let path = saves.join("1-1-LT1.save");
+    let log = include_bytes!("../../prismatic-core/src/engines/renpy/test_log_5.pickle");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    zip.start_file::<_, ()>("log", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    std::io::Write::write_all(&mut zip, log).unwrap();
+    zip.finish().unwrap();
+
+    let mut h = open_recent("renpy", &root, ", Ren'Py", "1-1-LT1,");
+    h.get_by_label_contains("the game may ask whether you trust the save");
+    type_only(&mut h, "Variable 0 gold", "4321");
+    save_and_wait(&mut h);
+    assert_eq!(common::backups(&path).len(), 1);
+    let engines = prismatic_core::engines::EngineRegistry::with_builtin_engines();
+    let written = engines.get_engine("renpy").unwrap();
+    let written = written.parse_save(&path, &root).unwrap();
+    assert_eq!(written.variables.unwrap()[0].value, json!(4321));
+    std::fs::remove_dir_all(&root).ok();
+}

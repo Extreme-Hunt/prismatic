@@ -15,7 +15,7 @@ The core promise is that a save is never lost. Every write is preceded by a back
 
 ## Supported engines
 
-RPG Maker MV/MZ, RPG Maker VX Ace, Ren'Py, Wolf RPG Editor, Unity (JSON/XML/ES3), Unreal (GVAS), Pixel Game Maker MV, Flash/AIR (.sol), SugarCube/Twine 2, SQLite. Debug-mode patches exist for MV, VX Ace, Ren'Py and Wolf. *(confirmed)*
+RPG Maker MV/MZ, RPG Maker VX Ace, Ren'Py, Wolf RPG Editor, Unity (JSON/XML/ES3, .NET binary), Unreal (GVAS), Pixel Game Maker MV, Flash/AIR (.sol), SugarCube/Twine 2, SQLite. Debug-mode patches exist for MV, VX Ace, Ren'Py and Wolf. *(confirmed)*
 
 ## Prioritized tasks
 

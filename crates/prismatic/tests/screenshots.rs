@@ -103,7 +103,7 @@ fn render_screens() {
 
             let card = h.get_by_role_and_label(
                 Role::Button,
-                "Unity, .json, .xml, .es3, opens the save folder",
+                "Unity, .json, .xml, .es3, .dat, .save, .sav, .bin, .gd, opens the save folder",
             );
             card.focus();
             h.step();

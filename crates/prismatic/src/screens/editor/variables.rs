@@ -96,6 +96,7 @@ pub fn ui(
     state: &mut State,
     query: &str,
     toggle: bool,
+    note: Option<&str>,
     out: &mut Out,
 ) {
     let p = palette(ui.ctx());
@@ -186,6 +187,8 @@ pub fn ui(
             ui,
             "Prismatic can't write edits to these variables, so they're shown read-only.",
         );
+    } else if let Some(note) = note {
+        cells::note(ui, note);
     }
 
     if vars.is_empty() {

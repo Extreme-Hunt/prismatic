@@ -6,7 +6,7 @@
 use prismatic_core::engines::flash::FlashSolPlugin;
 use prismatic_core::engines::renpy::RenpyPlugin;
 use prismatic_core::engines::sugarcube::SugarCubePlugin;
-use prismatic_core::engines::types::WriteScope;
+use prismatic_core::engines::types::{SaveData, WriteScope};
 use prismatic_core::engines::unity::UnityPlugin;
 use prismatic_core::engines::unreal_engine::UnrealPlugin;
 use prismatic_core::engines::EnginePlugin;
@@ -62,6 +62,33 @@ fn round_trip(engine: &dyn EnginePlugin, path: &Path) -> &'static str {
         return "CHANGED without an edit";
     }
 
+    if scope == WriteScope::SECTIONS_ONLY {
+        let variables = data.variables.as_deref_mut();
+        let variables = variables.unwrap_or_default();
+        if !variables.iter_mut().any(|v| edit(&mut v.value)) {
+            return "nothing to edit";
+        }
+        if engine.write_save(path, &data).is_err() {
+            let kept = fs::read(path).unwrap() == before;
+            return if kept {
+                "edit refused"
+            } else {
+                "CHANGED by a refused edit"
+            };
+        }
+        let values = |data: &SaveData| -> Vec<_> {
+            let variables = data.variables.iter().flatten();
+            variables
+                .map(|v| (v.name.clone(), v.value.clone()))
+                .collect()
+        };
+        let written = engine.parse_save(path, dir).unwrap();
+        return match values(&written) == values(&data) {
+            true => "kept",
+            false => "CHANGED more than the edit",
+        };
+    }
+
     if !edit(&mut data.raw) {
         return "nothing to edit";
     }
@@ -92,6 +119,7 @@ fn real_saves_survive_a_round_trip() {
             Some("sol") => &FlashSolPlugin,
             Some("sav") if bytes.starts_with(b"GVAS") => &UnrealPlugin,
             Some("save") if bytes.starts_with(b"PK") => &RenpyPlugin,
+            Some("save") if bytes.starts_with(&[0]) => &UnityPlugin,
             Some("save") => &SugarCubePlugin,
             Some("json" | "xml" | "es3") => &UnityPlugin,
             _ => continue,

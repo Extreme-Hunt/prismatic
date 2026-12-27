@@ -75,3 +75,5 @@ egui_system_font_provider = "0.38.1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 # Signs test data the way `tauri signer` does (updater tests).
 minisign = "=0.7.3"
+# The same version as prismatic-core, to build a test save.
+zip = "9"
