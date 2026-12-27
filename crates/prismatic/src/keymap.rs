@@ -299,7 +299,7 @@ pub enum Blocked {
     CopyPath,
     /// Ctrl+= / Ctrl+- / Ctrl+0 change the interface zoom.
     Zoom,
-    /// Alt+F4 closes the window.
+    /// Alt+F4, or Cmd+Q, W, M and H on macOS.
     CloseWindow,
 }
 
@@ -314,6 +314,7 @@ impl Blocked {
             Self::TextEditing => "text fields use it to select, copy, cut or paste.",
             Self::CopyPath => "the raw tree uses it to copy a value's path.",
             Self::Zoom => "it changes the interface zoom.",
+            Self::CloseWindow if cfg!(target_os = "macos") => "it closes or hides the window.",
             Self::CloseWindow => "it closes the window.",
         }
     }
@@ -572,7 +573,6 @@ mod tests {
         }
         // Browser-reserved in 1.x, but free in a native window.
         for ok in [
-            "Ctrl+W",
             "Ctrl+T",
             "Ctrl+N",
             "F5",
@@ -583,6 +583,9 @@ mod tests {
         ] {
             assert_eq!(check_blocked(sc(ok)), None, "{ok}");
         }
+        // Cmd+W closes the window on macOS.
+        let close = cfg!(target_os = "macos").then_some(Blocked::CloseWindow);
+        assert_eq!(check_blocked(sc("Ctrl+W")), close);
     }
 
     #[test]
