@@ -129,6 +129,18 @@ From 2.0.0 on, Prismatic checks for updates on its own.
 - A preferences file that can't be read is no longer overwritten.
 - Crashes are recorded in `crash.log` in the settings folder. Nothing is sent.
 
+- Flash: saving an edit changed the type of other values and damaged numbers
+  above 268 million.
+- Ren'Py: the save's variables are listed. Ren'Py saves are view only.
+- SugarCube: the variables are those of the current turn, not the oldest one in
+  the save.
+- Unity: XML saves are view only, JSON files with a byte order mark open, and
+  JSON files keep their one-line or multi-line form.
+- Pixel Game Maker MV: saves that aren't encrypted stay that way.
+- A save that can't be written back exactly, such as one with numbers beyond 64
+  bits, opens read-only. Damaged saves give an error instead of a crash or using
+  up all memory.
+
 ### Removed
 
 - The Windows `setup.exe`; use the MSI or the standalone exe.

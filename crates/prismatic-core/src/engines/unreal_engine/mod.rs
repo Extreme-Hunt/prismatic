@@ -1,8 +1,9 @@
 use crate::engines::types::*;
+use crate::engines::utils::has_extension;
 use crate::engines::EnginePlugin;
 use crate::error::Result;
 use crate::file;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 const GVAS_MAGIC: &[u8; 4] = b"GVAS";
@@ -50,7 +51,7 @@ impl EnginePlugin for UnrealPlugin {
         let mut saves = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().map(|e| e == "sav").unwrap_or(false) && Self::is_gvas_file(&path) {
+            if has_extension(&path, "sav") && Self::is_gvas_file(&path) {
                 let meta = std::fs::metadata(&path).ok();
                 saves.push(SaveFile {
                     path: path.to_string_lossy().to_string(),
@@ -72,11 +73,12 @@ impl EnginePlugin for UnrealPlugin {
     }
 
     fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData> {
-        let mut file = std::fs::File::open(save_path)
+        // In one go: uesave reads byte by byte.
+        let bytes = std::fs::read(save_path)
             .map_err(|e| format!("failed to open {}: {e}", save_path.display()))?;
 
-        let save =
-            uesave::Save::read(&mut file).map_err(|e| format!("failed to parse GVAS: {e}"))?;
+        let save = uesave::Save::read(&mut bytes.as_slice())
+            .map_err(|e| format!("failed to parse GVAS: {e}"))?;
 
         // Convert full Save to JSON via serde
         let raw = serde_json::to_value(&save)
@@ -112,18 +114,25 @@ impl EnginePlugin for UnrealPlugin {
     }
 
     fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
-        let save: uesave::Save = serde_json::from_value(data.raw.clone())
-            .map_err(|e| format!("failed to deserialize edited data: {e}"))?;
-
-        let mut buf = Cursor::new(Vec::new());
-        save.write(&mut buf)
-            .map_err(|e| format!("failed to write GVAS: {e}"))?;
-
-        file::replace(save_path, &buf.into_inner())
+        // The file must survive being read and written as it is, or an edit
+        // would change more than was asked for.
+        let original = self.parse_save(save_path, Path::new(""))?;
+        if !Self::is_lossless(save_path, &original) {
+            return Err("this save has values Prismatic can't write back unchanged".into());
+        }
+        file::replace(save_path, &Self::to_gvas(&data.raw)?)
     }
 
     fn write_scope(&self) -> WriteScope {
         WriteScope::RAW_ONLY
+    }
+
+    fn write_scope_for(&self, save_path: &Path, data: &SaveData) -> WriteScope {
+        if Self::is_lossless(save_path, data) {
+            self.write_scope()
+        } else {
+            WriteScope::NONE
+        }
     }
 
     fn resolve_names(&self, _game_dir: &Path) -> Result<NameMap> {
@@ -133,19 +142,35 @@ impl EnginePlugin for UnrealPlugin {
 
 impl UnrealPlugin {
     fn is_gvas_file(path: &Path) -> bool {
-        std::fs::read(path)
-            .ok()
-            .map(|data| data.len() >= 4 && &data[..4] == GVAS_MAGIC)
-            .unwrap_or(false)
+        let mut magic = [0; 4];
+        std::fs::File::open(path)
+            .and_then(|mut file| file.read_exact(&mut magic))
+            .is_ok_and(|()| magic == *GVAS_MAGIC)
+    }
+
+    fn to_gvas(raw: &serde_json::Value) -> Result<Vec<u8>> {
+        let save: uesave::Save = serde_json::from_value(raw.clone())
+            .map_err(|e| format!("failed to deserialize edited data: {e}"))?;
+        let mut buf = Cursor::new(Vec::new());
+        save.write(&mut buf)
+            .map_err(|e| format!("failed to write GVAS: {e}"))?;
+        Ok(buf.into_inner())
+    }
+
+    /// Whether `data`, as read from `save_path`, gives the same file again.
+    /// JSON has no NaN, for one.
+    fn is_lossless(save_path: &Path, data: &SaveData) -> bool {
+        match (std::fs::read(save_path), Self::to_gvas(&data.raw)) {
+            (Ok(file), Ok(written)) => file == written,
+            _ => false,
+        }
     }
 
     fn has_gvas_files(dir: &Path) -> bool {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().map(|e| e == "sav").unwrap_or(false)
-                    && Self::is_gvas_file(&path)
-                {
+                if has_extension(&path, "sav") && Self::is_gvas_file(&path) {
                     return true;
                 }
             }
@@ -255,6 +280,34 @@ mod tests {
         let data = plugin.parse_save(&path, &dir).unwrap();
         plugin.write_save(&path, &data).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), sample_gvas());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_save_that_cannot_be_kept_exactly_is_read_only() {
+        let dir = temp_dir("nan");
+        let path = dir.join("slot1.sav");
+        std::fs::write(&path, sample_gvas()).unwrap();
+        let plugin = UnrealPlugin;
+        let data = plugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(plugin.write_scope_for(&path, &data), WriteScope::RAW_ONLY);
+
+        // The int property as a float that is NaN.
+        let mut bytes = Vec::new();
+        let sample = sample_gvas();
+        let at = |needle: &[u8]| sample.windows(needle.len()).position(|w| w == needle);
+        let tag = at(b"IntProperty").unwrap() - 4;
+        bytes.extend_from_slice(&sample[..tag]);
+        fstring(&mut bytes, "FloatProperty");
+        bytes.extend_from_slice(&4u64.to_le_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&f32::NAN.to_le_bytes());
+        bytes.extend_from_slice(&sample[at(b"PlayerName").unwrap() - 4..]);
+        std::fs::write(&path, &bytes).unwrap();
+        let data = plugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(plugin.write_scope_for(&path, &data), WriteScope::NONE);
+        assert!(plugin.write_save(&path, &data).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -1,5 +1,14 @@
+use crate::engines::utils::{MAX_DEPTH, TOO_DEEP};
 use crate::error::{format_err, Result};
 use serde_json::Value as JsonValue;
+use std::collections::{HashMap, HashSet};
+
+/// How many bytes string references may repeat in one file: a reference
+/// takes two bytes, however long the string it stands for.
+const MAX_REPEATED: usize = 256 * 1024 * 1024;
+
+/// The integers AMF3 can hold: 29 bits.
+const INT29: std::ops::Range<i32> = -(1 << 28)..(1 << 28);
 
 /// Represents an AMF value (shared between AMF0 and AMF3)
 #[derive(Debug, Clone)]
@@ -15,10 +24,18 @@ pub enum AmfValue {
         dense: Vec<AmfValue>,
         assoc: Vec<(String, AmfValue)>,
     },
+    /// AMF0's associative array, which is how Flash stores AMF0 arrays: the
+    /// indexes are keys, and `len` is the array's length.
+    EcmaArray {
+        len: u32,
+        pairs: Vec<(String, AmfValue)>,
+    },
     Object {
         class: String,
         sealed: Vec<(String, AmfValue)>,
         dynamic: Vec<(String, AmfValue)>,
+        /// Whether the class takes dynamic members, even if there are none.
+        is_dynamic: bool,
     },
 }
 
@@ -29,9 +46,11 @@ pub struct AmfReader<'a> {
     string_table: Vec<String>,
     object_table: Vec<()>,
     trait_table: Vec<TraitInfo>,
+    depth: usize,
+    repeated: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct TraitInfo {
     class_name: String,
     is_dynamic: bool,
@@ -46,6 +65,8 @@ impl<'a> AmfReader<'a> {
             string_table: Vec::new(),
             object_table: Vec::new(),
             trait_table: Vec::new(),
+            depth: 0,
+            repeated: 0,
         }
     }
 
@@ -90,7 +111,7 @@ impl<'a> AmfReader<'a> {
     }
 
     fn read_bytes(&mut self, len: usize) -> Result<&'a [u8]> {
-        if self.pos + len > self.data.len() {
+        if len > self.remaining() {
             return Err(format_err!(
                 "unexpected EOF reading {} bytes at {}",
                 len,
@@ -124,13 +145,15 @@ impl<'a> AmfReader<'a> {
         let ref_or_len = self.read_u29()?;
         if ref_or_len & 1 == 0 {
             let idx = (ref_or_len >> 1) as usize;
-            self.string_table.get(idx).cloned().ok_or_else(|| {
+            let s = self.string_table.get(idx).cloned().ok_or_else(|| {
                 format_err!(
                     "invalid string ref {} (table size {})",
                     idx,
                     self.string_table.len()
                 )
-            })
+            })?;
+            self.count_repeated(s.len())?;
+            Ok(s)
         } else {
             let len = (ref_or_len >> 1) as usize;
             if len == 0 {
@@ -144,8 +167,26 @@ impl<'a> AmfReader<'a> {
         }
     }
 
+    fn count_repeated(&mut self, bytes: usize) -> Result<()> {
+        self.repeated += bytes;
+        if self.repeated > MAX_REPEATED {
+            return Err("the file repeats too much text to open".into());
+        }
+        Ok(())
+    }
+
     /// Read a single AMF3 typed value.
     pub fn read_value(&mut self) -> Result<AmfValue> {
+        if self.depth == MAX_DEPTH {
+            return Err(TOO_DEEP.into());
+        }
+        self.depth += 1;
+        let value = self.read_value_inner();
+        self.depth -= 1;
+        value
+    }
+
+    fn read_value_inner(&mut self) -> Result<AmfValue> {
         let marker = self.read_u8()?;
         match marker {
             0x00 => Ok(AmfValue::Undefined),
@@ -212,7 +253,7 @@ impl<'a> AmfReader<'a> {
         }
 
         // Dense portion
-        let mut dense = Vec::with_capacity(dense_count);
+        let mut dense = Vec::with_capacity(dense_count.min(self.remaining()));
         for _ in 0..dense_count {
             dense.push(self.read_value()?);
         }
@@ -252,7 +293,7 @@ impl<'a> AmfReader<'a> {
             let sealed_count = (ref_or_traits >> 4) as usize;
             let class_name = self.read_string()?;
 
-            let mut sealed_names = Vec::with_capacity(sealed_count);
+            let mut sealed_names = Vec::with_capacity(sealed_count.min(self.remaining()));
             for _ in 0..sealed_count {
                 sealed_names.push(self.read_string()?);
             }
@@ -267,9 +308,10 @@ impl<'a> AmfReader<'a> {
         };
 
         // Read sealed property values
-        let mut sealed = Vec::with_capacity(trait_info.sealed_names.len());
+        let mut sealed = Vec::new();
         for name in &trait_info.sealed_names {
             let val = self.read_value()?;
+            self.count_repeated(name.len())?;
             sealed.push((name.clone(), val));
         }
 
@@ -290,6 +332,7 @@ impl<'a> AmfReader<'a> {
             class: trait_info.class_name,
             sealed,
             dynamic,
+            is_dynamic: trait_info.is_dynamic,
         })
     }
 }
@@ -339,10 +382,17 @@ impl AmfValue {
                     JsonValue::Object(map)
                 }
             }
+            AmfValue::EcmaArray { pairs, .. } => JsonValue::Object(
+                pairs
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.to_json()))
+                    .collect(),
+            ),
             AmfValue::Object {
                 class,
                 sealed,
                 dynamic,
+                ..
             } => {
                 let mut map = serde_json::Map::new();
                 if !class.is_empty() {
@@ -401,6 +451,7 @@ impl AmfValue {
                         class,
                         sealed: Vec::new(),
                         dynamic,
+                        is_dynamic: true,
                     }
                 } else if map.contains_key("__dense__") {
                     let dense = map
@@ -423,11 +474,183 @@ impl AmfValue {
                         class: String::new(),
                         sealed: Vec::new(),
                         dynamic,
+                        is_dynamic: true,
                     }
                 }
             }
         }
     }
+    /// `json`, an edited copy of `self.to_json()`, as an AMF value. JSON has
+    /// fewer types than AMF, so every value the edit left alone stays exactly
+    /// as it was in the file, and a changed one keeps its type where it can.
+    pub fn with_edits(&self, json: &JsonValue) -> Self {
+        if self.to_json() == *json {
+            return self.clone();
+        }
+        match (self, json) {
+            (AmfValue::Double(_), JsonValue::Number(n)) => {
+                AmfValue::Double(n.as_f64().unwrap_or(0.0))
+            }
+            (AmfValue::Array { dense, assoc }, JsonValue::Array(items)) if assoc.is_empty() => {
+                AmfValue::Array {
+                    dense: list_with_edits(dense, items),
+                    assoc: Vec::new(),
+                }
+            }
+            (AmfValue::Array { dense, assoc }, JsonValue::Object(map)) if !assoc.is_empty() => {
+                let items = match map.get("__dense__") {
+                    Some(JsonValue::Array(items)) => items.as_slice(),
+                    _ => &[],
+                };
+                AmfValue::Array {
+                    dense: list_with_edits(dense, items),
+                    assoc: pairs_with_edits(assoc, map, |k| k == "__dense__"),
+                }
+            }
+            (AmfValue::EcmaArray { len, pairs }, JsonValue::Object(map)) => {
+                let edited = pairs_with_edits(pairs, map, |_| false);
+                let len = i64::from(*len) + edited.len() as i64 - pairs.len() as i64;
+                AmfValue::EcmaArray {
+                    len: u32::try_from(len).unwrap_or(0),
+                    pairs: edited,
+                }
+            }
+            (
+                AmfValue::Object {
+                    class,
+                    sealed,
+                    dynamic,
+                    is_dynamic,
+                },
+                JsonValue::Object(map),
+            ) => {
+                // Sealed members belong to the class: one can lose its value,
+                // but it can't go away.
+                let kept: Vec<_> = sealed
+                    .iter()
+                    .map(|(k, v)| {
+                        let v = map
+                            .get(k)
+                            .map_or(AmfValue::Undefined, |json| v.with_edits(json));
+                        (k.clone(), v)
+                    })
+                    .collect();
+                let names: HashSet<&str> = sealed.iter().map(|(k, _)| k.as_str()).collect();
+                let dynamic = pairs_with_edits(dynamic, map, |k| {
+                    names.contains(k) || (k == "__class__" && !class.is_empty())
+                });
+                AmfValue::Object {
+                    class: match map.get("__class__") {
+                        Some(JsonValue::String(name)) if !class.is_empty() => name.clone(),
+                        _ => class.clone(),
+                    },
+                    sealed: kept,
+                    is_dynamic: *is_dynamic || !dynamic.is_empty(),
+                    dynamic,
+                }
+            }
+            _ => AmfValue::from_json(json),
+        }
+    }
+
+    /// Whether two values are the same in a file. NaN equals itself, and a
+    /// whole number may be stored as an integer or as a double.
+    pub fn same(&self, other: &Self) -> bool {
+        use AmfValue::*;
+        let pairs = same_pairs;
+        match (self, other) {
+            (Undefined, Undefined) | (Null, Null) => true,
+            (Bool(a), Bool(b)) => a == b,
+            (Integer(a), Integer(b)) => a == b,
+            (Integer(i), Double(d)) | (Double(d), Integer(i)) => f64::from(*i) == *d,
+            (Double(a), Double(b)) => a.to_bits() == b.to_bits(),
+            (String(a), String(b)) => a == b,
+            // AMF3 has no time zone, and the reader gives 0 for it.
+            (Date(a, a_zone), Date(b, b_zone)) => a.to_bits() == b.to_bits() && a_zone == b_zone,
+            (
+                Array { dense, assoc },
+                Array {
+                    dense: other_dense,
+                    assoc: other_assoc,
+                },
+            ) => {
+                dense.len() == other_dense.len()
+                    && dense.iter().zip(other_dense).all(|(a, b)| a.same(b))
+                    && pairs(assoc, other_assoc)
+            }
+            (
+                EcmaArray { len, pairs: a },
+                EcmaArray {
+                    len: other_len,
+                    pairs: b,
+                },
+            ) => len == other_len && pairs(a, b),
+            (
+                Object {
+                    class,
+                    sealed,
+                    dynamic,
+                    is_dynamic,
+                },
+                Object {
+                    class: other_class,
+                    sealed: other_sealed,
+                    dynamic: other_dynamic,
+                    is_dynamic: other_is_dynamic,
+                },
+            ) => {
+                class == other_class
+                    && is_dynamic == other_is_dynamic
+                    && pairs(sealed, other_sealed)
+                    && pairs(dynamic, other_dynamic)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// [`AmfValue::same`] for pairs, in the same order.
+pub fn same_pairs(a: &[(String, AmfValue)], b: &[(String, AmfValue)]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && a.1.same(&b.1))
+}
+
+fn list_with_edits(old: &[AmfValue], new: &[JsonValue]) -> Vec<AmfValue> {
+    new.iter()
+        .enumerate()
+        .map(|(i, json)| match old.get(i) {
+            Some(value) => value.with_edits(json),
+            None => AmfValue::from_json(json),
+        })
+        .collect()
+}
+
+/// The entries of `map` as AMF pairs: those in `old` in their old order, then
+/// the new ones. Keys that `skip` names are left out.
+pub fn pairs_with_edits(
+    old: &[(String, AmfValue)],
+    map: &serde_json::Map<String, JsonValue>,
+    skip: impl Fn(&str) -> bool,
+) -> Vec<(String, AmfValue)> {
+    // JSON shows only the last of the pairs that share a key.
+    let shown: HashMap<&str, usize> = old
+        .iter()
+        .enumerate()
+        .map(|(i, (key, _))| (key.as_str(), i))
+        .collect();
+    let mut pairs = Vec::with_capacity(old.len());
+    for (i, (key, value)) in old.iter().enumerate() {
+        if skip(key) || shown[key.as_str()] != i {
+            pairs.push((key.clone(), value.clone()));
+        } else if let Some(json) = map.get(key) {
+            pairs.push((key.clone(), value.with_edits(json)));
+        }
+    }
+    for (key, json) in map {
+        if !skip(key) && !shown.contains_key(key.as_str()) {
+            pairs.push((key.clone(), AmfValue::from_json(json)));
+        }
+    }
+    pairs
 }
 
 // --- AMF3 Writer ---
@@ -435,7 +658,8 @@ impl AmfValue {
 #[derive(Default)]
 pub struct AmfWriter {
     pub buf: Vec<u8>,
-    string_table: Vec<String>,
+    string_table: HashMap<String, u32>,
+    trait_table: Vec<TraitInfo>,
 }
 
 impl AmfWriter {
@@ -476,11 +700,12 @@ impl AmfWriter {
 
     pub fn write_string(&mut self, s: &str) {
         if !s.is_empty() {
-            if let Some(idx) = self.string_table.iter().position(|x| x == s) {
-                self.write_u29((idx as u32) << 1);
+            if let Some(&idx) = self.string_table.get(s) {
+                self.write_u29(idx << 1);
                 return;
             }
-            self.string_table.push(s.to_string());
+            let idx = self.string_table.len() as u32;
+            self.string_table.insert(s.to_string(), idx);
         }
         let bytes = s.as_bytes();
         self.write_u29(((bytes.len() as u32) << 1) | 1);
@@ -493,6 +718,10 @@ impl AmfWriter {
             AmfValue::Null => self.write_u8(0x01),
             AmfValue::Bool(false) => self.write_u8(0x02),
             AmfValue::Bool(true) => self.write_u8(0x03),
+            // An integer beyond 29 bits would wrap to another number.
+            AmfValue::Integer(i) if !INT29.contains(i) => {
+                self.write_value(&AmfValue::Double(f64::from(*i)));
+            }
             AmfValue::Integer(i) => {
                 self.write_u8(0x04);
                 let raw = if *i < 0 {
@@ -521,42 +750,60 @@ impl AmfWriter {
             AmfValue::Array { dense, assoc } => {
                 self.write_u8(0x09);
                 self.write_u29(((dense.len() as u32) << 1) | 1);
-                for (k, v) in assoc {
-                    self.write_string(k);
-                    self.write_value(v);
-                }
-                self.write_string("");
+                self.write_pairs(assoc);
                 for v in dense {
                     self.write_value(v);
                 }
+            }
+            // AMF3 has no such type: an array with only named keys.
+            AmfValue::EcmaArray { pairs, .. } => {
+                self.write_u8(0x09);
+                self.write_u29(1);
+                self.write_pairs(pairs);
             }
             AmfValue::Object {
                 class,
                 sealed,
                 dynamic,
+                is_dynamic,
             } => {
                 self.write_u8(0x0A);
-                let sealed_count = sealed.len() as u32;
-                let has_dynamic = !dynamic.is_empty();
-                // bits: sealed_count[4+] | dynamic[3] | not_ext[2]=0 | inline_traits[1] | inline[0]
-                let flags = (sealed_count << 4) | (if has_dynamic { 0x08 } else { 0 }) | 0x03; // inline traits + inline object (bits 0-1)
-                self.write_u29(flags);
-                self.write_string(class);
-                for (name, _) in sealed {
-                    self.write_string(name);
+                let traits = TraitInfo {
+                    class_name: class.clone(),
+                    is_dynamic: *is_dynamic,
+                    sealed_names: sealed.iter().map(|(name, _)| name.clone()).collect(),
+                };
+                if let Some(idx) = self.trait_table.iter().position(|t| *t == traits) {
+                    // Bits: trait index[2+] | trait reference[1]=0 | inline object[0]=1
+                    self.write_u29(((idx as u32) << 2) | 0x01);
+                } else {
+                    // bits: sealed_count[4+] | dynamic[3] | not_ext[2]=0 | inline_traits[1] | inline[0]
+                    let flags =
+                        ((sealed.len() as u32) << 4) | (if *is_dynamic { 0x08 } else { 0 }) | 0x03;
+                    self.write_u29(flags);
+                    self.write_string(class);
+                    for (name, _) in sealed {
+                        self.write_string(name);
+                    }
+                    self.trait_table.push(traits);
                 }
                 for (_, val) in sealed {
                     self.write_value(val);
                 }
-                if has_dynamic {
-                    for (k, v) in dynamic {
-                        self.write_string(k);
-                        self.write_value(v);
-                    }
-                    self.write_string("");
+                if *is_dynamic {
+                    self.write_pairs(dynamic);
                 }
             }
         }
+    }
+
+    /// Key-value pairs, ended by an empty key.
+    fn write_pairs(&mut self, pairs: &[(String, AmfValue)]) {
+        for (k, v) in pairs {
+            self.write_string(k);
+            self.write_value(v);
+        }
+        self.write_string("");
     }
 }
 
@@ -565,11 +812,16 @@ impl AmfWriter {
 pub struct Amf0Reader<'a> {
     data: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Amf0Reader<'a> {
     pub fn new(data: &'a [u8], pos: usize) -> Self {
-        Self { data, pos }
+        Self {
+            data,
+            pos,
+            depth: 0,
+        }
     }
 
     pub fn remaining(&self) -> usize {
@@ -623,7 +875,7 @@ impl<'a> Amf0Reader<'a> {
 
     fn read_string_short(&mut self) -> Result<String> {
         let len = self.read_u16_be()? as usize;
-        if self.pos + len > self.data.len() {
+        if len > self.remaining() {
             return Err(format_err!("unexpected EOF reading string at {}", self.pos));
         }
         let s = String::from_utf8(self.data[self.pos..self.pos + len].to_vec())
@@ -634,7 +886,7 @@ impl<'a> Amf0Reader<'a> {
 
     fn read_string_long(&mut self) -> Result<String> {
         let len = self.read_u32_be()? as usize;
-        if self.pos + len > self.data.len() {
+        if len > self.remaining() {
             return Err(format_err!(
                 "unexpected EOF reading long string at {}",
                 self.pos
@@ -668,6 +920,16 @@ impl<'a> Amf0Reader<'a> {
     }
 
     pub fn read_value(&mut self) -> Result<AmfValue> {
+        if self.depth == MAX_DEPTH {
+            return Err(TOO_DEEP.into());
+        }
+        self.depth += 1;
+        let value = self.read_value_inner();
+        self.depth -= 1;
+        value
+    }
+
+    fn read_value_inner(&mut self) -> Result<AmfValue> {
         let marker = self.read_u8()?;
         match marker {
             0x00 => {
@@ -692,23 +954,21 @@ impl<'a> Amf0Reader<'a> {
                     class: String::new(),
                     sealed: Vec::new(),
                     dynamic: pairs,
+                    is_dynamic: true,
                 })
             }
             0x05 => Ok(AmfValue::Null),
             0x06 => Ok(AmfValue::Undefined),
             0x08 => {
-                // ECMA Array (u32 count hint + key-value pairs until end marker)
-                let _count = self.read_u32_be()?;
+                // ECMA Array (u32 length + key-value pairs until end marker)
+                let len = self.read_u32_be()?;
                 let pairs = self.read_object_pairs()?;
-                Ok(AmfValue::Array {
-                    dense: Vec::new(),
-                    assoc: pairs,
-                })
+                Ok(AmfValue::EcmaArray { len, pairs })
             }
             0x0A => {
                 // Strict Array (u32 count + sequential values)
                 let count = self.read_u32_be()? as usize;
-                let mut items = Vec::with_capacity(count);
+                let mut items = Vec::with_capacity(count.min(self.remaining()));
                 for _ in 0..count {
                     items.push(self.read_value()?);
                 }
@@ -835,6 +1095,11 @@ impl Amf0Writer {
                         self.write_value(v);
                     }
                 }
+            }
+            AmfValue::EcmaArray { len, pairs } => {
+                self.write_u8(0x08);
+                self.write_u32_be(*len);
+                self.write_object_pairs(pairs);
             }
             AmfValue::Object {
                 sealed, dynamic, ..
@@ -1048,6 +1313,7 @@ mod tests {
                         ("music".into(), AmfValue::Double(1.0)),
                         ("sound".into(), AmfValue::Double(0.5)),
                     ],
+                    is_dynamic: true,
                 },
             ),
         ]
@@ -1221,5 +1487,141 @@ mod tests {
             let result = reader.read_u29().unwrap();
             assert_eq!(result, val, "U29 roundtrip failed for {val}");
         }
+    }
+
+    /// Write `sol` and read it back.
+    fn reread(sol: &SolFile) -> SolFile {
+        parse_sol(&write_sol(sol)).expect("re-parse")
+    }
+
+    #[test]
+    fn hostile_counts_and_nesting_are_errors() {
+        // An array that claims 4 billion items, in a file of a few bytes.
+        let mut body = vec![0, 1, b'a', 0x0A];
+        body.extend_from_slice(&u32::MAX.to_be_bytes());
+        assert!(parse_sol(&sol_bytes("s", 0, &body)).is_err());
+        // The AMF3 counterparts: dense items and sealed members.
+        for marker in [0x09, 0x0A] {
+            let mut body = amf3_str("a");
+            body.extend_from_slice(&[marker, 0xFF, 0xFF, 0xFF, 0xFB, 0x01]);
+            assert!(parse_sol(&sol_bytes("s", 3, &body)).is_err());
+        }
+
+        let mut amf0 = vec![0, 1, b'a'];
+        let mut amf3 = amf3_str("a");
+        for _ in 0..50_000 {
+            amf0.extend_from_slice(&[0x0A, 0, 0, 0, 1]);
+            amf3.extend_from_slice(&[0x09, 0x03, 0x01]);
+        }
+        for (version, body) in [(0, amf0), (3, amf3)] {
+            let error = parse_sol(&sol_bytes("s", version, &body)).unwrap_err();
+            assert_eq!(error.to_string(), TOO_DEEP);
+        }
+    }
+
+    #[test]
+    fn integers_beyond_29_bits_become_doubles() {
+        for n in [
+            300_000_000,
+            i32::MAX,
+            i32::MIN,
+            1 << 28,
+            (1 << 28) - 1,
+            -(1 << 28),
+        ] {
+            let sol = SolFile {
+                name: "s".into(),
+                amf_version: 3,
+                pairs: vec![("gold".into(), AmfValue::Integer(n))],
+            };
+            let gold = reread(&sol).pairs[0].1.to_json();
+            assert_eq!(gold.as_f64(), Some(f64::from(n)));
+        }
+    }
+
+    #[test]
+    fn repeated_classes_are_written_as_references() {
+        let member = |hp| AmfValue::Object {
+            class: "Member".into(),
+            sealed: vec![("hp".into(), AmfValue::Integer(hp))],
+            dynamic: vec![],
+            is_dynamic: false,
+        };
+        let mut body = amf3_str("party");
+        body.extend_from_slice(&[0x09, 0x05, 0x01]);
+        body.extend_from_slice(&[0x0A, 0x13]);
+        body.extend(amf3_str("Member"));
+        body.extend(amf3_str("hp"));
+        body.extend_from_slice(&[0x04, 5]);
+        body.extend_from_slice(&[0x0A, 0x01, 0x04, 6, 0x00]);
+        let bytes = sol_bytes("s", 3, &body);
+        let sol = parse_sol(&bytes).unwrap();
+        assert!(sol.pairs[0].1.same(&AmfValue::Array {
+            dense: vec![member(5), member(6)],
+            assoc: vec![],
+        }));
+        assert_eq!(write_sol(&sol), bytes);
+    }
+
+    #[test]
+    fn edits_leave_every_other_value_as_it_was() {
+        let old = AmfValue::Object {
+            class: "Hero".into(),
+            sealed: vec![
+                ("hp".into(), AmfValue::Double(5.0)),
+                ("gone".into(), AmfValue::Undefined),
+            ],
+            dynamic: vec![
+                ("score".into(), AmfValue::Double(f64::NAN)),
+                (
+                    "items".into(),
+                    AmfValue::EcmaArray {
+                        len: 9,
+                        pairs: vec![("0".into(), AmfValue::Bool(true))],
+                    },
+                ),
+                (
+                    "named".into(),
+                    AmfValue::Array {
+                        dense: vec![],
+                        assoc: vec![("a".into(), AmfValue::Null)],
+                    },
+                ),
+            ],
+            is_dynamic: true,
+        };
+        assert!(old.with_edits(&old.to_json()).same(&old));
+
+        let mut json = old.to_json();
+        json["hp"] = serde_json::json!(7);
+        json["items"]["1"] = serde_json::json!(false);
+        json["named"]["a"] = serde_json::json!("x");
+        let AmfValue::Object {
+            class,
+            sealed,
+            dynamic,
+            ..
+        } = old.with_edits(&json)
+        else {
+            panic!("still an object");
+        };
+        assert_eq!(class, "Hero");
+        assert!(matches!(sealed[0].1, AmfValue::Double(v) if v == 7.0));
+        assert!(matches!(sealed[1].1, AmfValue::Undefined));
+        assert!(matches!(dynamic[0].1, AmfValue::Double(v) if v.is_nan()));
+        assert!(
+            matches!(&dynamic[1].1, AmfValue::EcmaArray { len: 10, pairs } if pairs.len() == 2)
+        );
+        assert!(matches!(&dynamic[2].1, AmfValue::Array { dense, assoc }
+            if dense.is_empty() && assoc[0].1.same(&AmfValue::String("x".into()))));
+    }
+
+    #[test]
+    fn amf0_arrays_keep_their_type() {
+        let mut body = vec![0, 1, b'a', 0x08, 0, 0, 0, 2];
+        body.extend_from_slice(&[0, 1, b'0', 1, 1, 0, 0, 9, 0]);
+        body.extend_from_slice(&[0, 1, b'b', 0x08, 0, 0, 0, 0, 0, 0, 9, 0]);
+        let bytes = sol_bytes("s", 0, &body);
+        assert_eq!(write_sol(&parse_sol(&bytes).unwrap()), bytes);
     }
 }

@@ -1,5 +1,53 @@
+use crate::error::Result;
 use std::path::Path;
 use std::time::SystemTime;
+
+/// How deeply values in a save may be nested, the same as serde_json's limit.
+/// Deeper files are made to crash: real saves stay far below it.
+pub const MAX_DEPTH: usize = 128;
+pub const TOO_DEEP: &str = "the values are nested too deeply to open";
+
+/// Without the byte order mark that Windows programs put before UTF-8 text.
+pub fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// An error if `json` has a whole number that doesn't fit in 64 bits. Such a
+/// number loses digits when it is read, so the text can't be written back.
+pub fn check_whole_numbers(json: &str) -> Result<()> {
+    let bytes = json.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                while i < bytes.len()
+                    && matches!(bytes[i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+                {
+                    i += 1;
+                }
+                let number = &json[start..i];
+                if !number.contains(['.', 'e', 'E'])
+                    && number.parse::<i64>().is_err()
+                    && number.parse::<u64>().is_err()
+                {
+                    return Err("this save has a number too large to keep exactly \
+                                (more than 64 bits), so it can't be written back"
+                        .into());
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
 
 pub fn format_modified_time(time: SystemTime) -> String {
     chrono::DateTime::<chrono::Local>::from(time).to_rfc3339()
@@ -116,5 +164,21 @@ mod tests {
         // no extension (the entire name is considered the stem). Verify that
         // has_extension correctly returns false in this case.
         assert!(!has_extension(Path::new(".gitignore"), "gitignore"));
+    }
+
+    #[test]
+    fn whole_numbers_beyond_64_bits_are_found() {
+        for fine in [
+            r#"{"a": -9223372036854775808, "b": 18446744073709551615}"#,
+            r#"{"99999999999999999999": "\"99999999999999999999"}"#,
+            "[1.5e300, 0.12345678901234567890, 1e30]",
+            "\"unfinished\\",
+            "",
+        ] {
+            assert!(check_whole_numbers(fine).is_ok(), "{fine}");
+        }
+        for large in ["[18446744073709551616]", "-9223372036854775809"] {
+            assert!(check_whole_numbers(large).is_err(), "{large}");
+        }
     }
 }

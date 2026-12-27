@@ -30,13 +30,13 @@ Pick the game's engine, or let Prismatic detect it, and point it at the game or 
 |---|---|---|---|
 | RPG Maker MV / MZ | `.rpgsave`, `.rmmzsave` | Party (stats, level, EXP, equipment), gold, inventory, variables, switches, raw | Adds a debug plugin: F9 variable and switch editor, F8 console |
 | RPG Maker VX Ace | `.rvdata2` | Party, gold, inventory, variables, switches, raw | Adds a script that starts the game in test mode: F9, F8 |
-| Ren'Py | `.save` | Variables, raw | Adds a config file: Shift+O developer console, Shift+R reload |
+| Ren'Py | `.save` | View only: variables, raw | Adds a config file: Shift+O developer console, Shift+R reload |
 | Wolf RPG Editor | `.sav` | Variables, raw | Adds a script with debug flags: F3 debug window, F10 pause |
-| Unity | `.json`, `.xml`, `.es3` | Variables, raw | |
-| Unreal Engine | `.sav` (GVAS) | Variables, raw | |
+| Unity | `.json`, `.xml`, `.es3` | Variables, raw (`.xml`: view only) | |
+| Unreal Engine | `.sav` (GVAS) | Raw; variables are view only | |
 | Pixel Game Maker MV | `.json` | Variables, switches, raw | |
 | Flash / AIR | `.sol` | Variables, raw | |
-| SugarCube / Twine 2 | `.save` (exported) | Variables, raw | |
+| SugarCube / Twine 2 | `.save` (exported) | Raw; variables are view only | |
 | SQLite | `.db`, `.sqlite`, `.sqlite3` | Table rows: edit cells, add and delete rows | |
 
 Debug mode is a switch at the bottom left of the editor. It lists the files it adds, and switching it off removes them again; its state is read from the game's files, so it survives a restart.

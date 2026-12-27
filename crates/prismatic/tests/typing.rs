@@ -286,14 +286,8 @@ fn a_read_only_list_scrolls_and_offers_nothing_to_change() {
         (0..300).map(|i| (format!("v{i:03}"), json!(i))).collect();
     // SugarCube saves are edited in the raw tree only.
     let raw = json!({"id": "test", "state": {"index": 0, "delta": [{"variables": vars}]}});
-    let data = serde_json::from_value(json!({"raw": raw, "custom_sections": []})).unwrap();
-    let save = root.join("story.save");
-    std::fs::write(&save, "").unwrap();
-    prismatic_core::engines::EngineRegistry::with_builtin_engines()
-        .get_engine("sugarcube")
-        .unwrap()
-        .write_save(&save, &data)
-        .unwrap();
+    // The file has the same form as an MV save.
+    common::write_save(&root.join("story.save"), raw);
     let mut h = open_recent("sugarcube", &root, ", SugarCube", "story,");
     h.get_by_label_contains("so they're shown read-only");
     h.get_by_label("Variable 1 v001: 1");

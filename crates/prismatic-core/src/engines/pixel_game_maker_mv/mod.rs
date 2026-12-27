@@ -4,7 +4,7 @@ pub mod crypto;
 pub mod names;
 
 use crate::engines::types::*;
-use crate::engines::utils::has_extension;
+use crate::engines::utils::{check_whole_numbers, has_extension};
 use crate::engines::EnginePlugin;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,16 +28,31 @@ impl PgmmvPlugin {
         crypto::load_key(&Self::info_json_path(game_dir))
     }
 
-    fn load_project(game_dir: &Path, key: &[u8]) -> Result<serde_json::Value> {
+    /// The text of a save or of project.json, decrypted if it is encrypted.
+    fn read_text(path: &Path, game_dir: &Path) -> Result<String> {
+        let mut data =
+            fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+        if crypto::is_encrypted(&data) {
+            data = crypto::decrypt_resource(&data, &Self::load_key(game_dir)?)?;
+        }
+        String::from_utf8(data)
+            .map_err(|e| format_err!("{} is not valid UTF-8: {e}", path.display()))
+    }
+
+    /// The game a save belongs to.
+    fn game_dir_of(save_path: &Path) -> Result<&Path> {
+        Ok(save_path
+            .ancestors()
+            .find(|p| Self::info_json_path(p).exists())
+            .ok_or("Could not find game directory from save path")?)
+    }
+
+    fn load_project(game_dir: &Path) -> Result<serde_json::Value> {
         let path = Self::project_json_path(game_dir);
         if !path.exists() {
             return Err("project.json not found".into());
         }
-        let data = fs::read(&path).map_err(|e| format!("Failed to read project.json: {e}"))?;
-        let decrypted = crypto::decrypt_resource(&data, key)?;
-        let json_str = String::from_utf8(decrypted)
-            .map_err(|e| format!("project.json is not valid UTF-8: {e}"))?;
-        serde_json::from_str(&json_str)
+        serde_json::from_str(&Self::read_text(&path, game_dir)?)
             .map_err(|e| format_err!("Failed to parse project.json: {e}"))
     }
 
@@ -76,7 +91,7 @@ impl PgmmvPlugin {
                     switches.push(Switch {
                         id,
                         name: name_map.switches.get(&id).cloned(),
-                        value: val.as_bool().unwrap_or(false),
+                        value: is_on(val),
                     });
                 }
             }
@@ -130,13 +145,28 @@ impl PgmmvPlugin {
                     .and_then(|v| v.as_array_mut())
                 {
                     for sw in switches {
-                        if (sw.id as usize) < sw_list.len() {
-                            sw_list[sw.id as usize] = serde_json::json!(sw.value);
+                        // A switch that is as it was keeps its form.
+                        if let Some(slot) = sw_list.get_mut(sw.id as usize) {
+                            if is_on(slot) != sw.value {
+                                *slot = if slot.is_number() {
+                                    serde_json::json!(u8::from(sw.value))
+                                } else {
+                                    serde_json::json!(sw.value)
+                                };
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// Whether a switch is on: `true`, or a number other than 0.
+fn is_on(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Number(n) => n.as_f64() != Some(0.0),
+        other => other.as_bool().unwrap_or(false),
     }
 }
 
@@ -176,7 +206,8 @@ impl EnginePlugin for PgmmvPlugin {
         for entry in entries {
             let entry = entry.map_err(|e| format!("Failed to read entry: {e}"))?;
             let path = entry.path();
-            if has_extension(&path, "json") || path.extension().is_none() {
+            // The backup folder next to the saves has no extension either.
+            if path.is_file() && (has_extension(&path, "json") || path.extension().is_none()) {
                 let name = path
                     .file_name()
                     .unwrap_or_default()
@@ -205,11 +236,7 @@ impl EnginePlugin for PgmmvPlugin {
     }
 
     fn parse_save(&self, save_path: &Path, game_dir: &Path) -> Result<SaveData> {
-        let key = Self::load_key(game_dir)?;
-        let data = fs::read(save_path).map_err(|e| format!("Failed to read save file: {e}"))?;
-        let decrypted = crypto::decrypt_resource(&data, &key)?;
-        let json_str = String::from_utf8(decrypted)
-            .map_err(|e| format!("Save file is not valid UTF-8: {e}"))?;
+        let json_str = Self::read_text(save_path, game_dir)?;
         let raw: serde_json::Value = serde_json::from_str(&json_str)
             .map_err(|e| format!("Failed to parse save JSON: {e}"))?;
 
@@ -239,11 +266,9 @@ impl EnginePlugin for PgmmvPlugin {
     }
 
     fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
-        let game_dir = save_path
-            .ancestors()
-            .find(|p| Self::info_json_path(p).exists())
-            .ok_or("Could not find game directory from save path")?;
-        let key = Self::load_key(game_dir)?;
+        let game_dir = Self::game_dir_of(save_path)?;
+        check_whole_numbers(&Self::read_text(save_path, game_dir)?)?;
+        let original = fs::read(save_path).map_err(|e| format!("Failed to read save file: {e}"))?;
 
         let mut raw = data.raw.clone();
         Self::apply_edits(&mut raw, data);
@@ -252,12 +277,28 @@ impl EnginePlugin for PgmmvPlugin {
             .map_err(|e| format!("Failed to serialize: {e}"))?
             .into_bytes();
 
-        let encrypted = crypto::encrypt_resource(&json_bytes, &key)?;
-        file::replace(save_path, &encrypted)
+        if crypto::is_encrypted(&original) {
+            let key = Self::load_key(game_dir)?;
+            file::replace(save_path, &crypto::encrypt_resource(&json_bytes, &key)?)
+        } else {
+            file::replace(save_path, &json_bytes)
+        }
     }
 
     fn write_scope(&self) -> WriteScope {
         WriteScope::BOTH
+    }
+
+    fn write_scope_for(&self, save_path: &Path, _data: &SaveData) -> WriteScope {
+        let writable = Self::game_dir_of(save_path)
+            .and_then(|game_dir| Self::read_text(save_path, game_dir))
+            .and_then(|text| check_whole_numbers(&text))
+            .is_ok();
+        if writable {
+            self.write_scope()
+        } else {
+            WriteScope::NONE
+        }
     }
 
     fn sections_to_raw(&self, data: &mut SaveData) {
@@ -289,8 +330,67 @@ impl EnginePlugin for PgmmvPlugin {
     }
 
     fn resolve_names(&self, game_dir: &Path) -> Result<NameMap> {
-        let key = Self::load_key(game_dir)?;
-        let project = Self::load_project(game_dir, &key)?;
+        let project = Self::load_project(game_dir)?;
         Ok(names::resolve_names_from_project(&project))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A game folder with one save, encrypted or not.
+    fn game(name: &str, save: &str, encrypted: bool) -> (PathBuf, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("prismatic_pgmmv_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Resources/data")).unwrap();
+        fs::create_dir_all(PgmmvPlugin::save_dir(&dir)).unwrap();
+        let info = json!({"key": "AAECAwQFBgcICQoLDA0ODw=="});
+        fs::write(PgmmvPlugin::info_json_path(&dir), info.to_string()).unwrap();
+        let path = PgmmvPlugin::save_dir(&dir).join("save00.json");
+        let bytes = if encrypted {
+            let key = PgmmvPlugin::load_key(&dir).unwrap();
+            crypto::encrypt_resource(save.as_bytes(), &key).unwrap()
+        } else {
+            save.as_bytes().to_vec()
+        };
+        fs::write(&path, bytes).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn an_unedited_save_is_written_back_as_it_was() {
+        let save = r#"{"playData":{"variableList":[1,2.5],"switchList":[1,0,true,"x",null]}}"#;
+        for encrypted in [true, false] {
+            let (dir, path) = game(&format!("same_{encrypted}"), save, encrypted);
+            let before = fs::read(&path).unwrap();
+            assert_eq!(crypto::is_encrypted(&before), encrypted);
+            let mut data = PgmmvPlugin.parse_save(&path, &dir).unwrap();
+            PgmmvPlugin.sections_to_raw(&mut data);
+            PgmmvPlugin.write_save(&path, &data).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), before);
+
+            // One edited switch changes alone, and keeps its form.
+            let on: Vec<bool> = data.switches.iter().flatten().map(|s| s.value).collect();
+            assert_eq!(on, [true, false, true, false, false]);
+            data.switches.as_mut().unwrap()[1].value = true;
+            PgmmvPlugin.sections_to_raw(&mut data);
+            PgmmvPlugin.write_save(&path, &data).unwrap();
+            let raw = PgmmvPlugin.parse_save(&path, &dir).unwrap().raw;
+            let switches = &raw["playData"]["switchList"];
+            assert_eq!(switches, &json!([1, 1, true, "x", null]));
+            fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    #[test]
+    fn the_backup_folder_is_not_a_save() {
+        let (dir, path) = game("backups", "{}", true);
+        crate::backup::BackupManager::create_backup(&path).unwrap();
+        let saves = PgmmvPlugin.list_saves(&dir).unwrap();
+        assert_eq!(saves.len(), 1);
+        fs::remove_dir_all(&dir).ok();
     }
 }
