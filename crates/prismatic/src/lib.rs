@@ -32,6 +32,7 @@
 pub mod actions;
 pub mod app;
 pub mod assets;
+pub mod crash;
 pub mod dialogs;
 pub mod editor;
 pub mod engine_meta;

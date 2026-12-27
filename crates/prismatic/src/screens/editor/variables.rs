@@ -3,8 +3,8 @@
 //! its cell with the reason under it.
 
 use super::batch_bar::{self, BarState, BatchAction};
-use super::cells::{self, CellStyle};
-use super::sheet::{self, Edit};
+use super::cells::{self, Cached, CellStyle};
+use super::sheet::{self, Edit, Input};
 use super::Out;
 use crate::editor::batch;
 use crate::editor::model::{Address, Document};
@@ -28,6 +28,20 @@ pub struct State {
     /// Batch selection by variable id.
     selected: HashSet<u32>,
     bar: BarState,
+    /// The group names, by document revision.
+    groups: Cached<u64, Vec<String>>,
+    /// Positions of the variables that pass the filters.
+    shown: Cached<Filters, Vec<usize>>,
+}
+
+/// What decides which variables are listed.
+#[derive(PartialEq)]
+struct Filters {
+    revision: u64,
+    show_unnamed: bool,
+    group: Option<String>,
+    /// Trimmed and in lower case.
+    query: String,
 }
 
 impl Default for State {
@@ -38,6 +52,8 @@ impl Default for State {
             errors: HashSet::new(),
             selected: HashSet::new(),
             bar: BarState::default(),
+            groups: Cached::default(),
+            shown: Cached::default(),
         }
     }
 }
@@ -56,7 +72,7 @@ pub fn display_name(v: &Variable) -> String {
 }
 
 /// The 1.x filter: unnamed toggle, group, then a search over id, name
-/// and the value's JSON text.
+/// and the value's JSON text. `query` is trimmed and in lower case.
 pub fn matches(v: &Variable, show_unnamed: bool, group: Option<&str>, query: &str) -> bool {
     if !show_unnamed && v.name.as_deref().is_none_or(str::is_empty) {
         return false;
@@ -66,13 +82,12 @@ pub fn matches(v: &Variable, show_unnamed: bool, group: Option<&str>, query: &st
             return false;
         }
     }
-    let q = query.trim().to_lowercase();
-    q.is_empty()
-        || v.id.to_string().contains(&q)
+    query.is_empty()
+        || v.id.to_string().contains(query)
         || v.name
             .as_deref()
-            .is_some_and(|n| n.to_lowercase().contains(&q))
-        || v.value.to_string().to_lowercase().contains(&q)
+            .is_some_and(|n| n.to_lowercase().contains(query))
+        || v.value.to_string().to_lowercase().contains(query)
 }
 
 pub fn ui(
@@ -88,16 +103,27 @@ pub fn ui(
         return;
     };
     let editable = doc.scope().sections;
-    let mut groups: Vec<&str> = vars.iter().filter_map(|v| v.group.as_deref()).collect();
-    groups.sort_unstable();
-    groups.dedup();
-    if state.group.as_deref().is_some_and(|g| !groups.contains(&g)) {
+    let groups = state.groups.get(doc.revision(), |_| {
+        let mut names: Vec<&str> = vars.iter().filter_map(|v| v.group.as_deref()).collect();
+        names.sort_unstable();
+        names.dedup();
+        names.into_iter().map(str::to_string).collect()
+    });
+    if state.group.as_ref().is_some_and(|g| !groups.contains(g)) {
         state.group = None;
     }
-    let shown: Vec<&Variable> = vars
-        .iter()
-        .filter(|v| matches(v, state.show_unnamed, state.group.as_deref(), query))
-        .collect();
+    let filters = Filters {
+        revision: doc.revision(),
+        show_unnamed: state.show_unnamed,
+        group: state.group.clone(),
+        query: query.trim().to_lowercase(),
+    };
+    let shown = state.shown.get(filters, |f| {
+        (0..vars.len())
+            .filter(|&i| matches(&vars[i], f.show_unnamed, f.group.as_deref(), &f.query))
+            .collect()
+    });
+    let shown: Vec<&Variable> = shown.iter().map(|&i| &vars[i]).collect();
     if toggle && editable {
         batch_bar::toggle_all(&mut state.selected, shown.iter().map(|v| v.id));
     }
@@ -110,8 +136,8 @@ pub fn ui(
                 .width(150.0)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut state.group, None, "All groups");
-                    for g in &groups {
-                        ui.selectable_value(&mut state.group, Some(g.to_string()), *g);
+                    for g in groups.iter() {
+                        ui.selectable_value(&mut state.group, Some(g.clone()), g);
                     }
                 })
                 .response
@@ -124,10 +150,7 @@ pub fn ui(
             cells::count_label(ui, shown.len(), vars.len());
         }
         ui.add_space(8.0);
-        let visible = shown
-            .iter()
-            .filter(|v| state.selected.contains(&v.id))
-            .count();
+        let visible = batch_bar::selected_among(&state.selected, shown.iter().map(|v| v.id));
         batch_bar::bar(
             ui,
             "variables",
@@ -186,32 +209,35 @@ pub fn ui(
     let selected = &mut state.selected;
     let edits = &mut out.edits;
     sheet::table(ui, MAX_WIDTH, |ui| {
-        if !editable {
-            ui.disable();
-        }
         let value_w = (ui.available_width() * 0.42).max(160.0);
-        TableBuilder::new(ui)
+        let mut table = TableBuilder::new(ui)
             .id_salt("variables")
             .striped(false)
             .auto_shrink([false, true])
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::exact(46.0))
+            .cell_layout(Layout::left_to_right(Align::Center));
+        // Checkboxes only where there is something to change.
+        if editable {
+            table = table.column(Column::exact(46.0));
+        }
+        table
             .column(Column::exact(70.0))
             .column(Column::remainder().at_least(100.0).clip(true))
             .column(Column::exact(value_w))
             .header(sheet::HEAD_H, |mut h| {
-                h.col(|ui| {
-                    let all = shown.iter().all(|v| selected.contains(&v.id));
-                    if sheet::check_cell(ui, &p, all, "Select all variables shown") {
-                        for v in &shown {
-                            if all {
-                                selected.remove(&v.id);
-                            } else {
-                                selected.insert(v.id);
+                if editable {
+                    h.col(|ui| {
+                        let all = batch_bar::all_selected(selected, shown.iter().map(|v| v.id));
+                        if sheet::check_cell(ui, &p, all, "Select all variables shown") {
+                            for v in &shown {
+                                if all {
+                                    selected.remove(&v.id);
+                                } else {
+                                    selected.insert(v.id);
+                                }
                             }
                         }
-                    }
-                });
+                    });
+                }
                 h.col(|ui| sheet::head(ui, &p, "ID", true));
                 h.col(|ui| sheet::head(ui, &p, "Name", false));
                 h.col(|ui| sheet::head(ui, &p, "Value", false));
@@ -227,13 +253,15 @@ pub fn ui(
                     let on = selected.contains(&v.id);
                     row.set_selected(on);
                     let label = display_name(v);
-                    row.col(|ui| {
-                        if sheet::check_cell(ui, &p, on, &format!("Select {label}"))
-                            && !selected.remove(&v.id)
-                        {
-                            selected.insert(v.id);
-                        }
-                    });
+                    if editable {
+                        row.col(|ui| {
+                            if sheet::check_cell(ui, &p, on, &format!("Select {label}"))
+                                && !selected.remove(&v.id)
+                            {
+                                selected.insert(v.id);
+                            }
+                        });
+                    }
                     row.col(|ui| sheet::id_cell(ui, &p, v.id));
                     row.col(|ui| {
                         sheet::name_cell(ui, &p, v.name.as_deref());
@@ -248,24 +276,24 @@ pub fn ui(
                         else {
                             return;
                         };
-                        let cell = sheet::edit_cell(
-                            ui,
-                            rect,
-                            Edit {
-                                id: cell_id(v.id),
-                                display: &cells::value_text(&v.value),
-                                name: &label,
-                                style: CellStyle::json(0.0),
-                                old: cells::old_text(doc, &ptr),
-                            },
-                            &|t| cells::parse_variable(t, &v.value),
-                        );
+                        let edit = Edit {
+                            id: cell_id(v.id),
+                            pointer: &ptr,
+                            display: &cells::value_text(&v.value),
+                            name: &label,
+                            label: &label,
+                            style: CellStyle::json(0.0),
+                            input: Input::Variable,
+                        };
+                        if !editable {
+                            sheet::read_only_cell(ui, rect, &edit);
+                            return;
+                        }
+                        let cell = sheet::edit_cell(ui, rect, doc, &edit);
                         if cell.error.is_some() && errors.insert(v.id) {
                             ui.ctx().request_repaint();
                         }
-                        if let Some(new) = cell.committed {
-                            edits.extend(doc.command(&ptr, new, &label));
-                        }
+                        edits.extend(cell.committed);
                     });
                 };
                 // Rows are one height unless some explain an error.

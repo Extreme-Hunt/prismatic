@@ -220,9 +220,13 @@ fn toast_ui(ui: &mut Ui, p: &Palette, toast: &Toast) -> Option<Option<AppAction>
                         outcome = Some(None);
                     }
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        ui.add(
+                        let text = ui.add(
                             egui::Label::new(RichText::new(&toast.message).color(p.text)).wrap(),
                         );
+                        // Read out when it appears; focus isn't moved to it.
+                        ui.ctx().accesskit_node_builder(text.id, |node| {
+                            node.set_live(egui::accesskit::Live::Polite);
+                        });
                         if let Some((label, action)) = &toast.action {
                             if ui.button(label).clicked() {
                                 outcome = Some(Some(action.clone()));

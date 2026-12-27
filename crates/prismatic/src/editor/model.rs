@@ -30,6 +30,7 @@ use prismatic_core::engines::types::{NameMap, SaveData, WriteScope};
 use prismatic_core::engines::EnginePlugin;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// One edit: set the value at `pointer` from `old` to `new`. `None` means
@@ -159,6 +160,11 @@ pub struct Sync {
     pub names: Arc<NameMap>,
 }
 
+fn next_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub struct Document {
     original: Value,
     current: Value,
@@ -207,7 +213,7 @@ impl Document {
             labels: HashMap::new(),
             scope,
             sync,
-            revision: 0,
+            revision: next_revision(),
         }
     }
 
@@ -239,7 +245,8 @@ impl Document {
         self.scope
     }
 
-    /// Changes whenever the document does; for caching derived views.
+    /// Changes whenever the document does, and no two documents share one;
+    /// for caching derived views.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -388,7 +395,7 @@ impl Document {
             }
         }
         self.data = data;
-        self.revision += 1;
+        self.revision = next_revision();
         Ok(())
     }
 
@@ -499,7 +506,7 @@ impl Document {
         self.redo.clear();
         self.touched.clear();
         self.labels.clear();
-        self.revision += 1;
+        self.revision = next_revision();
     }
 
     /// The save to write, as a typed value.
@@ -522,7 +529,7 @@ impl Document {
         let current = &self.current;
         self.touched
             .retain(|p| original.pointer(p) != current.pointer(p));
-        self.revision += 1;
+        self.revision = next_revision();
     }
 }
 

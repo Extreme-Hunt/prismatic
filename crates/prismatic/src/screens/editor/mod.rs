@@ -48,7 +48,7 @@ use crate::editor::model::{Document, EditCommand, Sync};
 use crate::engine_meta::{self, DebugInfo};
 use crate::fonts::role;
 use crate::keymap::Command;
-use crate::notify::FlashKind;
+use crate::notify::{FlashKind, Notifications};
 use crate::tasks::{self, Task};
 use crate::theme::{palette, Palette};
 use crate::widgets;
@@ -198,6 +198,8 @@ pub struct EditorScreen {
     tables: tables::State,
     saving: Option<SaveJob>,
     reloading: Option<ReloadJob>,
+    /// Typed text the save can't take. It counts as unsaved.
+    refused: Vec<cells::Refused>,
     /// An action to run once the focused text field has committed (Ctrl+S
     /// while typing: the field commits on losing focus, then the save runs).
     deferred: Option<EditorAction>,
@@ -221,6 +223,7 @@ impl EditorScreen {
         game_dir: PathBuf,
         show_unchanged: bool,
     ) -> Self {
+        cells::clear_drafts(ctx);
         let engine = plugin.info();
         let saves = Saves::Loading(list_saves(ctx, &plugin, &game_dir));
         let renpy = engine.id == "renpy";
@@ -252,6 +255,7 @@ impl EditorScreen {
             tables: tables::State::default(),
             saving: None,
             reloading: None,
+            refused: Vec::new(),
             deferred: None,
             last_saved: None,
             backups: None,
@@ -298,9 +302,60 @@ impl EditorScreen {
         &self.raw
     }
 
-    /// Unsaved changes in the open save.
+    /// Unsaved changes in the open save, typed text that was refused
+    /// included: it would be lost too.
     pub fn unsaved_count(&self) -> usize {
-        self.document().map_or(0, Document::pending_count) + self.tables.unsaved()
+        self.document()
+            .map_or(0, |d| d.pending_count() + self.refused_only(d).count())
+            + self.tables.unsaved()
+    }
+
+    /// Refused text for values that have no other unsaved change.
+    fn refused_only<'a>(&'a self, doc: &'a Document) -> impl Iterator<Item = &'a cells::Refused> {
+        self.refused.iter().filter(|r| !doc.differs(&r.pointer))
+    }
+
+    /// Put text that is still being typed into the save, as leaving its
+    /// field would. Called before anything writes the save or leaves it.
+    pub fn commit_typing(&mut self, ctx: &egui::Context, notify: &mut Notifications) {
+        self.tables.commit_editing();
+        let Some(Opened::Ready(doc)) = &self.opened else {
+            return;
+        };
+        let raw = self.raw.take_edit(doc);
+        self.commit_cells(ctx, cells::Commit::All, notify);
+        self.apply_edits(raw, notify);
+    }
+
+    fn commit_cells(
+        &mut self,
+        ctx: &egui::Context,
+        which: cells::Commit,
+        notify: &mut Notifications,
+    ) {
+        if let Some(Opened::Ready(doc)) = &self.opened {
+            let (edits, messages) = cells::commit_drafts(ctx, doc, which);
+            self.apply_edits(edits, notify);
+            for message in messages {
+                notify.error(message);
+            }
+        }
+        self.refused = cells::refused(ctx);
+    }
+
+    fn apply_edits(
+        &mut self,
+        edits: impl IntoIterator<Item = EditCommand>,
+        notify: &mut Notifications,
+    ) {
+        let Some(doc) = self.document_mut() else {
+            return;
+        };
+        for edit in edits {
+            if let Err(e) = doc.apply(edit) {
+                notify.error(format!("Couldn't make that change: {e}"));
+            }
+        }
     }
 
     pub fn is_saving(&self) -> bool {
@@ -591,6 +646,7 @@ impl EditorScreen {
         if !tabs.contains(&self.tab) {
             self.tab = tabs.first().copied().unwrap_or(Tab::Party);
         }
+        self.refused.clear();
         self.opened = Some(Opened::Ready(Box::new(doc)));
     }
 
@@ -708,21 +764,20 @@ impl EditorScreen {
             EditorAction::Undo => {
                 if let Some(doc) = self.document_mut() {
                     doc.undo();
-                    cx.clear_drafts = true;
                 }
             }
             EditorAction::Redo => {
                 if let Some(doc) = self.document_mut() {
                     doc.redo();
-                    cx.clear_drafts = true;
                 }
             }
             EditorAction::UndoOne(pointer) => {
+                cells::drop_draft(ctx, &pointer);
+                self.refused.retain(|r| r.pointer != pointer);
                 if let Some(doc) = self.document_mut() {
                     if let Err(e) = doc.undo_one(&pointer) {
                         cx.notify.error(format!("Couldn't undo that change: {e}"));
                     }
-                    cx.clear_drafts = true;
                 }
             }
             EditorAction::DiscardAll if self.is_sqlite() => {
@@ -737,8 +792,9 @@ impl EditorScreen {
                 );
             }
             EditorAction::DiscardAll => {
+                let n = self.unsaved_count();
+                self.refused.clear();
                 if let Some(doc) = self.document_mut() {
-                    let n = doc.pending_count();
                     doc.discard_all();
                     cx.clear_drafts = true;
                     cx.notify.flash(
@@ -832,11 +888,22 @@ impl EditorScreen {
             }
             return;
         }
+        // Refused text stays behind, so say so and don't go on to `then`,
+        // which would lose it.
+        let then = match self.refused.first() {
+            Some(r) => {
+                cx.notify.error(r.message());
+                None
+            }
+            None => then,
+        };
         let Some(doc) = self.document() else {
             return;
         };
         if doc.pending_count() == 0 {
-            cx.notify.flash("Nothing to save.", FlashKind::Info);
+            if self.refused.is_empty() {
+                cx.notify.flash("Nothing to save.", FlashKind::Info);
+            }
             return;
         }
         let snapshot = doc.snapshot();
@@ -929,12 +996,9 @@ impl EditorScreen {
         for (dialog, opener) in out.dialogs {
             cx.open_dialog(dialog, opener);
         }
+        self.apply_edits(out.edits, cx.notify);
+        self.commit_cells(&ctx, cells::Commit::NotDrawn, cx.notify);
         if let Some(doc) = self.document_mut() {
-            for edit in out.edits {
-                if let Err(e) = doc.apply(edit) {
-                    cx.notify.error(format!("Couldn't make that change: {e}"));
-                }
-            }
             for (label, group) in out.groups {
                 if let Err(e) = doc.apply_group(label, group) {
                     cx.notify.error(format!("Couldn't make that change: {e}"));
@@ -1184,8 +1248,12 @@ impl EditorScreen {
             changes::bar(ui, list.len(), &change, &status, cx.actions);
         } else if let Some(doc) = self.document() {
             let list = doc.pending();
-            let change = |i: usize| changes::Change::of(doc, &list[i]);
-            changes::bar(ui, list.len(), &change, &status, cx.actions);
+            let refused: Vec<_> = self.refused_only(doc).collect();
+            let change = |i: usize| match refused.get(i) {
+                Some(r) => changes::Change::refused(r),
+                None => changes::Change::of(doc, &list[i - refused.len()]),
+            };
+            changes::bar(ui, refused.len() + list.len(), &change, &status, cx.actions);
         } else if let Some(text) = &text {
             ui.horizontal_centered(|ui| {
                 ui.add(egui::Label::new(text.as_str()).truncate());

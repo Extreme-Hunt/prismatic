@@ -65,10 +65,17 @@ struct Job {
 }
 
 struct Editing {
+    table: String,
     rowid: i64,
     column: String,
     text: String,
+    /// The value on disk.
+    original: Value,
+    /// Take focus when next drawn.
     focus: bool,
+    /// Drawn this frame. Once scrolled out of view it isn't, and nothing
+    /// would say that it lost focus.
+    drawn: bool,
 }
 
 /// A finished write, for the editor to report.
@@ -190,6 +197,7 @@ impl State {
                 },
                 old: cell_text(original),
                 new: cell_text(new),
+                problem: None,
                 undo: EditorAction::UndoCell {
                     table: table.to_string(),
                     rowid,
@@ -201,6 +209,15 @@ impl State {
 
     pub fn undo_cell(&mut self, table: &str, rowid: i64, column: &str) {
         self.pending.remove(table, rowid, column);
+    }
+
+    /// Keep the text of the cell being edited, as leaving the cell would.
+    pub fn commit_editing(&mut self) {
+        if let Some(e) = self.editing.take() {
+            let new = parse_cell(&e.text, &e.original);
+            self.pending
+                .set(&e.table, e.rowid, &e.column, &e.original, new);
+        }
     }
 
     /// Drop the pending edits and read the page again.
@@ -407,7 +424,7 @@ pub fn rail(
                 state.table = Some(t.name.clone());
                 state.page = 0;
                 state.selected.clear();
-                state.editing = None;
+                state.commit_editing();
             }
         }
     }
@@ -537,7 +554,7 @@ pub fn ui(
                 .inner;
             if next.clicked() {
                 state.page += 1;
-                state.editing = None;
+                state.commit_editing();
             }
             let shown = page.as_ref().map_or(0, |pg| pg.rows.len());
             ui.label(
@@ -551,7 +568,7 @@ pub fn ui(
                 .inner;
             if prev.clicked() {
                 state.page -= 1;
-                state.editing = None;
+                state.commit_editing();
             }
             if state.loading.is_some() || state.job.is_some() {
                 ui.spinner();
@@ -592,6 +609,9 @@ fn rows(ui: &mut Ui, p: &Palette, state: &mut State, table: &str, page: &TableQu
         })
         .collect();
     let scroll_to = state.scroll_to.take();
+    if let Some(e) = &mut state.editing {
+        e.drawn = false;
+    }
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     sheet::top_rule(ui, ui.available_width());
     egui::ScrollArea::horizontal()
@@ -682,6 +702,9 @@ fn rows(ui: &mut Ui, p: &Palette, state: &mut State, table: &str, page: &TableQu
                     });
                 });
         });
+    if state.editing.as_ref().is_some_and(|e| !e.drawn && !e.focus) {
+        state.commit_editing();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -715,6 +738,7 @@ fn cell(
         let Some(e) = state.editing.as_mut() else {
             return;
         };
+        e.drawn = true;
         let id = Id::unique(("sqlite_edit", table, rowid, column));
         let r = ui.put(
             inside,
@@ -909,10 +933,13 @@ fn cell(
     let enter = response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     if response.clicked() || enter {
         state.editing = Some(Editing {
+            table: table.to_string(),
             rowid,
             column: column.to_string(),
             text: edit_text(&value),
+            original: original.clone(),
             focus: true,
+            drawn: true,
         });
     }
 }

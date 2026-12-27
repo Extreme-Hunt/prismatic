@@ -380,8 +380,9 @@ pub fn check_blocked(shortcut: KeyboardShortcut) -> Option<Blocked> {
     if !m.command && !m.alt && !is_function_key(key) {
         return Some(Blocked::NeedsModifier);
     }
-    // app.rs quits with it.
-    if cfg!(target_os = "macos") && m.command && !m.alt && key == Q {
+    // app.rs closes or minimizes the window with these; Cmd+H is the
+    // system's.
+    if cfg!(target_os = "macos") && m.command && !m.alt && matches!(key, Q | W | M | H) {
         return Some(Blocked::CloseWindow);
     }
     if m.command && !m.alt {

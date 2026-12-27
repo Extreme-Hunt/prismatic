@@ -287,14 +287,37 @@ impl State {
         if let Some(v) = doc.get(pointer).filter(|v| !Kind::of(v).is_container()) {
             self.editing = Some((pointer.to_string(), rawtree::edit_text(v)));
             self.focus_edit = true;
+            self.scroll_to = Some(ScrollTo::Reveal);
         }
+    }
+
+    /// Stop editing and return the edit, as leaving the field would.
+    pub fn take_edit(&mut self, doc: &Document) -> Option<EditCommand> {
+        let (ptr, text) = self.editing.take()?;
+        doc.command(&ptr, rawtree::parse_edit(&text), &edit_label(doc, &ptr))
     }
 }
 
-/// Words for a node, for its row and accessible name.
-fn value_text(value: &Value) -> String {
+/// The most characters of a value a row shows; about twice what fits.
+const ROW_CHARS: usize = 200;
+/// The most a tooltip shows.
+const TIP_CHARS: usize = 2000;
+
+/// Words for a node, for its row and accessible name. A long string (some
+/// saves embed whole files) is cut before anything is laid out.
+fn value_text(value: &Value, max: usize) -> String {
     match value {
-        Value::String(s) => serde_json::to_string(s).unwrap_or_default(),
+        Value::String(s) => {
+            let quoted = |s: &str| serde_json::to_string(s).unwrap_or_default();
+            match s.char_indices().nth(max) {
+                None => quoted(s),
+                Some((end, _)) => format!(
+                    "{}… ({} characters)",
+                    quoted(&s[..end]).trim_end_matches('"'),
+                    cells::group(s.chars().count() as i64)
+                ),
+            }
+        }
         Value::Null => "null".into(),
         v => v.to_string(),
     }
@@ -522,8 +545,12 @@ pub fn ui(
     let mut edit: Option<String> = None;
     let mut copy: Option<(String, bool)> = None;
     let cursor = state.cursor.clone();
-    let mut commit: Option<(String, String)> = None;
+    let mut commit = false;
     let mut cancel = false;
+    // The cursor's row and the edit field, if they were drawn.
+    let mut cursor_row: Option<Id> = None;
+    let was_editing = state.editing.is_some();
+    let mut field_drawn = false;
     let root = doc.get(BASE).unwrap_or(&Value::Null);
 
     let output = scroll.show_rows(ui, row_h, state.rows.len(), |ui, range| {
@@ -535,6 +562,9 @@ pub fn ui(
             let response = ui.interact(rect, id, Sense::CLICK);
             let value = doc.get(&row.pointer).unwrap_or(&Value::Null);
             let is_cursor = cursor.as_deref() == Some(row.pointer.as_str());
+            if is_cursor {
+                cursor_row = Some(id);
+            }
             let editing_here = state
                 .editing
                 .as_ref()
@@ -599,11 +629,12 @@ pub fn ui(
             let summary = if row.kind.is_container() {
                 container_text(row.kind, row.children)
             } else {
-                value_text(value)
+                value_text(value, ROW_CHARS)
             };
             let vx = value_rect.left() + 12.0;
             if editing_here {
                 if let Some((_, text)) = state.editing.as_mut() {
+                    field_drawn = true;
                     let field = value_rect.shrink2(egui::vec2(1.0, 1.0));
                     let label = format!("Edit {}", rawtree::dotted_path(root, BASE, &row.pointer));
                     let r = ui
@@ -627,7 +658,7 @@ pub fn ui(
                         if ui.input(|i| i.key_pressed(Key::Escape)) {
                             cancel = true;
                         } else {
-                            commit = Some((row.pointer.clone(), text.clone()));
+                            commit = true;
                         }
                     }
                 }
@@ -668,7 +699,7 @@ pub fn ui(
                 );
                 if changed {
                     let was = match doc.original(&row.pointer) {
-                        Some(v) if !Kind::of(v).is_container() => value_text(v),
+                        Some(v) if !Kind::of(v).is_container() => value_text(v, ROW_CHARS),
                         Some(_) => "a list".into(),
                         None => "not set".into(),
                     };
@@ -694,10 +725,7 @@ pub fn ui(
                     egui::pos2(key_rect.left() - 4.0, rect.top() + 4.0),
                     egui::pos2(end + 4.0, rect.bottom() - 4.0),
                 );
-                painter.set(
-                    highlight,
-                    egui::Shape::rect_filled(r, 2, crate::theme::mix(p.focus, p.canvas, 0.3)),
-                );
+                painter.set(highlight, egui::Shape::rect_filled(r, 2, p.match_tint));
             }
 
             // Accessible name: "_gold: 1500" or "party, 5 keys, collapsed".
@@ -738,7 +766,9 @@ pub fn ui(
             }
             let long = summary.chars().count() > 60;
             let response = if long && !editing_here {
-                response.on_hover_text(RichText::new(&summary).monospace())
+                response.on_hover_ui(|ui| {
+                    ui.label(RichText::new(value_text(value, TIP_CHARS)).monospace());
+                })
             } else {
                 response
             };
@@ -778,6 +808,13 @@ pub fn ui(
     );
     tree.widget_info(|| WidgetInfo::labeled(egui::Role::Tree, true, "Raw tree"));
     if tree.has_focus() {
+        // Focus stays on the tree while a cursor moves over its rows; this
+        // makes screen readers follow the cursor.
+        if let Some(row) = cursor_row {
+            ui.ctx().accesskit_node_builder(tree_id, |node| {
+                node.set_active_descendant(row.accesskit_id());
+            });
+        }
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
                 tree_id,
@@ -807,13 +844,12 @@ pub fn ui(
         state.editing = None;
         state.focus_tree = true;
     }
-    if let Some((ptr, text)) = commit {
-        state.editing = None;
+    if commit {
         state.focus_tree = true;
-        let new = rawtree::parse_edit(&text);
-        if let Some(c) = doc.command(&ptr, new, &edit_label(doc, &ptr)) {
-            out.edits.push(c);
-        }
+        out.edits.extend(state.take_edit(doc));
+    } else if was_editing && !field_drawn {
+        // Scrolled out of view: nothing will say that it lost focus.
+        out.edits.extend(state.take_edit(doc));
     }
     if state.focus_tree {
         state.focus_tree = false;
