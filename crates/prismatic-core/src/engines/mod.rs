@@ -34,6 +34,13 @@ pub trait EnginePlugin: Send + Sync {
         WriteScope::RAW_ONLY
     }
 
+    /// [`write_scope`](Self::write_scope) for one save, `data` as
+    /// [`parse_save`](Self::parse_save) read it from `save_path`: nothing, if
+    /// this file can be shown but not written back unharmed. Reads the file.
+    fn write_scope_for(&self, _save_path: &Path, _data: &SaveData) -> WriteScope {
+        self.write_scope()
+    }
+
     /// Copy the structured sections into `data.raw`. Only engines whose
     /// scope has both `raw` and `sections` implement it; the default does
     /// nothing. Some engines' `write_save` applies the sections itself (RPG

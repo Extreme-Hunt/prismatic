@@ -3,7 +3,7 @@ mod pickle;
 use crate::engines::types::*;
 use crate::engines::utils::has_extension;
 use crate::engines::EnginePlugin;
-use crate::error::{CoreError, Result};
+use crate::error::{format_err, CoreError, Result};
 use crate::file;
 use chrono::Local;
 use std::fs;
@@ -11,6 +11,23 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const DEBUG_PATCH_FILE: &str = "01-debug-patch.rpy";
+/// The first line of our patch: a game or a mod may have a file of that name.
+const DEBUG_PATCH_MARK: &str = "# Prismatic - Debug Mode Patch";
+
+/// The most an entry of a save may unpack to. A small ZIP can hold more than
+/// the memory does.
+const MAX_ENTRY: u64 = 256 * 1024 * 1024;
+
+fn read_limited(from: impl Read, limit: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    from.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err("it unpacks to too much data".into());
+    }
+    Ok(bytes)
+}
 
 pub struct RenpyPlugin;
 
@@ -127,62 +144,50 @@ impl RenpyPlugin {
         None
     }
 
+    /// Unpack an entry of the save, if it has it.
+    fn read_entry(archive: &mut zip::ZipArchive<fs::File>, name: &str) -> Result<Option<Vec<u8>>> {
+        let entry = match archive.by_name(name) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+            Err(e) => return Err(format_err!("Failed to read {name} entry: {e}")),
+        };
+        read_limited(entry, MAX_ENTRY)
+            .map(Some)
+            .map_err(|e| format_err!("Failed to read {name} entry: {e}"))
+    }
+
     /// Parse a .save ZIP file and extract the JSON metadata + raw log data
-    fn parse_save_zip(save_path: &Path) -> Result<(serde_json::Value, serde_json::Value)> {
+    fn parse_save_zip(save_path: &Path) -> Result<serde_json::Value> {
         let file =
             fs::File::open(save_path).map_err(|e| format!("Failed to open save file: {e}"))?;
         let mut archive =
             zip::ZipArchive::new(file).map_err(|e| format!("Failed to open ZIP archive: {e}"))?;
 
-        // Read JSON metadata
-        let metadata = if let Ok(mut entry) = archive.by_name("json") {
-            let mut content = String::new();
-            entry
-                .read_to_string(&mut content)
-                .map_err(|e| format!("Failed to read json entry: {e}"))?;
-            serde_json::from_str(&content)
-                .unwrap_or(serde_json::Value::Object(serde_json::Map::new()))
-        } else {
-            serde_json::Value::Object(serde_json::Map::new())
-        };
+        let metadata = Self::read_entry(&mut archive, "json")?
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
 
-        // Read log (pickle data) — attempt to deserialize with serde-pickle
-        let log_data = if let Ok(mut entry) = archive.by_name("log") {
-            let mut bytes = Vec::new();
-            entry
-                .read_to_end(&mut bytes)
-                .map_err(|e| format!("Failed to read log entry: {e}"))?;
-
-            // Parse pickle with our custom VM that handles Ren'Py types
-            match pickle::parse_pickle(&bytes) {
-                Ok(val) => val,
-                Err(e) => {
-                    eprintln!("[renpy] pickle parse error: {e}");
-                    serde_json::json!({
-                        "_pickle_error": format!("Could not fully parse pickle data: {e}"),
-                        "_raw_base64": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes),
-                        "_size": bytes.len()
-                    })
-                }
-            }
-        } else {
-            serde_json::Value::Null
+        // The log is pickle data, which our own VM reads: it knows Ren'Py's types
+        let log_data = match Self::read_entry(&mut archive, "log")? {
+            Some(bytes) => pickle::parse_pickle(&bytes)
+                .map_err(|e| format!("Couldn't understand the save's data: {e}"))?,
+            None => serde_json::Value::Null,
         };
 
         // Combine metadata and log data
         let mut combined = serde_json::Map::new();
         combined.insert("_metadata".into(), metadata);
         combined.insert("_save_data".into(), log_data);
-
-        Ok((
-            serde_json::Value::Object(combined.clone()),
-            serde_json::Value::Object(combined),
-        ))
+        Ok(serde_json::Value::Object(combined))
     }
 
     /// Extract variables from the parsed save data
     fn extract_variables(raw: &serde_json::Value) -> Option<Vec<Variable>> {
-        let save_data = raw.get("_save_data")?;
+        // The variables, and the log to roll them back with.
+        let save_data = match raw.get("_save_data")? {
+            serde_json::Value::Array(parts) => parts.first()?,
+            other => other,
+        };
 
         // Ren'Py stores variables in a dict-like structure
         // The exact structure depends on the game, but common patterns:
@@ -329,7 +334,7 @@ impl EnginePlugin for RenpyPlugin {
     }
 
     fn parse_save(&self, save_path: &Path, _game_dir: &Path) -> Result<SaveData> {
-        let (raw, _) = Self::parse_save_zip(save_path)?;
+        let raw = Self::parse_save_zip(save_path)?;
 
         let variables = Self::extract_variables(&raw);
 
@@ -344,67 +349,9 @@ impl EnginePlugin for RenpyPlugin {
         })
     }
 
-    fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
-        // For Ren'Py, writing back is complex because we need to re-pickle
-        // For now, we support raw JSON editing and write back the modified structure
-        // The raw editor is the primary editing interface for Ren'Py
-
-        // Read original ZIP to preserve screenshot and other entries
-        let original =
-            fs::read(save_path).map_err(|e| format!("Failed to read original save: {e}"))?;
-        let cursor = std::io::Cursor::new(&original);
-        let mut archive =
-            zip::ZipArchive::new(cursor).map_err(|e| format!("Failed to open ZIP: {e}"))?;
-
-        // Create new ZIP
-        let mut buf = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut writer = zip::ZipWriter::new(cursor);
-
-            // Copy all entries except json (which we'll update with metadata)
-            for i in 0..archive.len() {
-                let mut entry = archive
-                    .by_index(i)
-                    .map_err(|e| format!("Failed to read ZIP entry: {e}"))?;
-                let name = entry
-                    .name()
-                    .map_err(|e| format!("Invalid ZIP entry name: {e}"))?
-                    .into_owned();
-
-                if name == "json" {
-                    // Write updated metadata
-                    let metadata = data
-                        .raw
-                        .get("_metadata")
-                        .unwrap_or(&serde_json::Value::Null);
-                    let json_bytes = serde_json::to_string(metadata)
-                        .map_err(|e| format!("Failed to serialize metadata: {e}"))?;
-                    writer
-                        .start_file::<_, ()>("json", zip::write::SimpleFileOptions::default())
-                        .map_err(|e| format!("Failed to start zip entry: {e}"))?;
-                    std::io::Write::write_all(&mut writer, json_bytes.as_bytes())
-                        .map_err(|e| format!("Failed to write json entry: {e}"))?;
-                } else {
-                    // Copy entry as-is
-                    let mut content = Vec::new();
-                    entry
-                        .read_to_end(&mut content)
-                        .map_err(|e| format!("Failed to read entry: {e}"))?;
-                    writer
-                        .start_file::<_, ()>(&name, zip::write::SimpleFileOptions::default())
-                        .map_err(|e| format!("Failed to start zip entry: {e}"))?;
-                    std::io::Write::write_all(&mut writer, &content)
-                        .map_err(|e| format!("Failed to write entry: {e}"))?;
-                }
-            }
-
-            writer
-                .finish()
-                .map_err(|e| format!("Failed to finish ZIP: {e}"))?;
-        }
-
-        file::replace(save_path, &buf)
+    fn write_save(&self, _save_path: &Path, _data: &SaveData) -> Result<()> {
+        // It would take a new pickle, and Ren'Py 8 signs its saves.
+        Err("Prismatic can't write Ren'Py saves".into())
     }
 
     fn write_scope(&self) -> WriteScope {
@@ -433,6 +380,11 @@ impl EnginePlugin for RenpyPlugin {
     fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo> {
         let game_sub = Self::find_game_subdir(game_dir);
         let patch_path = game_sub.join(DEBUG_PATCH_FILE);
+        if patch_path.exists() && !Self::is_our_patch(&patch_path) {
+            return Err(format_err!(
+                "the game already has its own {DEBUG_PATCH_FILE}, which Prismatic leaves alone"
+            ));
+        }
 
         let content = r#"# Prismatic - Debug Mode Patch
 # Enables developer console (Shift+O), reload (Shift+R), and debug menu
@@ -442,7 +394,8 @@ init +1:
         config.console = True
 "#;
 
-        fs::write(&patch_path, content).map_err(|e| format!("Failed to write debug patch: {e}"))?;
+        // Half a script would keep the game from starting.
+        file::replace(&patch_path, content.as_bytes())?;
 
         Ok(PatchInfo {
             engine: "renpy".into(),
@@ -461,6 +414,9 @@ init +1:
         // Ren'Py compiles the script to .rpyc on launch, and the compiled
         // file alone keeps the patch active.
         let compiled = patch.with_extension("rpyc");
+        if patch.exists() && !Self::is_our_patch(&patch) {
+            return None;
+        }
         PatchInfo::from_created_files("renpy", game_dir, &[patch, compiled])
     }
 
@@ -483,6 +439,10 @@ init +1:
 }
 
 impl RenpyPlugin {
+    fn is_our_patch(path: &Path) -> bool {
+        fs::read_to_string(path).is_ok_and(|text| text.starts_with(DEBUG_PATCH_MARK))
+    }
+
     fn scan_rpy_for_names(content: &str, names: &mut NameMap) {
         let mut var_id = 0u32;
         for line in content.lines() {
@@ -543,6 +503,65 @@ mod tests {
             .expect("compiled patch is active");
         plugin.revert_debug_patch(&game, &status).unwrap();
         assert!(!compiled.exists());
+        fs::remove_dir_all(&game).ok();
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("prismatic_renpy_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_zip(path: &Path, log: &[u8]) {
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for (name, bytes) in [("json", &br#"{"_save_name": "x"}"#[..]), ("log", log)] {
+            zip.start_file::<_, ()>(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zip, bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn a_save_is_shown_and_never_written() {
+        let dir = temp_dir("view");
+        let path = dir.join("1-1-LT1.save");
+        // ({"store.gold": 5}, None): the variables, then the rollback log.
+        write_zip(&path, b"}U\x0astore.goldK\x05sN\x86.");
+        let before = fs::read(&path).unwrap();
+        let data = RenpyPlugin.parse_save(&path, &dir).unwrap();
+        assert_eq!(data.raw["_metadata"]["_save_name"], "x");
+        let variables = data.variables.as_ref().unwrap();
+        assert_eq!(variables[0].name.as_deref(), Some("store.gold"));
+        assert_eq!(variables[0].value, 5);
+
+        assert_eq!(RenpyPlugin.write_scope(), WriteScope::NONE);
+        assert!(RenpyPlugin.write_save(&path, &data).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        write_zip(&path, b"}U");
+        let error = RenpyPlugin.parse_save(&path, &dir).unwrap_err().to_string();
+        assert!(error.contains("Couldn't understand"), "{error}");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unpacking_stops_at_the_limit() {
+        assert_eq!(read_limited(&[7u8; 10][..], 10).unwrap().len(), 10);
+        assert!(read_limited(std::io::repeat(0), 10).is_err());
+    }
+
+    #[test]
+    fn a_file_of_the_games_own_is_left_alone() {
+        let game = temp_dir("own_patch");
+        fs::create_dir_all(game.join("game")).unwrap();
+        let own = game.join("game").join(DEBUG_PATCH_FILE);
+        fs::write(&own, "label start:\n    pass\n").unwrap();
+        assert!(RenpyPlugin.debug_patch_status(&game).is_none());
+        assert!(RenpyPlugin.apply_debug_patch(&game).is_err());
+        assert!(fs::read_to_string(&own).unwrap().starts_with("label start"));
         fs::remove_dir_all(&game).ok();
     }
 }

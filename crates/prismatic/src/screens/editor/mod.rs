@@ -55,7 +55,9 @@ use crate::widgets;
 use egui::{Align, Id, Key, Layout, Margin, RichText, Ui};
 use egui_phosphor::regular as icon;
 use prismatic_core::diff::compute_diff;
-use prismatic_core::engines::types::{EngineInfo, NameMap, PatchInfo, SaveData, SaveFile};
+use prismatic_core::engines::types::{
+    EngineInfo, NameMap, PatchInfo, SaveData, SaveFile, WriteScope,
+};
 use prismatic_core::engines::EnginePlugin;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -137,6 +139,7 @@ enum Saves {
 struct Loaded {
     data: SaveData,
     names: NameMap,
+    scope: WriteScope,
 }
 
 enum Opened {
@@ -581,6 +584,7 @@ impl EditorScreen {
         let sync = Sync {
             plugin: Arc::clone(&self.plugin),
             names: Arc::new(loaded.names),
+            scope: loaded.scope,
         };
         let doc = Document::new(
             loaded.data,
@@ -804,7 +808,8 @@ impl EditorScreen {
                         .map_err(|e| e.to_string())?;
                     let data = plugin.parse_save(&save, &dir).map_err(|e| e.to_string())?;
                     let names = plugin.resolve_names(&dir).unwrap_or_default();
-                    Ok(Loaded { data, names })
+                    let scope = plugin.write_scope_for(&save, &data);
+                    Ok(Loaded { data, names, scope })
                 });
                 self.reloading = None;
                 self.restoring = Some((task, when));
@@ -1691,7 +1696,8 @@ fn parse_task(
     tasks::spawn(ctx, "parse-save", move |_| {
         let data = plugin.parse_save(&path, &dir).map_err(|e| e.to_string())?;
         let names = plugin.resolve_names(&dir).unwrap_or_default();
-        Ok(Loaded { data, names })
+        let scope = plugin.write_scope_for(&path, &data);
+        Ok(Loaded { data, names, scope })
     })
 }
 

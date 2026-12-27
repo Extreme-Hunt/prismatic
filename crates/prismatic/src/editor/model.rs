@@ -157,6 +157,8 @@ struct Step {
 pub struct Sync {
     pub plugin: Arc<dyn EnginePlugin>,
     pub names: Arc<NameMap>,
+    /// What can be written back of this save.
+    pub scope: WriteScope,
 }
 
 pub struct Document {
@@ -177,15 +179,12 @@ pub struct Document {
 }
 
 impl Document {
-    /// A document for `data` as parsed. With `sync`, the engine's write
+    /// A document for `data` as parsed. With `sync`, its write
     /// scope applies and sections and raw are kept in step; without it,
     /// everything is editable and nothing is synced (tests).
     pub fn new(data: SaveData, sync: Option<Sync>, depth: usize) -> Self {
         let disk_raw = data.raw.clone();
-        let scope = sync
-            .as_ref()
-            .map(|s| s.plugin.write_scope())
-            .unwrap_or(WriteScope::BOTH);
+        let scope = sync.as_ref().map(|s| s.scope).unwrap_or(WriteScope::BOTH);
         let mut data = data;
         if let Some(s) = &sync {
             if scope == WriteScope::BOTH {
@@ -845,6 +844,7 @@ mod tests {
         let sync = Sync {
             plugin: Arc::new(RpgMakerMvPlugin),
             names: Arc::new(NameMap::default()),
+            scope: RpgMakerMvPlugin.write_scope(),
         };
         Document::new(mv_data(), Some(sync), 100)
     }
@@ -904,6 +904,7 @@ mod tests {
         let sync = Sync {
             plugin: Arc::new(SectionsOnly),
             names: Arc::new(NameMap::default()),
+            scope: SectionsOnly.write_scope(),
         };
         let mut d = Document::new(sample(), Some(sync), 10);
         let raw = EditCommand::set("/raw/party/_gold", json!(100), json!(1), "gold");

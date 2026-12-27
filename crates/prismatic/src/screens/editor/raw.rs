@@ -442,7 +442,7 @@ pub fn ui(
     } else {
         cells::note(
             ui,
-            "This engine doesn't save edits to the raw data, so it's shown read-only.",
+            "Prismatic can't write edits to this save's raw data, so it's shown read-only.",
         );
     }
     ui.add_space(6.0);

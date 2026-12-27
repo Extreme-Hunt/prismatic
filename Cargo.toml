@@ -12,7 +12,8 @@ license = "GPL-3.0-only"
 prismatic-core = { path = "crates/prismatic-core" }
 marshal-rs = { path = "crates/marshal-rs" }
 serde = { version = "1", features = ["derive"] }
-# Key order in saves matters, so preserve_order is required (not just inherited from marshal-rs).
-serde_json = { version = "1", features = ["preserve_order"] }
+# Saves must come back as they were: preserve_order keeps the key order (it isn't just inherited
+# from marshal-rs) and float_roundtrip the last digit of decimal numbers.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 thiserror = "2"
 chrono = "0.4"
