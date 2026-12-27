@@ -1,33 +1,28 @@
+use crate::engines::launcher::Launcher;
 use crate::error::{format_err, Result};
 use crate::file;
 pub mod names;
 
 use crate::engines::types::*;
 use crate::engines::EnginePlugin;
-use chrono::Local;
-use marshal_rs::{self, Get, Value, ValueType};
+use marshal_rs::{Graph, Value, ValueType};
+use serde_json::Value as Json;
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 
 pub struct RpgMakerVxaPlugin;
 
-// ---------------------------------------------------------------------------
-// Helper: get a symbol key from a HashMap-type Value
-// ---------------------------------------------------------------------------
-
-fn get_sym<'a>(hash: &'a Value, key: &str) -> Option<&'a Value> {
-    Get::<&Value>::get(hash, &Value::symbol(key))
-}
-
-fn get_sym_mut<'a>(hash: &'a mut Value, key: &str) -> Option<&'a mut Value> {
-    Get::<&Value>::get_mut(hash, &Value::symbol(key))
-}
-
-// ---------------------------------------------------------------------------
-// Extraction helpers
-// ---------------------------------------------------------------------------
+const LAUNCHER: Launcher = Launcher {
+    engine: "rpg-maker-vx-ace",
+    executables: &["Game.exe"],
+    arguments: "test console",
+    shortcut_description: "Launch with debug mode (F9=variables, F8=console)",
+};
 
 const EQUIP_SLOT_NAMES: [&str; 5] = ["Weapon", "Shield", "Head", "Body", "Accessory"];
+const WEAPON_CLASS: &str = "RPG::Weapon";
+const ARMOR_CLASS: &str = "RPG::Armor";
 const PARAM_KEYS: [&str; 8] = ["mhp", "mmp", "atk", "def", "mat", "mdf", "agi", "luk"];
 const PARAM_LABELS: [&str; 8] = [
     "Max HP",
@@ -40,830 +35,572 @@ const PARAM_LABELS: [&str; 8] = [
     "Luck",
 ];
 
-impl RpgMakerVxaPlugin {
-    fn extract_party(contents: &Value, name_map: &NameMap) -> Option<Vec<Character>> {
-        let actors_obj = get_sym(contents, "actors")?;
-        let data_arr = Get::<&str>::get(actors_obj, "@data")?.as_array()?;
+/// Read access to a save's contents, shared by showing the save and by
+/// finding out what was edited: both have to see the same values.
+struct Contents<'a> {
+    root: &'a Value,
+    graph: Graph<'a>,
+}
 
-        let mut characters = Vec::new();
-        for actor in data_arr.iter() {
-            if actor.is_null() {
-                continue;
+impl<'a> Contents<'a> {
+    fn new(root: &'a Value) -> Self {
+        Self {
+            root,
+            graph: Graph::new(root),
+        }
+    }
+
+    fn section(&self, name: &str) -> Option<&'a Value> {
+        self.graph.symbol_key(self.root, name)
+    }
+
+    fn field(&self, object: &'a Value, name: &str) -> Option<&'a Value> {
+        self.graph.field(object, name)
+    }
+
+    fn int(&self, object: &'a Value, name: &str) -> Option<i64> {
+        self.field(object, name)?.as_i64()
+    }
+
+    /// The array in a `Game_Variables`, `Game_Switches` or `Game_Actors`.
+    fn data(&self, section: &str) -> Option<&'a Value> {
+        let data = self.field(self.section(section)?, "@data")?;
+        data.as_array().map(|_| data)
+    }
+
+    fn items(&self, array: Option<&'a Value>) -> impl Iterator<Item = &'a Value> + '_ {
+        let items = array.and_then(Value::as_array).unwrap_or_default();
+        items.iter().map(|v| self.graph.follow(v))
+    }
+
+    /// The actors with their ids.
+    fn actors(&self) -> impl Iterator<Item = (u32, &'a Value)> + '_ {
+        self.items(self.data("actors"))
+            .filter_map(|actor| Some((self.int(actor, "@actor_id")? as u32, actor)))
+    }
+
+    /// EXP is kept per class.
+    fn exp(&self, actor: &'a Value) -> Option<u64> {
+        let class = self.int(actor, "@class_id")?;
+        let exp = self.field(actor, "@exp")?.as_hash()?;
+        let entry = exp.entries.iter().find(|(k, _)| k.as_i64() == Some(class));
+        u64::try_from(entry?.1.as_i64()?).ok()
+    }
+
+    /// The items of a category (`@items`, `@weapons`, `@armors`) as
+    /// (id, quantity).
+    fn quantities(&self, category: &str) -> Vec<(u32, u32)> {
+        let hash = self
+            .section("party")
+            .and_then(|party| self.field(party, category)?.as_hash());
+        let entries = hash.map(|h| h.entries.as_slice()).unwrap_or_default();
+        entries
+            .iter()
+            .filter_map(|(k, v)| {
+                let number = |v: &Value| u32::try_from(v.as_i64()?).ok();
+                Some((number(k)?, number(v)?))
+            })
+            .collect()
+    }
+
+    /// A variable as JSON, if it is something the editor can write back:
+    /// nil, a number, text, true or false, or a plain list of those.
+    fn variable(&self, value: &'a Value) -> Option<Json> {
+        let value = self.graph.follow(value);
+        self.plain(value)
+    }
+
+    fn plain(&self, value: &'a Value) -> Option<Json> {
+        if !value.class.is_empty() || !value.extensions.is_empty() || value.ivars.len() > 1 {
+            return None;
+        }
+        match &value.val {
+            ValueType::Null => Some(Json::Null),
+            ValueType::Bool(b) => Some(Json::Bool(*b)),
+            ValueType::Float(_) => {
+                serde_json::Number::from_f64(value.as_float()?).map(Json::Number)
             }
-
-            let actor_id = match Get::<&str>::get(actor, "@actor_id").and_then(|v| v.as_int()) {
-                Some(id) => id as u32,
-                None => continue,
-            };
-
-            let name = Get::<&str>::get(actor, "@name")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .or_else(|| name_map.actors.get(&actor_id).cloned())
-                .unwrap_or_else(|| format!("Actor {}", actor_id));
-
-            let class_id = Get::<&str>::get(actor, "@class_id")
-                .and_then(|v| v.as_int())
-                .unwrap_or(0) as u32;
-            let class_name = name_map.classes.get(&class_id).cloned();
-
-            let level = Get::<&str>::get(actor, "@level")
-                .and_then(|v| v.as_int())
-                .unwrap_or(1) as u32;
-
-            // Experience: @exp is a HashMap {class_id_int => total_exp_int}
-            let exp = Get::<&str>::get(actor, "@exp")
-                .and_then(|v| v.as_hashmap())
-                .and_then(|hm| {
-                    // Find entry matching current class_id
-                    hm.iter().find_map(|(k, v)| {
-                        if k.as_int() == Some(class_id as i32) {
-                            v.as_int().map(|e| e as u64)
-                        } else {
-                            None
-                        }
-                    })
-                })
-                .unwrap_or(0);
-
-            // Stats
-            let hp = Get::<&str>::get(actor, "@hp")
-                .and_then(|v| v.as_int())
-                .unwrap_or(0);
-            let mp = Get::<&str>::get(actor, "@mp")
-                .and_then(|v| v.as_int())
-                .unwrap_or(0);
-            let tp = Get::<&str>::get(actor, "@tp")
-                .and_then(|v| v.as_int())
-                .unwrap_or(0);
-
-            let mut stats = vec![
-                Stat {
-                    key: "hp".into(),
-                    label: "HP".into(),
-                    current: hp as f64,
-                    max: None,
-                },
-                Stat {
-                    key: "mp".into(),
-                    label: "MP".into(),
-                    current: mp as f64,
-                    max: None,
-                },
-                Stat {
-                    key: "tp".into(),
-                    label: "TP".into(),
-                    current: tp as f64,
-                    max: None,
-                },
-            ];
-
-            // @param_plus bonus stats
-            if let Some(param_arr) =
-                Get::<&str>::get(actor, "@param_plus").and_then(|v| v.as_array())
-            {
-                for (i, val) in param_arr.iter().enumerate() {
-                    if i < 8 {
-                        let bonus = val.as_int().unwrap_or(0);
-                        stats.push(Stat {
-                            key: format!("{}_plus", PARAM_KEYS[i]),
-                            label: format!("{} bonus", PARAM_LABELS[i]),
-                            current: bonus as f64,
-                            max: None,
-                        });
-                    }
-                }
+            ValueType::String(text) => Some(Json::String(text.clone())),
+            ValueType::Array(items) if value.ivars.is_empty() => {
+                items.iter().map(|item| self.plain(item)).collect()
             }
+            _ => value.as_i64().map(Json::from),
+        }
+    }
 
-            // Equipment: @equips is array of Game_BaseItem objects
-            let mut equipment = Vec::new();
-            if let Some(equips_arr) = Get::<&str>::get(actor, "@equips").and_then(|v| v.as_array())
-            {
-                for (i, equip) in equips_arr.iter().enumerate() {
-                    let slot_name = EQUIP_SLOT_NAMES.get(i).unwrap_or(&"Unknown").to_string();
+    fn extract_party(&self, name_map: &NameMap) -> Option<Vec<Character>> {
+        let characters: Vec<Character> = self
+            .actors()
+            .map(|(id, actor)| self.extract_character(id, actor, name_map))
+            .collect();
+        (!characters.is_empty()).then_some(characters)
+    }
 
-                    let item_id = Get::<&str>::get(equip, "@item_id")
-                        .and_then(|v| v.as_int())
-                        .unwrap_or(0) as u32;
+    fn extract_character(&self, id: u32, actor: &'a Value, name_map: &NameMap) -> Character {
+        let name = self
+            .field(actor, "@name")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| name_map.actors.get(&id).cloned())
+            .unwrap_or_else(|| format!("Actor {id}"));
+        let class_id = self.int(actor, "@class_id").unwrap_or(0) as u32;
 
-                    let is_weapon = Get::<&str>::get(equip, "@is_weapon")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-
-                    let data_class = if is_weapon { "weapon" } else { "armor" };
-
-                    let (opt_id, item_name) = if item_id == 0 {
-                        (None, None)
-                    } else {
-                        let names = if is_weapon {
-                            &name_map.weapons
-                        } else {
-                            &name_map.armors
-                        };
-                        (Some(item_id), names.get(&item_id).cloned())
-                    };
-
-                    equipment.push(EquipSlot {
-                        slot_name,
-                        item_id: opt_id,
-                        item_name,
-                        data_class: data_class.into(),
-                    });
-                }
-            }
-
-            // Skills: @skills is array of skill ID ints
-            let skills = Get::<&str>::get(actor, "@skills")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| {
-                            let id = v.as_int()? as u32;
-                            let name = name_map
-                                .skills
-                                .get(&id)
-                                .cloned()
-                                .unwrap_or_else(|| format!("Skill {}", id));
-                            Some(NamedId { id, name })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            characters.push(Character {
-                id: actor_id,
-                name,
-                class_name,
-                level,
-                exp,
-                stats,
-                equipment,
-                skills,
-                states: Vec::new(),
+        let mut stats: Vec<Stat> = [("hp", "HP"), ("mp", "MP"), ("tp", "TP")]
+            .into_iter()
+            .map(|(key, label)| Stat {
+                key: key.into(),
+                label: label.into(),
+                current: number(self.field(actor, &format!("@{key}"))),
+                max: None,
+            })
+            .collect();
+        // Permanent bonuses, which the game adds to the class's stats.
+        let bonuses = self.items(self.field(actor, "@param_plus"));
+        for ((key, label), bonus) in PARAM_KEYS.iter().zip(PARAM_LABELS).zip(bonuses) {
+            stats.push(Stat {
+                key: format!("{key}_plus"),
+                label: format!("{label} bonus"),
+                current: number(Some(bonus)),
+                max: None,
             });
         }
 
-        if characters.is_empty() {
-            None
-        } else {
-            Some(characters)
+        let equipment = self
+            .items(self.field(actor, "@equips"))
+            .enumerate()
+            .map(|(i, equip)| {
+                let item_id = self.item_id(equip);
+                let is_weapon = match self.field(equip, "@class").map(|c| &c.val) {
+                    Some(ValueType::Class(name)) => name == WEAPON_CLASS,
+                    // An empty slot doesn't say what it is for.
+                    _ => i == 0,
+                };
+                let (data_class, names) = if is_weapon {
+                    ("weapon", &name_map.weapons)
+                } else {
+                    ("armor", &name_map.armors)
+                };
+                EquipSlot {
+                    slot_name: EQUIP_SLOT_NAMES.get(i).unwrap_or(&"Unknown").to_string(),
+                    item_id,
+                    item_name: item_id.and_then(|id| names.get(&id).cloned()),
+                    data_class: data_class.into(),
+                }
+            })
+            .collect();
+
+        let skills = self
+            .items(self.field(actor, "@skills"))
+            .filter_map(|v| {
+                let id = v.as_i64()? as u32;
+                let name = name_map.skills.get(&id).cloned();
+                Some(NamedId {
+                    id,
+                    name: name.unwrap_or_else(|| format!("Skill {id}")),
+                })
+            })
+            .collect();
+
+        Character {
+            id,
+            name,
+            class_name: name_map.classes.get(&class_id).cloned(),
+            level: self.level(actor),
+            exp: self.exp(actor).unwrap_or(0),
+            stats,
+            equipment,
+            skills,
+            states: Vec::new(),
         }
     }
 
-    fn extract_inventory(contents: &Value, name_map: &NameMap) -> Option<Inventory> {
-        let party = get_sym(contents, "party")?;
+    fn level(&self, actor: &'a Value) -> u32 {
+        self.int(actor, "@level").unwrap_or(1) as u32
+    }
 
-        let extract_category = |ivar: &str,
-                                names: &std::collections::HashMap<u32, String>,
-                                category: &str|
-         -> Vec<InventoryItem> {
-            Get::<&str>::get(party, ivar)
-                .and_then(|v| v.as_hashmap())
-                .map(|hm| {
-                    hm.iter()
-                        .filter_map(|(k, v)| {
-                            let id = k.as_int()? as u32;
-                            let qty = v.as_int()? as u32;
-                            let name = names
-                                .get(&id)
-                                .cloned()
-                                .unwrap_or_else(|| format!("{} {}", category, id));
-                            Some(InventoryItem {
-                                id,
-                                name,
-                                quantity: qty,
-                                description: None,
-                                category: Some(category.to_string()),
-                            })
-                        })
-                        .collect()
+    /// The item in an equipment slot; `None` when it is empty.
+    fn item_id(&self, equip: &'a Value) -> Option<u32> {
+        let id = self.int(equip, "@item_id")? as u32;
+        (id != 0).then_some(id)
+    }
+
+    fn extract_inventory(&self, name_map: &NameMap) -> Option<Inventory> {
+        self.section("party")?;
+        let category = |field: &str, names: &std::collections::HashMap<u32, String>, word: &str| {
+            self.quantities(field)
+                .into_iter()
+                .map(|(id, quantity)| InventoryItem {
+                    id,
+                    name: names
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_else(|| format!("{word} {id}")),
+                    quantity,
+                    description: None,
+                    category: Some(word.to_string()),
                 })
-                .unwrap_or_default()
+                .collect()
         };
-
-        let items = extract_category("@items", &name_map.items, "Item");
-        let weapons = extract_category("@weapons", &name_map.weapons, "Weapon");
-        let armors = extract_category("@armors", &name_map.armors, "Armor");
-
         Some(Inventory {
-            items,
-            weapons,
-            armors,
+            items: category("@items", &name_map.items, "Item"),
+            weapons: category("@weapons", &name_map.weapons, "Weapon"),
+            armors: category("@armors", &name_map.armors, "Armor"),
         })
     }
 
-    fn extract_currency(contents: &Value) -> Option<CurrencyInfo> {
-        let party = get_sym(contents, "party")?;
-        let gold = Get::<&str>::get(party, "@gold")?.as_int()?;
+    fn extract_currency(&self) -> Option<CurrencyInfo> {
         Some(CurrencyInfo {
             label: "Gold".into(),
-            amount: gold as i64,
+            amount: self.int(self.section("party")?, "@gold")?,
         })
     }
 
-    fn extract_variables(contents: &Value, name_map: &NameMap) -> Option<Vec<Variable>> {
-        let variables_obj = get_sym(contents, "variables")?;
-        let data = Get::<&str>::get(variables_obj, "@data")?.as_array()?;
+    fn extract_variables(&self, name_map: &NameMap) -> Option<Vec<Variable>> {
+        let data = self.data("variables")?.as_array()?;
+        let variables: Vec<Variable> = (0u32..)
+            .zip(data)
+            .skip(1) // index 0 is unused
+            .filter_map(|(id, value)| {
+                let value = self.variable(value)?;
+                // Unset ones only add noise.
+                (!value.is_null() && value != 0).then(|| Variable {
+                    id,
+                    name: name_map.variables.get(&id).cloned(),
+                    value,
+                    group: None,
+                })
+            })
+            .collect();
+        (!variables.is_empty()).then_some(variables)
+    }
 
-        let mut result = Vec::new();
-        for (i, val) in data.iter().enumerate() {
-            if i == 0 {
-                continue;
-            }
-            // Skip null and zero values
-            if val.is_null() {
-                continue;
-            }
-            if val.as_int() == Some(0) {
-                continue;
-            }
+    fn extract_switches(&self, name_map: &NameMap) -> Option<Vec<Switch>> {
+        let switches: Vec<Switch> = (0u32..)
+            .zip(self.items(self.data("switches")))
+            .skip(1)
+            .map(|(id, value)| Switch {
+                id,
+                name: name_map.switches.get(&id).cloned(),
+                value: value.as_bool().unwrap_or(false),
+            })
+            .collect();
+        (!switches.is_empty()).then_some(switches)
+    }
 
-            let json_val = if let Some(n) = val.as_int() {
-                serde_json::Value::Number(n.into())
-            } else if let Some(s) = val.as_str() {
-                serde_json::Value::String(s.to_string())
-            } else if let Some(b) = val.as_bool() {
-                serde_json::Value::Bool(b)
-            } else {
-                // For other types, serialize as string representation
-                serde_json::Value::String(val.to_string())
+    /// What `data` changes in the save. Values that are as they were read
+    /// aren't touched, so nothing the editor simplifies for showing (unset
+    /// switches, unusual types) ends up in the file.
+    fn edits(&self, data: &SaveData) -> Result<Vec<Edit>> {
+        let mut edits = Vec::new();
+        if let (Some(new), Some(party)) = (&data.currency, self.section("party")) {
+            if self.int(party, "@gold").is_some_and(|n| n != new.amount) {
+                edits.push(Edit::field(party, "@gold", Value::int(new.amount)));
+            }
+        }
+        for new in data.variables.iter().flatten() {
+            let Some(array) = self.data("variables") else {
+                break;
             };
-
-            let name = name_map.variables.get(&(i as u32)).cloned();
-
-            result.push(Variable {
-                id: i as u32,
-                name,
-                value: json_val,
-                group: None,
-            });
+            let slot = array.as_array().and_then(|a| a.get(new.id as usize));
+            if slot.is_some_and(|v| self.variable(v).as_ref() != Some(&new.value)) {
+                let value = json_to_value(&new.value).ok_or_else(|| {
+                    format_err!(
+                        "Variable {} can hold a number, text, true, false or a list of those",
+                        new.id
+                    )
+                })?;
+                edits.push(Edit::item(array, new.id as usize, value));
+            }
         }
-
-        if result.is_empty() {
-            None
-        } else {
-            Some(result)
+        for new in data.switches.iter().flatten() {
+            let Some(array) = self.data("switches") else {
+                break;
+            };
+            let slot = array.as_array().and_then(|a| a.get(new.id as usize));
+            let current = |v| self.graph.follow(v).as_bool().unwrap_or(false);
+            if slot.is_some_and(|v| current(v) != new.value) {
+                edits.push(Edit::item(array, new.id as usize, Value::bool(new.value)));
+            }
         }
+        for new in data.party.iter().flatten() {
+            if let Some((_, actor)) = self.actors().find(|(id, _)| *id == new.id) {
+                self.character_edits(actor, new, &mut edits)?;
+            }
+        }
+        if let (Some(new), Some(party)) = (&data.inventory, self.section("party")) {
+            for (category, items) in [
+                ("@items", &new.items),
+                ("@weapons", &new.weapons),
+                ("@armors", &new.armors),
+            ] {
+                self.inventory_edits(party, category, items, &mut edits);
+            }
+        }
+        Ok(edits)
     }
 
-    fn extract_switches(contents: &Value, name_map: &NameMap) -> Option<Vec<Switch>> {
-        let switches_obj = get_sym(contents, "switches")?;
-        let data = Get::<&str>::get(switches_obj, "@data")?.as_array()?;
-
-        let mut result = Vec::new();
-        for (i, val) in data.iter().enumerate() {
-            if i == 0 {
+    fn character_edits(
+        &self,
+        actor: &'a Value,
+        new: &Character,
+        edits: &mut Vec<Edit>,
+    ) -> Result<()> {
+        let name = self.field(actor, "@name").and_then(Value::as_str);
+        if name.is_some_and(|name| name != new.name) {
+            edits.push(Edit::field(actor, "@name", Value::string(&*new.name)));
+        }
+        if self.level(actor) != new.level {
+            edits.push(Edit::field(actor, "@level", Value::int(new.level.into())));
+        }
+        if self.exp(actor).unwrap_or(0) != new.exp {
+            let class = self.int(actor, "@class_id");
+            let hash = self.field(actor, "@exp").filter(|h| h.as_hash().is_some());
+            let exp = i64::try_from(new.exp).ok();
+            if let (Some(class), Some(hash), Some(exp)) = (class, hash, exp) {
+                edits.push(Edit::key(hash, class, Some(Value::int(exp))));
+            }
+        }
+        for stat in &new.stats {
+            let bonus = stat.key.strip_suffix("_plus");
+            let bonus = bonus.and_then(|key| PARAM_KEYS.iter().position(|k| *k == key));
+            if let Some(i) = bonus {
+                let bonuses = self.field(actor, "@param_plus");
+                let slot = bonuses.and_then(|b| Some((b, b.as_array()?.get(i)?)));
+                if let Some((bonuses, current)) = slot {
+                    let current = self.graph.follow(current);
+                    if let Some(value) = stat_edit(current, stat, new)? {
+                        edits.push(Edit::item(bonuses, i, value));
+                    }
+                }
+            } else if let Some(field) = [("hp", "@hp"), ("mp", "@mp"), ("tp", "@tp")]
+                .iter()
+                .find_map(|(key, field)| (*key == stat.key).then_some(*field))
+            {
+                if let Some(current) = self.field(actor, field) {
+                    if let Some(value) = stat_edit(current, stat, new)? {
+                        edits.push(Edit::field(actor, field, value));
+                    }
+                }
+            }
+        }
+        let equips = self.items(self.field(actor, "@equips"));
+        for (equip, slot) in equips.zip(&new.equipment) {
+            let item_id = slot.item_id.filter(|id| *id != 0);
+            if self.item_id(equip) == item_id {
                 continue;
             }
-            let value = val.as_bool().unwrap_or(false);
-            let name = name_map.switches.get(&(i as u32)).cloned();
-
-            result.push(Switch {
-                id: i as u32,
-                name,
-                value,
-            });
-        }
-
-        if result.is_empty() {
-            None
-        } else {
-            Some(result)
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Write helpers: apply edits from SaveData back to marshal Value tree
-    // -----------------------------------------------------------------------
-
-    fn apply_currency(contents: &mut Value, data: &SaveData) {
-        if let Some(ref currency) = data.currency {
-            if let Some(party) = get_sym_mut(contents, "party") {
-                if let Some(gold) = Get::<&str>::get_mut(party, "@gold") {
-                    gold.set_value(ValueType::Integer(currency.amount as i32));
+            // The game looks the item up by class and id. An empty slot has
+            // neither.
+            let class = self.field(equip, "@class").filter(|c| !c.is_null());
+            let class = match (item_id, class) {
+                (None, _) => Some(ValueType::Null),
+                (Some(_), Some(_)) => None,
+                (Some(_), None) if slot.data_class == "weapon" => {
+                    Some(ValueType::Class(WEAPON_CLASS.into()))
                 }
-            }
-        }
-    }
-
-    fn apply_variables(contents: &mut Value, data: &SaveData) {
-        if let Some(ref variables) = data.variables {
-            if let Some(vars_obj) = get_sym_mut(contents, "variables") {
-                if let Some(data_arr) = Get::<&str>::get_mut(vars_obj, "@data") {
-                    for var in variables {
-                        let idx = var.id as usize;
-                        if let Some(slot) = data_arr.get_index_mut(idx) {
-                            slot.set_value(json_to_value_type(&var.value));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn apply_switches(contents: &mut Value, data: &SaveData) {
-        if let Some(ref switches) = data.switches {
-            if let Some(sw_obj) = get_sym_mut(contents, "switches") {
-                if let Some(data_arr) = Get::<&str>::get_mut(sw_obj, "@data") {
-                    for sw in switches {
-                        let idx = sw.id as usize;
-                        if let Some(slot) = data_arr.get_index_mut(idx) {
-                            slot.set_value(ValueType::Bool(sw.value));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn apply_party(contents: &mut Value, data: &SaveData) {
-        let characters = match data.party {
-            Some(ref c) => c,
-            None => return,
-        };
-
-        let actors_obj = match get_sym_mut(contents, "actors") {
-            Some(v) => v,
-            None => return,
-        };
-        let data_arr = match Get::<&str>::get_mut(actors_obj, "@data") {
-            Some(v) => v,
-            None => return,
-        };
-        let arr = match data_arr.as_array_mut() {
-            Some(a) => a,
-            None => return,
-        };
-
-        for character in characters {
-            // Find the actor in the array by @actor_id
-            let actor = match arr.iter_mut().find(|a| {
-                !a.is_null()
-                    && Get::<&str>::get(&**a, "@actor_id")
-                        .and_then(|v: &Value| v.as_int())
-                        .map(|id| id as u32 == character.id)
-                        .unwrap_or(false)
-            }) {
-                Some(a) => a,
-                None => continue,
+                (Some(_), None) => Some(ValueType::Class(ARMOR_CLASS.into())),
             };
-
-            // Set @name
-            if let Some(name_val) = Get::<&str>::get_mut(actor, "@name") {
-                name_val.set_value(ValueType::String(character.name.clone()));
+            if let Some(class) = class {
+                edits.push(Edit::field(equip, "@class", class.into()));
             }
+            let item_id = Value::int(item_id.unwrap_or(0).into());
+            edits.push(Edit::field(equip, "@item_id", item_id));
+        }
+        Ok(())
+    }
 
-            // Set @level
-            if let Some(level_val) = Get::<&str>::get_mut(actor, "@level") {
-                level_val.set_value(ValueType::Integer(character.level as i32));
+    fn inventory_edits(
+        &self,
+        party: &'a Value,
+        category: &str,
+        items: &[InventoryItem],
+        edits: &mut Vec<Edit>,
+    ) {
+        let hash = self.field(party, category);
+        let Some(hash) = hash.filter(|h| h.as_hash().is_some()) else {
+            return;
+        };
+        let current = self.quantities(category);
+        for item in items {
+            let quantity = current.iter().find(|(id, _)| *id == item.id).map(|c| c.1);
+            if quantity.unwrap_or(0) != item.quantity {
+                // The game removes an item when none are left.
+                let new = (item.quantity != 0).then(|| Value::int(item.quantity.into()));
+                edits.push(Edit::key(hash, item.id.into(), new));
             }
+        }
+        for (id, _) in current {
+            if !items.iter().any(|item| item.id == id) {
+                edits.push(Edit::key(hash, id.into(), None));
+            }
+        }
+    }
+}
 
-            // Apply stats
-            for stat in &character.stats {
-                match stat.key.as_str() {
-                    "hp" => {
-                        if let Some(v) = Get::<&str>::get_mut(actor, "@hp") {
-                            v.set_value(ValueType::Integer(stat.current as i32));
-                        }
+/// One replaced value, found by the id of the object that holds it.
+struct Edit {
+    holder: usize,
+    place: Place,
+    /// `None` removes a hash entry.
+    new: Option<Value>,
+}
+
+enum Place {
+    Field(&'static str),
+    Item(usize),
+    Key(i64),
+}
+
+impl Edit {
+    fn field(holder: &Value, name: &'static str, new: Value) -> Self {
+        Self {
+            holder: holder.id(),
+            place: Place::Field(name),
+            new: Some(new),
+        }
+    }
+
+    fn item(holder: &Value, index: usize, new: Value) -> Self {
+        Self {
+            holder: holder.id(),
+            place: Place::Item(index),
+            new: Some(new),
+        }
+    }
+
+    fn key(holder: &Value, key: i64, new: Option<Value>) -> Self {
+        Self {
+            holder: holder.id(),
+            place: Place::Key(key),
+            new,
+        }
+    }
+
+    /// Returns the value that was replaced or removed.
+    fn apply(self, holder: &mut Value) -> Option<Value> {
+        let slot = match (&mut holder.val, self.place) {
+            (ValueType::Object(fields), Place::Field(name)) => {
+                fields.iter_mut().find(|(k, _)| k == name).map(|(_, v)| v)
+            }
+            (ValueType::Array(items), Place::Item(i)) => items.get_mut(i),
+            (ValueType::HashMap(map), Place::Key(key)) => {
+                let entries = &mut map.entries;
+                let at = entries.iter().position(|(k, _)| k.as_i64() == Some(key));
+                match (at, &self.new) {
+                    (Some(i), None) => return Some(entries.remove(i).1),
+                    (Some(i), Some(_)) => Some(&mut entries[i].1),
+                    (None, _) => {
+                        entries.extend(self.new.map(|v| (Value::int(key), v)));
+                        return None;
                     }
-                    "mp" => {
-                        if let Some(v) = Get::<&str>::get_mut(actor, "@mp") {
-                            v.set_value(ValueType::Integer(stat.current as i32));
-                        }
-                    }
-                    "tp" => {
-                        if let Some(v) = Get::<&str>::get_mut(actor, "@tp") {
-                            v.set_value(ValueType::Integer(stat.current as i32));
-                        }
-                    }
-                    key if key.ends_with("_plus") => {
-                        // e.g. "mhp_plus" -> index 0, "mmp_plus" -> index 1, etc.
-                        let param_name = &key[..key.len() - 5]; // strip "_plus"
-                        if let Some(idx) = PARAM_KEYS.iter().position(|&k| k == param_name) {
-                            if let Some(param_arr) = Get::<&str>::get_mut(actor, "@param_plus") {
-                                if let Some(slot) = param_arr.get_index_mut(idx) {
-                                    slot.set_value(ValueType::Integer(stat.current as i32));
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
                 }
             }
-
-            // Apply equipment
-            if let Some(equips_val) = Get::<&str>::get_mut(actor, "@equips") {
-                if let Some(equips_arr) = equips_val.as_array_mut() {
-                    for (i, equip_slot) in character.equipment.iter().enumerate() {
-                        if let Some(equip) = equips_arr.get_mut(i) {
-                            let item_id = equip_slot.item_id.unwrap_or(0) as i32;
-                            let is_weapon = equip_slot.data_class == "weapon";
-
-                            if let Some(id_val) = Get::<&str>::get_mut(equip, "@item_id") {
-                                id_val.set_value(ValueType::Integer(item_id));
-                            }
-                            if let Some(wep_val) = Get::<&str>::get_mut(equip, "@is_weapon") {
-                                wep_val.set_value(ValueType::Bool(is_weapon));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn apply_inventory(contents: &mut Value, data: &SaveData) {
-        let inventory = match data.inventory {
-            Some(ref inv) => inv,
-            None => return,
+            _ => None,
         };
-
-        let party = match get_sym_mut(contents, "party") {
-            Some(v) => v,
-            None => return,
-        };
-
-        // Rebuild @items HashMap
-        Self::rebuild_inventory_hash(party, "@items", &inventory.items);
-        Self::rebuild_inventory_hash(party, "@weapons", &inventory.weapons);
-        Self::rebuild_inventory_hash(party, "@armors", &inventory.armors);
-    }
-
-    fn rebuild_inventory_hash(party: &mut Value, ivar: &str, items: &[InventoryItem]) {
-        if let Some(hash_val) = Get::<&str>::get_mut(party, ivar) {
-            let mut new_map = marshal_rs::HashMap::new();
-            for item in items {
-                new_map.insert(Value::int(item.id as i32), Value::int(item.quantity as i32));
-            }
-            hash_val.set_value(ValueType::HashMap(new_map));
-        }
+        Some(std::mem::replace(slot?, self.new?))
     }
 }
 
-/// Convert a serde_json::Value to a marshal_rs ValueType
-fn json_to_value_type(json: &serde_json::Value) -> ValueType {
-    match json {
-        serde_json::Value::Null => ValueType::Null,
-        serde_json::Value::Bool(b) => ValueType::Bool(*b),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                ValueType::Integer(i as i32)
-            } else if let Some(f) = n.as_f64() {
-                ValueType::Float(f.to_string())
-            } else {
-                ValueType::Null
-            }
-        }
-        serde_json::Value::String(s) => ValueType::String(s.clone()),
-        serde_json::Value::Array(arr) => {
-            ValueType::Array(arr.iter().map(|v| Value::from(v.clone())).collect())
-        }
-        serde_json::Value::Object(_) => {
-            // For complex objects, use the From<serde_json::Value> impl
-            let v = Value::from(json.clone());
-            // We need the inner ValueType, but since we just created it via From,
-            // we can't easily extract it. Use set_value pattern instead.
-            // Actually, the simplest approach: just return Object variant
-            // But we don't have direct access to val field. Let's work around this.
-            // The From<serde_json::Value> creates a Value::object(...), so we know it's Object.
-            // We can match on the Deref to ValueType.
-            match &*v {
-                ValueType::Object(o) => ValueType::Object(o.clone()),
-                _ => ValueType::Null,
-            }
-        }
+fn apply_edits(contents: &mut Value, edits: Vec<Edit>) {
+    let mut by_holder: std::collections::HashMap<usize, Vec<Edit>> = Default::default();
+    for edit in edits {
+        by_holder.entry(edit.holder).or_default().push(edit);
     }
+    let mut removed = Vec::new();
+    contents.for_each_mut(&mut |value| {
+        for edit in by_holder.remove(&value.id()).unwrap_or_default() {
+            removed.extend(edit.apply(value));
+        }
+    });
+    contents.restore_links(&removed);
 }
 
-// ---------------------------------------------------------------------------
-// Marshal stream splitter
-// ---------------------------------------------------------------------------
-
-/// Decode a Marshal fixnum from `buf`, returning (value, bytes_consumed).
-fn read_fixnum(buf: &[u8]) -> Result<(i64, usize)> {
-    if buf.is_empty() {
-        return Err("Unexpected end of data reading fixnum".into());
-    }
-    let b = buf[0] as i8;
-    match b {
-        0 => Ok((0, 1)),
-        // 1..=4  => next N bytes, positive little-endian
-        1..=4 => {
-            let n = b as usize;
-            if buf.len() < 1 + n {
-                return Err("Unexpected end of data in positive fixnum".into());
-            }
-            let mut val: i64 = 0;
-            for i in 0..n {
-                val |= (buf[1 + i] as i64) << (8 * i);
-            }
-            Ok((val, 1 + n))
-        }
-        // -4..=-1  => next N bytes, negative little-endian
-        -4..=-1 => {
-            let n = (-b) as usize;
-            if buf.len() < 1 + n {
-                return Err("Unexpected end of data in negative fixnum".into());
-            }
-            // Start with all-ones to sign-extend
-            let mut val: i64 = -1;
-            for i in 0..n {
-                // Clear the byte slot then OR in the actual byte
-                val &= !(0xFF_i64 << (8 * i));
-                val |= (buf[1 + i] as i64) << (8 * i);
-            }
-            Ok((val, 1 + n))
-        }
-        // 5..=127  => value - 5
-        5..=127 => Ok(((b as i64) - 5, 1)),
-        // -128..=-5  => value + 5
-        _ => Ok(((b as i64) + 5, 1)),
-    }
+/// A stat for showing; TP is often a fraction.
+fn number(value: Option<&Value>) -> f64 {
+    value
+        .and_then(|v| v.as_float().or_else(|| v.as_i64().map(|n| n as f64)))
+        .filter(|x| x.is_finite())
+        .unwrap_or(0.0)
 }
 
-/// Walk one complete Marshal value starting at `buf`, returning bytes consumed.
-/// This does NOT include the 2-byte version header (\x04\x08).
-fn marshal_value_size(buf: &[u8]) -> Result<usize> {
-    if buf.is_empty() {
-        return Err("Unexpected end of data: expected type tag".into());
+/// The value for an edited stat, in the type the save uses for it.
+fn stat_edit(current: &Value, stat: &Stat, character: &Character) -> Result<Option<Value>> {
+    let new = stat.current;
+    if number(Some(current)) == new {
+        return Ok(None);
     }
-    let tag = buf[0];
-    let mut pos: usize = 1; // past the tag
-
-    match tag {
-        // nil, true, false  — no payload
-        0x30 | 0x54 | 0x46 => Ok(pos),
-
-        // fixnum
-        0x69 => {
-            let (_, consumed) = read_fixnum(&buf[pos..])?;
-            Ok(pos + consumed)
-        }
-
-        // symbol (new) — fixnum length + that many bytes
-        0x3a => {
-            let (len, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            let len = len as usize;
-            if buf.len() < pos + len {
-                return Err("Unexpected end of data in symbol".into());
-            }
-            Ok(pos + len)
-        }
-
-        // symlink / objlink — just a fixnum index
-        0x3b | 0x40 => {
-            let (_, consumed) = read_fixnum(&buf[pos..])?;
-            Ok(pos + consumed)
-        }
-
-        // raw string (\x22) — fixnum length + bytes
-        0x22 => {
-            let (len, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            let len = len as usize;
-            if buf.len() < pos + len {
-                return Err("Unexpected end of data in raw string".into());
-            }
-            Ok(pos + len)
-        }
-
-        // IVAR wrapper — one value + fixnum pair-count + (symbol, value) pairs
-        0x49 => {
-            let inner = marshal_value_size(&buf[pos..])?;
-            pos += inner;
-            let (pair_count, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            for _ in 0..pair_count {
-                let k = marshal_value_size(&buf[pos..])?;
-                pos += k;
-                let v = marshal_value_size(&buf[pos..])?;
-                pos += v;
-            }
-            Ok(pos)
-        }
-
-        // array
-        0x5b => {
-            let (count, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            for _ in 0..count {
-                let sz = marshal_value_size(&buf[pos..])?;
-                pos += sz;
-            }
-            Ok(pos)
-        }
-
-        // hash
-        0x7b => {
-            let (count, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            for _ in 0..count {
-                let k = marshal_value_size(&buf[pos..])?;
-                pos += k;
-                let v = marshal_value_size(&buf[pos..])?;
-                pos += v;
-            }
-            Ok(pos)
-        }
-
-        // hash with default — same as hash + one more value (the default)
-        0x7c => {
-            let (count, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            for _ in 0..count {
-                let k = marshal_value_size(&buf[pos..])?;
-                pos += k;
-                let v = marshal_value_size(&buf[pos..])?;
-                pos += v;
-            }
-            // default value
-            let def = marshal_value_size(&buf[pos..])?;
-            pos += def;
-            Ok(pos)
-        }
-
-        // object (\x6f) — symbol (class name) + fixnum pair-count + pairs
-        0x6f => {
-            let cls = marshal_value_size(&buf[pos..])?;
-            pos += cls;
-            let (pair_count, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            for _ in 0..pair_count {
-                let k = marshal_value_size(&buf[pos..])?;
-                pos += k;
-                let v = marshal_value_size(&buf[pos..])?;
-                pos += v;
-            }
-            Ok(pos)
-        }
-
-        // uclass (\x43) — wraps another class around a value: symbol + value
-        0x43 => {
-            let cls = marshal_value_size(&buf[pos..])?;
-            pos += cls;
-            let inner = marshal_value_size(&buf[pos..])?;
-            pos += inner;
-            Ok(pos)
-        }
-
-        // extended (\x65) — symbol + value
-        0x65 => {
-            let mod_name = marshal_value_size(&buf[pos..])?;
-            pos += mod_name;
-            let inner = marshal_value_size(&buf[pos..])?;
-            pos += inner;
-            Ok(pos)
-        }
-
-        // userdef (\x75) — symbol + fixnum length + raw bytes
-        0x75 => {
-            let cls = marshal_value_size(&buf[pos..])?;
-            pos += cls;
-            let (len, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            let len = len as usize;
-            if buf.len() < pos + len {
-                return Err("Unexpected end of data in userdef".into());
-            }
-            pos += len;
-            Ok(pos)
-        }
-
-        // usrmarshal (\x55) — symbol + value
-        0x55 => {
-            let cls = marshal_value_size(&buf[pos..])?;
-            pos += cls;
-            let inner = marshal_value_size(&buf[pos..])?;
-            pos += inner;
-            Ok(pos)
-        }
-
-        // data (\x64) — symbol + value
-        0x64 => {
-            let cls = marshal_value_size(&buf[pos..])?;
-            pos += cls;
-            let inner = marshal_value_size(&buf[pos..])?;
-            pos += inner;
-            Ok(pos)
-        }
-
-        // float (\x66) — fixnum length + that many ASCII bytes
-        0x66 => {
-            let (len, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            let len = len as usize;
-            if buf.len() < pos + len {
-                return Err("Unexpected end of data in float".into());
-            }
-            pos += len;
-            Ok(pos)
-        }
-
-        // class (\x63) or module (\x6d) — fixnum length + that many bytes (class name)
-        0x63 | 0x6d => {
-            let (len, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            let len = len as usize;
-            if buf.len() < pos + len {
-                return Err("Unexpected end of data in class/module".into());
-            }
-            pos += len;
-            Ok(pos)
-        }
-
-        // old module (\x4d) — fixnum length + that many bytes
-        0x4d => {
-            let (len, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            let len = len as usize;
-            if buf.len() < pos + len {
-                return Err("Unexpected end of data in old module".into());
-            }
-            pos += len;
-            Ok(pos)
-        }
-
-        // regexp (\x2f) — fixnum length + bytes + 1 flags byte
-        0x2f => {
-            let (len, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            let len = len as usize;
-            if buf.len() < pos + len + 1 {
-                return Err("Unexpected end of data in regexp".into());
-            }
-            pos += len + 1; // bytes + flags byte
-            Ok(pos)
-        }
-
-        // struct (\x53) — symbol (class name) + fixnum pair-count + pairs
-        0x53 => {
-            let cls = marshal_value_size(&buf[pos..])?;
-            pos += cls;
-            let (pair_count, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            for _ in 0..pair_count {
-                let k = marshal_value_size(&buf[pos..])?;
-                pos += k;
-                let v = marshal_value_size(&buf[pos..])?;
-                pos += v;
-            }
-            Ok(pos)
-        }
-
-        // bigint (\x6c) — sign byte + fixnum word-count + 2*word-count bytes
-        0x6c => {
-            if buf.len() < pos + 1 {
-                return Err("Unexpected end of data in bigint sign".into());
-            }
-            pos += 1; // sign byte ('+' or '-')
-            let (word_count, consumed) = read_fixnum(&buf[pos..])?;
-            pos += consumed;
-            let byte_count = (word_count as usize) * 2;
-            if buf.len() < pos + byte_count {
-                return Err("Unexpected end of data in bigint".into());
-            }
-            pos += byte_count;
-            Ok(pos)
-        }
-
-        other => Err(format_err!(
-            "Unknown Marshal type tag 0x{:02x} at stream position",
-            other
+    let value = if matches!(current.val, ValueType::Float(_)) {
+        Value::float(new)
+    } else {
+        // Above this, not every whole number has its own f64.
+        (new.fract() == 0.0 && new.abs() < 9.0e15).then(|| Value::int(new as i64))
+    };
+    match value {
+        Some(value) => Ok(Some(value)),
+        None => Err(format_err!(
+            "{} of {} has to be a whole number",
+            stat.label,
+            character.name
         )),
     }
 }
 
-/// Split a buffer containing multiple sequential Marshal dumps.
-/// Each dump starts with the 2-byte header `\x04\x08`.
-pub fn split_marshal_dumps(buf: &[u8]) -> Result<Vec<&[u8]>> {
+/// `None` for an object, which has no counterpart in Ruby.
+fn json_to_value(json: &Json) -> Option<Value> {
+    Some(match json {
+        Json::Null => Value::default(),
+        Json::Bool(b) => Value::bool(*b),
+        Json::Number(n) => match n.as_i64() {
+            Some(n) => Value::int(n),
+            None => Value::float(n.as_f64()?)?,
+        },
+        Json::String(s) => Value::string(&**s),
+        Json::Array(items) => Value::array(items.iter().map(json_to_value).collect::<Option<_>>()?),
+        Json::Object(_) => return None,
+    })
+}
+
+/// The Marshal dumps in a save file, which follow each other directly, with
+/// the bytes each takes. The first is a header for the load screen, the
+/// second the contents; scripts can add more.
+fn read_dumps(bytes: &[u8]) -> Result<Vec<(Value, Range<usize>)>> {
     let mut dumps = Vec::new();
-    let mut offset = 0;
-
-    while offset < buf.len() {
-        // Each dump starts with version bytes 0x04 0x08
-        if buf.len() < offset + 2 {
-            return Err("Incomplete Marshal version header".into());
-        }
-        if buf[offset] != 0x04 || buf[offset + 1] != 0x08 {
-            return Err(format_err!(
-                "Expected Marshal header (\\x04\\x08) at offset {}, got \\x{:02x}\\x{:02x}",
-                offset,
-                buf[offset],
-                buf[offset + 1]
-            ));
-        }
-
-        let value_start = offset + 2;
-        let value_size = marshal_value_size(&buf[value_start..])
-            .map_err(|e| format!("Error at offset {}: {}", value_start, e))?;
-
-        let dump_end = value_start + value_size;
-        dumps.push(&buf[offset..dump_end]);
-        offset = dump_end;
+    let mut start = 0;
+    while start < bytes.len() {
+        let (value, len) = marshal_rs::load_prefix(&bytes[start..])
+            .map_err(|e| format_err!("Failed to read the save (part {}): {e}", dumps.len() + 1))?;
+        dumps.push((value, start..start + len));
+        start += len;
     }
-
+    if dumps.len() < 2 {
+        return Err("Invalid VX Ace save: expected at least 2 Marshal dumps".into());
+    }
     Ok(dumps)
+}
+
+/// The contents of the save with the edits in `data`, or `None` if there
+/// aren't any.
+fn edit_contents(bytes: &[u8], data: &SaveData) -> Result<Option<Vec<u8>>> {
+    let unsupported = || {
+        format_err!(
+            "This save holds data that Prismatic can't write back unchanged, \
+             so it was left as it is"
+        )
+    };
+    let contents = marshal_rs::load_lossless(bytes)
+        .map_err(|e| format_err!("Failed to read the save: {e}"))?;
+    let mut contents = contents.ok_or_else(unsupported)?;
+    let edits = Contents::new(&contents).edits(data)?;
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    apply_edits(&mut contents, edits);
+    let new = marshal_rs::dump(&contents).map_err(|_| unsupported())?;
+    // The file has to say what was meant, not only be readable.
+    match marshal_rs::load(&new) {
+        Ok(written) if written == contents => Ok(Some(new)),
+        _ => Err(unsupported()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -938,73 +675,30 @@ impl EnginePlugin for RpgMakerVxaPlugin {
     }
 
     fn parse_save(&self, save_path: &Path, game_dir: &Path) -> Result<SaveData> {
-        let buf = fs::read(save_path).map_err(|e| format!("Failed to read save: {e}"))?;
-        let dumps = split_marshal_dumps(&buf)?;
-        if dumps.len() < 2 {
-            return Err("Invalid VX Ace save: expected at least 2 Marshal dumps".into());
-        }
-
-        let contents = marshal_rs::load(dumps[1], None)
-            .map_err(|e| format!("Failed to parse save contents: {e}"))?;
-
-        // Convert to serde_json for raw view
-        let raw_json: serde_json::Value = serde_json::from_str(&contents.to_string())
-            .map_err(|e| format!("Failed to convert to JSON: {e}"))?;
-
+        let bytes = fs::read(save_path).map_err(|e| format!("Failed to read save: {e}"))?;
+        let dumps = read_dumps(&bytes)?;
+        let contents = Contents::new(&dumps[1].0);
         let name_map = self.resolve_names(game_dir).unwrap_or_default();
 
-        let party = Self::extract_party(&contents, &name_map);
-        let inventory = Self::extract_inventory(&contents, &name_map);
-        let currency = Self::extract_currency(&contents);
-        let variables = Self::extract_variables(&contents, &name_map);
-        let switches = Self::extract_switches(&contents, &name_map);
-
         Ok(SaveData {
-            raw: raw_json,
-            party,
-            inventory,
-            currency,
-            variables,
-            switches,
+            raw: contents.root.to_json(),
+            party: contents.extract_party(&name_map),
+            inventory: contents.extract_inventory(&name_map),
+            currency: contents.extract_currency(),
+            variables: contents.extract_variables(&name_map),
+            switches: contents.extract_switches(&name_map),
             custom_sections: Vec::new(),
         })
     }
 
     fn write_save(&self, save_path: &Path, data: &SaveData) -> Result<()> {
-        // 1. Re-read the original file and split into Marshal dumps
-        let buf = fs::read(save_path).map_err(|e| format!("Failed to read save: {e}"))?;
-        let dumps = split_marshal_dumps(&buf)?;
-        if dumps.len() < 2 {
-            return Err("Invalid VX Ace save: expected at least 2 Marshal dumps".into());
-        }
-
-        // 2. Parse header and contents
-        let header =
-            marshal_rs::load(dumps[0], None).map_err(|e| format!("Failed to parse header: {e}"))?;
-        let mut contents = marshal_rs::load(dumps[1], None)
-            .map_err(|e| format!("Failed to parse contents: {e}"))?;
-
-        // 3. Apply edits
-        Self::apply_currency(&mut contents, data);
-        Self::apply_variables(&mut contents, data);
-        Self::apply_switches(&mut contents, data);
-        Self::apply_party(&mut contents, data);
-        Self::apply_inventory(&mut contents, data);
-
-        // 4. Re-dump
-        let mut out = marshal_rs::dump(header, None);
-        let contents_bytes = marshal_rs::dump(contents, None);
-
-        // 5. Safety: verify the dumped contents can be loaded back
-        //    This prevents writing a corrupted save file.
-        if let Err(e) = std::panic::catch_unwind(|| marshal_rs::load(&contents_bytes, None)) {
-            return Err(format_err!(
-                "Marshal round-trip validation failed (dump produced invalid output): {:?}",
-                e
-            ));
-        }
-
-        out.extend(contents_bytes);
+        let bytes = fs::read(save_path).map_err(|e| format!("Failed to read save: {e}"))?;
+        let place = read_dumps(&bytes)?.swap_remove(1).1;
+        let Some(contents) = edit_contents(&bytes[place.clone()], data)? else {
+            return Ok(());
+        };
+        // Everything around the contents stays as it is.
+        let out = [&bytes[..place.start], &contents, &bytes[place.end..]].concat();
         file::replace(save_path, &out)
     }
 
@@ -1017,102 +711,15 @@ impl EnginePlugin for RpgMakerVxaPlugin {
     }
 
     fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo> {
-        if cfg!(target_os = "windows") {
-            let lnk_path = game_dir.join("Debug Mode.lnk");
-            let game_exe = game_dir.join("Game.exe");
-
-            let ps_script = format!(
-                "$ws = New-Object -ComObject WScript.Shell; \
-                 $s = $ws.CreateShortcut('{}'); \
-                 $s.TargetPath = '{}'; \
-                 $s.Arguments = 'test console'; \
-                 $s.WorkingDirectory = '{}'; \
-                 $s.Description = 'Launch with debug mode (F9=variables, F8=console)'; \
-                 $s.Save()",
-                lnk_path.to_string_lossy().replace('\'', "''"),
-                game_exe.to_string_lossy().replace('\'', "''"),
-                game_dir.to_string_lossy().replace('\'', "''"),
-            );
-
-            let output = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-Command", &ps_script])
-                .output()
-                .map_err(|e| format!("Failed to run PowerShell: {e}"))?;
-
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format_err!("Failed to create shortcut: {stderr}"));
-            }
-
-            Ok(PatchInfo {
-                engine: "rpg-maker-vx-ace".into(),
-                game_dir: game_dir.to_string_lossy().to_string(),
-                patches: vec![PatchEntry {
-                    file_path: lnk_path.to_string_lossy().to_string(),
-                    action: PatchAction::Created,
-                    original_hash: None,
-                }],
-                applied_at: Local::now().to_rfc3339(),
-            })
-        } else {
-            let sh_path = game_dir.join("debug-mode.sh");
-
-            let script = "#!/bin/bash\n\
-                 cd \"$(dirname \"$0\")\"\n\
-                 if ! command -v wine &>/dev/null; then\n\
-                     echo \"Error: wine not found. Install Wine or adjust PATH.\" >&2\n\
-                     exit 1\n\
-                 fi\n\
-                 wine Game.exe test console\n";
-
-            fs::write(&sh_path, script)
-                .map_err(|e| format!("Failed to write debug script: {e}"))?;
-
-            // Make script executable on Unix
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&sh_path, fs::Permissions::from_mode(0o755))
-                    .map_err(|e| format!("Failed to set script permissions: {e}"))?;
-            }
-
-            Ok(PatchInfo {
-                engine: "rpg-maker-vx-ace".into(),
-                game_dir: game_dir.to_string_lossy().to_string(),
-                patches: vec![PatchEntry {
-                    file_path: sh_path.to_string_lossy().to_string(),
-                    action: PatchAction::Created,
-                    original_hash: None,
-                }],
-                applied_at: Local::now().to_rfc3339(),
-            })
-        }
+        LAUNCHER.create(game_dir)
     }
 
     fn debug_patch_status(&self, game_dir: &Path) -> Option<PatchInfo> {
-        // apply_debug_patch creates one launcher: a shortcut on Windows, a
-        // shell script elsewhere.
-        PatchInfo::from_created_files(
-            "rpg-maker-vx-ace",
-            game_dir,
-            &[
-                game_dir.join("Debug Mode.lnk"),
-                game_dir.join("debug-mode.sh"),
-            ],
-        )
+        LAUNCHER.status(game_dir)
     }
 
-    fn revert_debug_patch(&self, _game_dir: &Path, patch: &PatchInfo) -> Result<()> {
-        for entry in &patch.patches {
-            if let PatchAction::Created = &entry.action {
-                let path = Path::new(&entry.file_path);
-                if path.exists() {
-                    fs::remove_file(path)
-                        .map_err(|e| format!("Failed to remove {}: {e}", entry.file_path))?;
-                }
-            }
-        }
-        Ok(())
+    fn revert_debug_patch(&self, game_dir: &Path, _patch: &PatchInfo) -> Result<()> {
+        LAUNCHER.remove(game_dir)
     }
 }
 
@@ -1122,14 +729,12 @@ mod tests {
 
     #[test]
     fn debug_patch_status_finds_launcher_on_disk() {
-        let game = std::env::temp_dir().join(format!("prismatic_vxa_patch_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&game);
-        fs::create_dir_all(&game).unwrap();
+        let game = temp_dir("patch");
         let plugin = RpgMakerVxaPlugin;
         assert!(plugin.debug_patch_status(&game).is_none());
 
-        // Either launcher counts, whichever platform created it.
-        fs::write(game.join("debug-mode.sh"), "#!/bin/bash\n").unwrap();
+        fs::write(game.join("Game.exe"), "").unwrap();
+        plugin.apply_debug_patch(&game).unwrap();
         let status = plugin.debug_patch_status(&game).expect("launcher present");
         assert_eq!(status.engine, "rpg-maker-vx-ace");
         plugin.revert_debug_patch(&game, &status).unwrap();
@@ -1138,84 +743,35 @@ mod tests {
     }
 
     #[test]
-    fn test_read_fixnum_zero() {
-        let (val, consumed) = read_fixnum(&[0x00]).unwrap();
-        assert_eq!(val, 0);
-        assert_eq!(consumed, 1);
-    }
+    fn dumps_follow_each_other() {
+        // An empty hash, nil and 1.
+        let bytes = b"\x04\x08{\x00\x04\x080\x04\x08i\x06";
+        let dumps = read_dumps(bytes).unwrap();
+        let places: Vec<_> = dumps.into_iter().map(|d| d.1).collect();
+        assert_eq!(places, [0..4, 4..7, 7..11]);
 
-    #[test]
-    fn test_read_fixnum_small_positive() {
-        // 0x06 => 6 - 5 = 1, 0x07 => 2, etc.
-        let (val, consumed) = read_fixnum(&[0x06]).unwrap();
-        assert_eq!(val, 1);
-        assert_eq!(consumed, 1);
-
-        let (val, _) = read_fixnum(&[0x7f]).unwrap();
-        assert_eq!(val, 122); // 127 - 5
-    }
-
-    #[test]
-    fn test_read_fixnum_small_negative() {
-        // 0xfa => -6 + 5 = -1
-        let (val, consumed) = read_fixnum(&[0xfa]).unwrap();
-        assert_eq!(val, -1);
-        assert_eq!(consumed, 1);
-    }
-
-    #[test]
-    fn test_read_fixnum_multibyte_positive() {
-        // 0x01 means 1 byte follows
-        let (val, consumed) = read_fixnum(&[0x01, 0xff]).unwrap();
-        assert_eq!(val, 255);
-        assert_eq!(consumed, 2);
-
-        // 0x02 means 2 bytes follow, little-endian
-        let (val, consumed) = read_fixnum(&[0x02, 0x00, 0x01]).unwrap();
-        assert_eq!(val, 256);
-        assert_eq!(consumed, 3);
-    }
-
-    #[test]
-    fn test_split_single_nil_dump() {
-        // \x04\x08 + nil (0x30)
-        let buf = vec![0x04, 0x08, 0x30];
-        let dumps = split_marshal_dumps(&buf).unwrap();
-        assert_eq!(dumps.len(), 1);
-        assert_eq!(dumps[0], &[0x04, 0x08, 0x30]);
-    }
-
-    #[test]
-    fn test_split_two_dumps() {
-        // Two nil dumps
-        let buf = vec![0x04, 0x08, 0x30, 0x04, 0x08, 0x30];
-        let dumps = split_marshal_dumps(&buf).unwrap();
-        assert_eq!(dumps.len(), 2);
-    }
-
-    #[test]
-    fn test_split_hash_then_nil() {
-        // Empty hash {} then nil
-        // hash: 0x7b + fixnum(0) = 0x7b 0x00
-        let buf = vec![0x04, 0x08, 0x7b, 0x00, 0x04, 0x08, 0x30];
-        let dumps = split_marshal_dumps(&buf).unwrap();
-        assert_eq!(dumps.len(), 2);
-        assert_eq!(dumps[0], &[0x04, 0x08, 0x7b, 0x00]);
-        assert_eq!(dumps[1], &[0x04, 0x08, 0x30]);
+        for bad in [&bytes[..4], &bytes[..9], b"\x04\x08{\x00\x04\x07"] {
+            assert!(read_dumps(bad).is_err());
+        }
     }
 
     fn object(class: &str, ivars: Vec<(&str, Value)>) -> Value {
-        let mut obj = marshal_rs::Object::new();
-        for (k, v) in ivars {
-            obj.insert(k.to_string(), v);
-        }
-        let mut value = Value::object(obj);
-        value.set_class(class.to_string());
-        value
+        let fields = ivars.into_iter().map(|(k, v)| (k.into(), v)).collect();
+        let mut object = Value::from(ValueType::Object(fields));
+        object.class = class.into();
+        object
     }
 
-    fn int_hash(pairs: &[(i32, i32)]) -> Value {
-        Value::hash(
+    fn hash(entries: Vec<(Value, Value)>) -> Value {
+        ValueType::HashMap(marshal_rs::HashMap {
+            entries,
+            default: None,
+        })
+        .into()
+    }
+
+    fn int_hash(pairs: &[(i64, i64)]) -> Value {
+        hash(
             pairs
                 .iter()
                 .map(|&(k, v)| (Value::int(k), Value::int(v)))
@@ -1226,22 +782,20 @@ mod tests {
     /// A synthetic VX Ace save: a header dump followed by a contents dump,
     /// built with marshal-rs the way the game's Marshal.dump would.
     fn sample_save() -> Vec<u8> {
-        let header = Value::hash(
-            [(Value::symbol("playtime_s"), Value::string("00:12:34"))]
-                .into_iter()
-                .collect(),
-        );
+        let header = hash(vec![(
+            Value::symbol("playtime_s"),
+            Value::string("00:12:34"),
+        )]);
 
-        let equip = |id: i32, weapon: bool| {
+        let equip = |id: i64, class: Option<&str>| {
             object(
                 "Game_BaseItem",
                 vec![
                     (
                         "@class",
-                        Value::string(if weapon { "RPG::Weapon" } else { "RPG::Armor" }),
+                        class.map_or(Value::default(), |c| ValueType::Class(c.into()).into()),
                     ),
                     ("@item_id", Value::int(id)),
-                    ("@is_weapon", Value::bool(weapon)),
                 ],
             )
         };
@@ -1255,68 +809,68 @@ mod tests {
                 ("@exp", int_hash(&[(1, 420)])),
                 ("@hp", Value::int(120)),
                 ("@mp", Value::int(30)),
-                ("@tp", Value::int(0)),
+                ("@tp", Value::float(12.5).unwrap()),
+                ("@param_plus", Value::array([0; 8].map(Value::int).to_vec())),
                 (
-                    "@param_plus",
-                    Value::array([0, 0, 0, 0, 0, 0, 0, 0].map(Value::int)),
+                    "@equips",
+                    Value::array(vec![equip(2, Some(WEAPON_CLASS)), equip(0, None)]),
                 ),
-                ("@equips", Value::array([equip(2, true), equip(0, false)])),
-                ("@skills", Value::array([Value::int(3)])),
+                ("@skills", Value::array(vec![Value::int(3)])),
             ],
         );
-        let contents = Value::hash(
-            [
-                (
-                    Value::symbol("actors"),
-                    object(
-                        "Game_Actors",
-                        vec![("@data", Value::array([Value::null(), actor]))],
-                    ),
+        let contents = hash(vec![
+            (
+                Value::symbol("actors"),
+                object(
+                    "Game_Actors",
+                    vec![("@data", Value::array(vec![Value::default(), actor]))],
                 ),
-                (
-                    Value::symbol("party"),
-                    object(
-                        "Game_Party",
-                        vec![
-                            ("@gold", Value::int(1500)),
-                            ("@items", int_hash(&[(1, 3), (2, 1)])),
-                            ("@weapons", int_hash(&[])),
-                            ("@armors", int_hash(&[(4, 1)])),
-                        ],
-                    ),
+            ),
+            (
+                Value::symbol("party"),
+                object(
+                    "Game_Party",
+                    vec![
+                        ("@gold", Value::int(1500)),
+                        ("@items", int_hash(&[(1, 3), (2, 1)])),
+                        ("@weapons", int_hash(&[])),
+                        ("@armors", int_hash(&[(4, 1)])),
+                    ],
                 ),
-                (
-                    Value::symbol("variables"),
-                    object(
-                        "Game_Variables",
-                        vec![(
-                            "@data",
-                            Value::array([
-                                Value::null(),
-                                Value::int(7),
-                                Value::int(0),
-                                Value::string("note"),
-                            ]),
-                        )],
-                    ),
+            ),
+            (
+                Value::symbol("variables"),
+                object(
+                    "Game_Variables",
+                    vec![(
+                        "@data",
+                        Value::array(vec![
+                            Value::default(),
+                            Value::int(7),
+                            Value::int(0),
+                            Value::string("note"),
+                        ]),
+                    )],
                 ),
-                (
-                    Value::symbol("switches"),
-                    object(
-                        "Game_Switches",
-                        vec![(
-                            "@data",
-                            Value::array([Value::null(), Value::bool(true), Value::bool(false)]),
-                        )],
-                    ),
+            ),
+            (
+                Value::symbol("switches"),
+                object(
+                    "Game_Switches",
+                    vec![(
+                        "@data",
+                        Value::array(vec![
+                            Value::default(),
+                            Value::bool(true),
+                            Value::bool(false),
+                        ]),
+                    )],
                 ),
-            ]
-            .into_iter()
-            .collect(),
-        );
+            ),
+        ]);
 
-        let mut out = marshal_rs::dump(header, None);
-        out.extend(marshal_rs::dump(contents, None));
+        let mut out = marshal_rs::dump(&header).unwrap();
+        out.extend(marshal_rs::dump(&contents).unwrap());
         out
     }
 
@@ -1325,14 +879,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[test]
-    fn synthetic_save_splits_into_header_and_contents() {
-        let bytes = sample_save();
-        let dumps = split_marshal_dumps(&bytes).unwrap();
-        assert_eq!(dumps.len(), 2);
-        assert_eq!(dumps[0].len() + dumps[1].len(), bytes.len());
     }
 
     #[test]
@@ -1391,8 +937,211 @@ mod tests {
         // The header dump is written back unchanged.
         let written = fs::read(&path).unwrap();
         let original = sample_save();
-        let header_len = split_marshal_dumps(&original).unwrap()[0].len();
+        let header_len = read_dumps(&original).unwrap()[0].1.end;
         assert_eq!(written[..header_len], original[..header_len]);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Write `bytes` as a save, let `edit` change what the editor shows, save
+    /// it and return the file's new bytes.
+    fn after_edit(name: &str, bytes: &[u8], edit: impl FnOnce(&mut SaveData)) -> Result<Vec<u8>> {
+        let dir = temp_dir(name);
+        let path = dir.join("Save01.rvdata2");
+        fs::write(&path, bytes).unwrap();
+        let mut data = RpgMakerVxaPlugin.parse_save(&path, &dir)?;
+        edit(&mut data);
+        let result = RpgMakerVxaPlugin.write_save(&path, &data);
+        let after = fs::read(&path).unwrap();
+        fs::remove_dir_all(&dir).ok();
+        if result.is_err() {
+            assert_eq!(after, bytes, "a refused save is left as it was");
+        }
+        result.map(|()| after)
+    }
+
+    /// Written by hand as Ruby would: a player whose follower points back to
+    /// the player, variables of many types (4 is the text in the list of 3),
+    /// items with a default quantity, gold, and a third dump from a script.
+    const GAME_SAVE: &[u8] = b"\x04\x080\x04\x08{\x09\
+        :\x0bplayero:\x10Game_Player\x06:\x0f@followers[\x06o:\x12Game_Follower\x06:\x0f@preceding@\x06\
+        :\x0evariableso:\x13Game_Variables\x06:\x0a@data[\x0e\
+        0i\xff\x38f\x081.5[\x07i\x06I\"\x06a\x06:\x06ET@\x0d{\x00l+\x08\x00\x00\x00\x00\x01\x00i\x00T\
+        :\x0dswitcheso:\x12Game_Switches\x06;\x0c[\x080TF\
+        :\x0apartyo:\x0fGame_Party\x07:\x0b@items}\x06i\x06i\x07i\x00:\x0a@goldi\x0a\
+        \x04\x08i\x06";
+
+    /// `GAME_SAVE` with one piece replaced.
+    fn game_save_with(old: &[u8], new: &[u8]) -> String {
+        let at = GAME_SAVE.windows(old.len()).position(|w| w == old).unwrap();
+        let end = at + old.len();
+        let bytes = [&GAME_SAVE[..at], new, &GAME_SAVE[end..]].concat();
+        bytes.escape_ascii().to_string()
+    }
+
+    fn set_variable(data: &mut SaveData, id: u32, value: Json) {
+        let variables = data.variables.as_mut().unwrap();
+        variables.iter_mut().find(|v| v.id == id).unwrap().value = value;
+    }
+
+    #[test]
+    fn an_unedited_save_stays_as_it_is() {
+        assert_eq!(after_edit("same", GAME_SAVE, |_| {}).unwrap(), GAME_SAVE);
+    }
+
+    #[test]
+    fn an_edit_changes_nothing_else() {
+        type Case = (
+            &'static str,
+            fn(&mut SaveData),
+            &'static [u8],
+            &'static [u8],
+        );
+        let cases: [Case; 7] = [
+            (
+                "gold",
+                |d| d.currency.as_mut().unwrap().amount = 1_500_000_000,
+                b"@goldi\x0a",
+                b"@goldl+\x07\x00\x2f\x68\x59",
+            ),
+            (
+                "negative",
+                |d| set_variable(d, 1, (-201).into()),
+                b"i\xff\x38",
+                b"i\xff\x37",
+            ),
+            (
+                "fraction",
+                |d| set_variable(d, 2, 2.25.into()),
+                b"f\x081.5",
+                b"f\x092.25",
+            ),
+            // The text that was in the list is still variable 4.
+            (
+                "shared",
+                |d| set_variable(d, 3, 7.into()),
+                b"[\x07i\x06I\"\x06a\x06:\x06ET@\x0d",
+                b"i\x0cI\"\x06a\x06:\x06ET",
+            ),
+            (
+                "switch",
+                |d| d.switches.as_mut().unwrap()[1].value = true,
+                b"[\x080TF",
+                b"[\x080TT",
+            ),
+            (
+                "quantity",
+                |d| d.inventory.as_mut().unwrap().items[0].quantity = 0,
+                b"}\x06i\x06i\x07i\x00",
+                b"}\x00i\x00",
+            ),
+            (
+                "text",
+                |d| set_variable(d, 4, "b".into()),
+                b"@\x0d",
+                b"I\"\x06b\x06;\x0dT",
+            ),
+        ];
+        for (name, edit, old, new) in cases {
+            let after = after_edit(name, GAME_SAVE, edit).unwrap();
+            let after = after.escape_ascii().to_string();
+            assert_eq!(after, game_save_with(old, new), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_variables_that_can_be_written_back_are_shown() {
+        let mut shown = Vec::new();
+        after_edit("shown", GAME_SAVE, |d| {
+            let variables = d.variables.iter().flatten();
+            shown = variables.map(|v| (v.id, v.value.clone())).collect();
+        })
+        .unwrap();
+        // 5 is a hash and 7 is zero.
+        let expected = serde_json::json!([
+            [1, -200],
+            [2, 1.5],
+            [3, [1, "a"]],
+            [4, "a"],
+            [6, 1u64 << 32],
+            [8, true]
+        ]);
+        assert_eq!(serde_json::to_value(shown).unwrap(), expected);
+    }
+
+    #[test]
+    fn what_cannot_be_written_is_refused() {
+        let object = serde_json::json!({"a": 1});
+        let error = after_edit("object", GAME_SAVE, |d| set_variable(d, 1, object));
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("Variable 1"), "{error}");
+
+        // The needless word in the number would be lost.
+        let odd = b"\x04\x080\x04\x08{\x07:\x06al+\x07\x01\x00\x00\x00\
+            :\x0apartyo:\x0fGame_Party\x06:\x0a@goldi\x0a";
+        let error = after_edit("odd", odd, |d| d.currency.as_mut().unwrap().amount = 6);
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("left as it is"), "{error}");
+    }
+
+    #[test]
+    fn party_edits_are_written() {
+        let edit = |d: &mut SaveData| {
+            let hero = &mut d.party.as_mut().unwrap()[0];
+            assert_eq!(hero.stats[2].current, 12.5);
+            assert_eq!(hero.equipment[0].data_class, "weapon");
+            assert_eq!(hero.equipment[1].data_class, "armor");
+            hero.exp = 999;
+            hero.stats[2].current = 20.0;
+            hero.stats[3].current = 5.0;
+            hero.equipment[0].item_id = None;
+            hero.equipment[1].item_id = Some(7);
+        };
+        let after = after_edit("party", &sample_save(), edit).unwrap();
+        let dumps = read_dumps(&after).unwrap();
+        let contents = Contents::new(&dumps[1].0);
+        let (_, actor) = contents.actors().next().unwrap();
+        assert_eq!(contents.exp(actor), Some(999));
+        // Still a float, as the game had it.
+        assert_eq!(actor.field("@tp").unwrap().as_float(), Some(20.0));
+        let bonuses = actor.field("@param_plus").unwrap();
+        assert_eq!(bonuses.as_array().unwrap()[0].as_i64(), Some(5));
+        let equips = actor.field("@equips").unwrap().as_array().unwrap();
+        assert!(equips[0].field("@class").unwrap().is_null());
+        assert_eq!(equips[0].field("@item_id").unwrap().as_i64(), Some(0));
+        let class = &equips[1].field("@class").unwrap().val;
+        assert!(matches!(class, ValueType::Class(name) if name == ARMOR_CLASS));
+        assert_eq!(equips[1].field("@item_id").unwrap().as_i64(), Some(7));
+
+        let error = after_edit("half", &sample_save(), |d| {
+            d.party.as_mut().unwrap()[0].stats[0].current = 1.5;
+        });
+        assert!(error.unwrap_err().to_string().contains("HP of Hero"));
+    }
+
+    /// Give each save in the folder PRISMATIC_REAL_SAVES through the editor:
+    /// unedited it has to stay the same, and after changing the gold and
+    /// changing it back too.
+    #[test]
+    #[ignore = "needs a folder with real saves"]
+    fn real_saves_survive() {
+        let root = std::env::var("PRISMATIC_REAL_SAVES").expect("PRISMATIC_REAL_SAVES");
+        let mut count = 0;
+        for folder in fs::read_dir(Path::new(&root).join("vxace")).unwrap() {
+            for file in fs::read_dir(folder.unwrap().path()).unwrap() {
+                let bytes = fs::read(file.unwrap().path()).unwrap();
+                assert!(after_edit("real", &bytes, |_| {}).unwrap() == bytes);
+                let gold = |change: i64| {
+                    move |d: &mut SaveData| d.currency.as_mut().unwrap().amount += change
+                };
+                let changed = after_edit("real", &bytes, gold(1_500_000_000)).unwrap();
+                let back = after_edit("real", &changed, gold(-1_500_000_000)).unwrap();
+                let contents = |bytes: &[u8]| read_dumps(bytes).unwrap().swap_remove(1).0;
+                assert!(contents(&changed) != contents(&bytes));
+                assert!(contents(&back) == contents(&bytes));
+                count += 1;
+            }
+        }
+        println!("{count} saves");
+        assert!(count > 0);
     }
 }

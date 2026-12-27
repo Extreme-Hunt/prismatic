@@ -168,6 +168,10 @@ try {
       throw 'Silent updates must restore the folder before directory costing.'
     }
   }
+  if (-not ($execute['InstallInitialize'] -lt $execute['RemoveExistingProducts'] -and
+      $execute['RemoveExistingProducts'] -lt $execute['InstallFiles'])) {
+    throw 'The old version must be removed inside the transaction, so that a failed update puts it back.'
+  }
   foreach ($resolver in @('CraftUFromLegacyExe','CraftMFromLegacyExe','CraftMOFromLegacyExe','CraftMFromV1')) {
     if (-not ($execute['AppSearch'] -lt $execute[$resolver] -and $execute[$resolver] -lt $execute['LaunchConditions'])) {
       throw 'Every legacy folder resolver must run after AppSearch and before the launch checks.'

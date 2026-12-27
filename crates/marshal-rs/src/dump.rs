@@ -1,463 +1,259 @@
-//! Utilities for serializing JSON objects back to Marshal byte streams.
-
-#[allow(unused_imports)]
-use crate::load::load;
-use crate::{
-    constants::{Constants, DEFAULT_SYMBOL, MARSHAL_VERSION, NUMBER_PADDING, UTF8_ENCODING_SYMBOL},
-    types::{self, Object, Value, ValueType},
-};
+use crate::constants::*;
+use crate::types::{Fields, Value, ValueType};
 use num_bigint::{BigInt, Sign};
 use std::collections::HashMap;
-use std::{mem::take, str::FromStr};
+use thiserror::Error;
 
-/// Struct for dumping [`Value`] to [`Vec<u8>`] Marshal data.
-///
-/// To construct the dumper, use [`Dumper::new`].
-///
-/// To change instance var prefix, use [`Dumper::set_instance_var_prefix`].
-///
-/// To dump the data from [`Value`], use [`Dumper::dump`].
-pub struct Dumper<'a> {
-    buffer: Vec<u8>,
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum DumpError {
+    #[error("the data refers to an object that is no longer in it")]
+    BrokenLink,
+    #[error("a value is too large for Ruby's Marshal format")]
+    TooLarge,
+}
+
+type Result<T = ()> = std::result::Result<T, DumpError>;
+
+/// Write `value` the way Ruby's `Marshal.dump` does.
+pub fn dump(value: &Value) -> Result<Vec<u8>> {
+    let mut dumper = Dumper {
+        out: VERSION.to_vec(),
+        symbols: HashMap::new(),
+        objects: 0,
+        numbers: HashMap::new(),
+    };
+    dumper.value(value)?;
+    Ok(dumper.out)
+}
+
+pub(crate) fn write_int(n: i32, out: &mut Vec<u8>) {
+    match n {
+        0 => out.push(0),
+        1..=122 => out.push(n as u8 + 5),
+        -123..=-1 => out.push((n - 5) as u8),
+        _ => {
+            // As few bytes as give the number back when the rest is filled
+            // up with its sign; their count is negative for a negative
+            // number.
+            let bytes = n.to_le_bytes();
+            let fill = if n < 0 { 0xff } else { 0 };
+            let len = 4 - bytes.iter().rev().take_while(|b| **b == fill).count();
+            let count = if n < 0 { -(len as i8) } else { len as i8 };
+            out.push(count as u8);
+            out.extend(&bytes[..len]);
+        }
+    }
+}
+
+struct Dumper {
+    out: Vec<u8>,
     symbols: HashMap<String, usize>,
-    objects: HashMap<usize, usize>,
-    instance_var_prefix: Option<&'a str>,
+    /// How many objects have been written; the next one's number.
+    objects: usize,
+    /// The number each [`Value::id`] was written under.
+    numbers: HashMap<usize, usize>,
 }
 
-impl<'a> Dumper<'a> {
-    /// Constructs a new dumper with default values.
-    ///
-    /// To change instance var prefix, use [`Dumper::set_instance_var_prefix`].
-    ///
-    /// To dump the data from [`Value`], use [`Dumper::dump`].
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            buffer: Vec::with_capacity(1024),
-            symbols: HashMap::with_capacity(256),
-            objects: HashMap::with_capacity(256),
-            instance_var_prefix: None,
+impl Dumper {
+    fn len(&mut self, len: usize) -> Result {
+        let len = i32::try_from(len).map_err(|_| DumpError::TooLarge)?;
+        write_int(len, &mut self.out);
+        Ok(())
+    }
+
+    fn chunk(&mut self, bytes: &[u8]) -> Result {
+        self.len(bytes.len())?;
+        self.out.extend(bytes);
+        Ok(())
+    }
+
+    fn symbol(&mut self, name: &str) -> Result {
+        if let Some(&number) = self.symbols.get(name) {
+            self.out.push(SYMBOL_LINK);
+            return self.len(number);
         }
-    }
-
-    /// Sets dumper's instance var prefix to the passed `prefix`.
-    pub fn set_instance_var_prefix(&mut self, prefix: &'a str) {
-        self.instance_var_prefix = Some(prefix);
-    }
-
-    fn remember_object(&mut self, value: &Value) {
-        if !self.objects.contains_key(&value.id()) {
-            self.objects.insert(value.id(), self.objects.len());
+        if !name.is_ascii() {
+            self.out.push(IVARS);
         }
+        self.out.push(SYMBOL);
+        self.chunk(name.as_bytes())?;
+        self.symbols.insert(name.to_string(), self.symbols.len());
+        if !name.is_ascii() {
+            self.len(1)?;
+            self.symbol(UTF8_IVAR)?;
+            self.out.push(TRUE);
+        }
+        Ok(())
     }
 
-    /// Allocate a phantom object slot to match the loader's object counting.
-    /// The loader's read_data creates an entry for both the wrapper AND the
-    /// inner value read via read_next. The dump only has one Value, so we
-    /// must reserve a slot for the inner value the loader will create.
-    fn reserve_phantom_object(&mut self) {
-        // Use a key that can never collide with a real Value id (usize::MAX)
-        // We just need to advance the position counter.
-        let pos = self.objects.len();
-        // Insert with a unique phantom key that won't collide
-        self.objects.insert(usize::MAX - pos, pos);
+    fn fields(&mut self, fields: &Fields) -> Result {
+        self.len(fields.len())?;
+        for (name, value) in fields {
+            self.symbol(name)?;
+            self.value(value)?;
+        }
+        Ok(())
     }
 
-    fn write_byte<T: Into<u8>>(&mut self, byte: T) {
-        self.buffer.push(byte.into());
+    fn bignum(&mut self, n: &BigInt) -> Result {
+        let (sign, mut bytes) = n.to_bytes_le();
+        // Counted in 16-bit words.
+        if bytes.len() % 2 == 1 {
+            bytes.push(0);
+        }
+        self.out.push(BIGNUM);
+        self.out.push(if sign == Sign::Minus { b'-' } else { b'+' });
+        self.len(bytes.len() / 2)?;
+        self.out.extend(bytes);
+        Ok(())
     }
 
-    fn write_buffer(&mut self, buf: &[u8]) {
-        self.buffer.extend(buf);
+    /// Give `value` the next number, for links to it.
+    fn number(&mut self, value: &Value) {
+        if value.id != 0 {
+            self.numbers.insert(value.id, self.objects);
+        }
+        self.objects += 1;
     }
 
-    fn write_bytes(&mut self, buf: &[u8]) {
-        self.write_int(buf.len() as i32);
-        self.write_buffer(buf);
+    fn link(&mut self, id: usize) -> Result {
+        let number = *self.numbers.get(&id).ok_or(DumpError::BrokenLink)?;
+        self.out.push(OBJECT_LINK);
+        self.len(number)
     }
 
-    fn write_bigint(&mut self, bigint: &str) {
-        let bigint = BigInt::from_str(bigint).unwrap();
-        let (sign, bytes) = bigint.to_bytes_le();
-        let bigint_sign = if sign == Sign::Plus {
-            Constants::SignPositive
-        } else {
-            Constants::SignNegative
-        };
-        let size_in_u16 = bytes.len().div_ceil(2) as u8 + NUMBER_PADDING;
-
-        self.write_byte(Constants::BigInt);
-        self.write_byte(bigint_sign);
-        self.write_byte(size_in_u16);
-        self.write_buffer(&bytes);
-    }
-
-    fn write_int(&mut self, number: i32) {
-        // In Ruby, 1 bit is reserved for a tag, and is not a part of the actual integer.
-        const I32_MAX: i32 = i32::MAX >> 1;
-        const I32_MIN: i32 = !(i32::MAX >> 1);
-
-        const I24_MAX: i32 = I32_MAX >> 6;
-        const I24_MIN: i32 = !(I32_MAX >> 6);
-
-        const I16_MAX: i32 = I32_MAX >> 14;
-        const I16_MIN: i32 = !(I32_MAX >> 14);
-
-        const I8_MAX: i32 = I32_MAX >> 22;
-        const I8_MIN: i32 = !(I32_MAX >> 22);
-
-        let mut buf: Vec<u8> = Vec::with_capacity(5);
-
-        match number {
-            0 => buf.push(0),
-            1..=122 => buf.push(number as u8 + NUMBER_PADDING),
-            -123..=-1 => buf.push(number as u8 - NUMBER_PADDING),
-            I8_MIN..=I8_MAX => {
-                buf.push(1);
-                buf.push(number as u8);
+    fn value(&mut self, value: &Value) -> Result {
+        match &value.val {
+            ValueType::Null => self.out.push(NIL),
+            ValueType::Bool(true) => self.out.push(TRUE),
+            ValueType::Bool(false) => self.out.push(FALSE),
+            ValueType::Integer(n) if FIXNUM_RANGE.contains(&i64::from(*n)) => {
+                self.out.push(FIXNUM);
+                write_int(*n, &mut self.out);
             }
-            I16_MIN..=I16_MAX => {
-                buf.push(if number < 0 { 254 } else { 2 });
-                buf.extend(&number.to_le_bytes()[0..2]);
+            ValueType::Symbol(name) => self.symbol(name)?,
+            ValueType::Link(id) => self.link(*id)?,
+            _ if self.numbers.contains_key(&value.id) => self.link(value.id)?,
+            _ => self.object(value)?,
+        }
+        Ok(())
+    }
+
+    fn object(&mut self, value: &Value) -> Result {
+        // Ruby numbers a `_dump` object after its instance variables.
+        let numbered_last = matches!(value.val, ValueType::UserDefined(_));
+        if !numbered_last {
+            self.number(value);
+        }
+        let has_ivars = !value.ivars.is_empty();
+        if has_ivars {
+            self.out.push(IVARS);
+        }
+        for module in &value.extensions {
+            self.out.push(EXTENDED);
+            self.symbol(module)?;
+        }
+        let is_base_type = matches!(
+            value.val,
+            ValueType::String(_)
+                | ValueType::Bytes(_)
+                | ValueType::Regexp { .. }
+                | ValueType::Array(_)
+                | ValueType::HashMap(_)
+        );
+        if is_base_type && !value.class.is_empty() {
+            self.out.push(USER_CLASS);
+            self.symbol(&value.class)?;
+        }
+        match &value.val {
+            ValueType::Null | ValueType::Bool(_) | ValueType::Symbol(_) | ValueType::Link(_) => {
+                unreachable!("written by `value`")
             }
-            I24_MIN..=I24_MAX => {
-                buf.push(if number < 0 { 253 } else { 3 });
-                buf.extend(&number.to_le_bytes()[0..3]);
+            ValueType::Integer(n) => self.bignum(&(*n).into())?,
+            ValueType::Bigint(n) => self.bignum(n)?,
+            ValueType::Float(digits) => {
+                self.out.push(FLOAT);
+                self.chunk(digits)?;
             }
-            I32_MIN..=I32_MAX => {
-                buf.push(if number < 0 { 252 } else { 4 });
-                buf.extend(&number.to_le_bytes()[0..4]);
+            ValueType::String(text) => {
+                self.out.push(STRING);
+                self.chunk(text.as_bytes())?;
             }
-            _ => {}
-        }
-
-        self.write_buffer(&buf);
-    }
-
-    fn write_str(&mut self, string: &str) {
-        self.write_bytes(string.as_bytes());
-    }
-
-    fn write_symbol(&mut self, symbol: &str) {
-        if let Some(&pos) = self.symbols.get(symbol) {
-            self.write_byte(Constants::SymbolLink);
-            self.write_int(pos as i32);
-        } else {
-            self.write_byte(Constants::Symbol);
-            self.write_str(symbol);
-            self.symbols.insert(symbol.to_owned(), self.symbols.len());
-        }
-    }
-
-    fn write_class_name(&mut self, data_type: Constants, class: &str, str: bool) {
-        self.write_byte(data_type);
-
-        if str {
-            self.write_str(class);
-        } else {
-            self.write_symbol(class);
-        }
-    }
-
-    fn write_instance_var(&mut self, mut object: Object) {
-        let object_length: usize = object.len();
-        self.write_int(object_length as i32);
-
-        for (key, value) in object.iter_mut() {
-            let mut key: String = key.to_owned();
-
-            if let Some(prefix) = self.instance_var_prefix {
-                key.replace_range(0..prefix.len(), "@");
+            ValueType::Bytes(bytes) => {
+                self.out.push(STRING);
+                self.chunk(bytes)?;
             }
-
-            self.write_symbol(key.as_str());
-            self.write_structure(value.take());
-        }
-    }
-
-    fn write_extensions(&mut self, value: &Value) {
-        for symbol in value.extensions() {
-            self.write_byte(Constants::ExtendedObject);
-            self.write_symbol(symbol);
-        }
-    }
-
-    fn write_regexp(&mut self, regexp_str: &str) {
-        let first_slash_pos = regexp_str.find('/').unwrap();
-        let last_slash_pos = regexp_str.rfind('/').unwrap();
-
-        let expression_str = &regexp_str[first_slash_pos + 1..last_slash_pos];
-        let flags_str = &regexp_str[last_slash_pos + 1..];
-
-        let mut flags: u8 = 0;
-
-        if flags_str.contains('i') {
-            flags |= Constants::RegexpIgnore as u8;
-        }
-
-        if flags_str.contains('x') {
-            flags |= Constants::RegexpExtended as u8;
-        }
-
-        if flags_str.contains('m') {
-            flags |= Constants::RegexpMultiline as u8;
-        }
-
-        self.write_byte(Constants::Regexp);
-        self.write_str(expression_str);
-        self.write_byte(flags);
-    }
-
-    fn write_array(&mut self, array: Vec<Value>) {
-        self.write_byte(Constants::Array);
-        self.write_int(array.len() as i32);
-
-        for element in array {
-            self.write_structure(element);
-        }
-    }
-
-    fn write_string(&mut self, str: &str) {
-        self.write_byte(Constants::InstanceVar);
-        self.write_byte(Constants::String);
-        self.write_str(str);
-        self.write_int(1);
-        self.write_symbol(UTF8_ENCODING_SYMBOL);
-        self.write_byte(Constants::True);
-    }
-
-    fn write_hashmap(&mut self, mut hashmap: types::HashMap, is_struct: bool) {
-        let mut object_len = hashmap.len();
-
-        let default_symbol = Value::symbol(DEFAULT_SYMBOL);
-        let default_value = hashmap.get_mut(&default_symbol).map(Value::take);
-
-        let hashmap_type = if default_value.is_some() {
-            object_len -= 1;
-            Constants::HashMapDefault
-        } else {
-            Constants::HashMap
-        };
-
-        if !is_struct {
-            self.write_byte(hashmap_type);
-        }
-
-        self.write_int(object_len as i32);
-
-        for (key, value) in hashmap.0.into_iter().take(object_len) {
-            self.write_structure(key);
-            self.write_structure(value);
-        }
-
-        if let Some(default_value) = default_value {
-            self.write_structure(default_value);
-        }
-    }
-
-    fn write_structure(&mut self, mut value: Value) {
-        let mut class_written: bool = false;
-
-        if value.is_data() {
-            self.write_class_name(Constants::Data, value.class_name(), false);
-            class_written = true;
-        } else if value.is_user_class() {
-            self.write_byte(Constants::UserClass);
-            self.write_symbol(value.class_name());
-            class_written = true;
-        } else if value.is_user_defined() {
-            // Bug fix: Check for object deduplication (ObjectLink) before
-            // writing, and register this value in the object table to match
-            // the loader's read_data which always pushes to objects.
-            if let Some(&object_pos) = self.objects.get(&value.id()) {
-                self.write_byte(Constants::ObjectLink);
-                self.write_int(object_pos as i32);
-                return;
+            ValueType::Regexp { source, flags } => {
+                self.out.push(REGEXP);
+                self.chunk(source)?;
+                self.out.push(*flags);
             }
-            self.remember_object(&value);
-
-            let has_instance_var: bool = {
-                if let Some(obj) = value.as_object() {
-                    !obj.is_empty()
+            ValueType::Array(items) => {
+                self.out.push(ARRAY);
+                self.len(items.len())?;
+                for item in items {
+                    self.value(item)?;
+                }
+            }
+            ValueType::HashMap(map) => {
+                self.out.push(if map.default.is_some() {
+                    HASH_WITH_DEFAULT
                 } else {
-                    false
+                    HASH
+                });
+                self.len(map.entries.len())?;
+                for (key, item) in &map.entries {
+                    self.value(key)?;
+                    self.value(item)?;
                 }
-            };
-
-            if has_instance_var {
-                self.write_byte(Constants::InstanceVar);
-            }
-
-            self.write_class_name(Constants::UserDefined, value.class_name(), false);
-            self.write_bytes(value.as_byte_vec().unwrap());
-
-            if has_instance_var {
-                self.write_instance_var(value.into_object().unwrap());
-            }
-            return;
-        } else if value.is_user_marshal() {
-            self.write_class_name(Constants::UserMarshal, value.class_name(), false);
-
-            class_written = true;
-        }
-
-        // Bug fix: Symbol values are NOT in the object table during load
-        // (they use a separate symbols table). Handle them before the
-        // general object-tracked branch to avoid inflating object indices.
-        if let ValueType::Symbol(ref str) = *value {
-            self.write_symbol(str);
-            return;
-        }
-
-        match *value {
-            ValueType::Null => self.write_byte(Constants::Null),
-            ValueType::Bool(bool) => {
-                let bool_type = if bool {
-                    Constants::True
-                } else {
-                    Constants::False
-                };
-
-                self.write_byte(bool_type);
-            }
-            ValueType::Integer(int) => {
-                self.write_byte(Constants::Int);
-                self.write_int(int);
-            }
-            _ => {
-                if let Some(&object_pos) = self.objects.get(&value.id()) {
-                    self.write_byte(Constants::ObjectLink);
-                    self.write_int(object_pos as i32);
-                    return;
+                if let Some(default) = &map.default {
+                    self.value(default)?;
                 }
-
-                self.remember_object(&value);
-
-                // Bug fix: For Data, UserClass, and UserMarshal types, the
-                // loader's read_data creates TWO object entries: one for the
-                // wrapper (already registered above) and one for the inner
-                // value read via read_next(). We must reserve a phantom slot
-                // to keep indices aligned. UserDefined is excluded because
-                // its read_data path uses read_chunk (not read_next), so no
-                // extra entry is created.
-                if value.is_data() || value.is_user_class() || value.is_user_marshal() {
-                    self.reserve_phantom_object();
-                }
-
-                self.write_extensions(&value);
-
-                let class = unsafe { &mut *(&raw mut value) }.class_name();
-
-                match *value {
-                    ValueType::Null
-                    | ValueType::Bool(_)
-                    | ValueType::Integer(_)
-                    | ValueType::Symbol(_) => unreachable!(),
-                    ValueType::Float(ref str) => {
-                        self.write_byte(Constants::Float);
-                        self.write_str(str);
-                    }
-                    ValueType::Bigint(ref str) => self.write_bigint(str),
-                    ValueType::String(ref str) => self.write_string(str),
-                    ValueType::Regexp(ref str) => self.write_regexp(str),
-                    ValueType::Bytes(ref bytes) => {
-                        self.write_byte(Constants::String);
-                        self.write_bytes(bytes);
-                    }
-                    ValueType::Array(ref mut array) => {
-                        self.write_array(take(array));
-                    }
-                    ValueType::Object(ref mut object) => {
-                        if !class_written {
-                            self.write_class_name(Constants::Object, class, false);
-                        }
-
-                        self.write_instance_var(take(object));
-                    }
-                    ValueType::Class => {
-                        if !class_written {
-                            self.write_class_name(Constants::Class, class, true);
-                        }
-                    }
-                    ValueType::Module => {
-                        self.write_class_name(
-                            if value.is_old_module() {
-                                Constants::ModuleOld
-                            } else {
-                                Constants::Module
-                            },
-                            class,
-                            true,
-                        );
-                    }
-                    ValueType::HashMap(ref mut map) => {
-                        self.write_hashmap(take(map), false);
-                    }
-                    ValueType::Struct(ref mut hashmap) => {
-                        if !class_written {
-                            self.write_class_name(Constants::Struct, class, false);
-                        }
-
-                        self.write_hashmap(take(hashmap), true);
-                    }
-                }
+            }
+            ValueType::Object(fields) => {
+                self.out.push(OBJECT);
+                self.symbol(&value.class)?;
+                self.fields(fields)?;
+            }
+            ValueType::Struct(fields) => {
+                self.out.push(STRUCT);
+                self.symbol(&value.class)?;
+                self.fields(fields)?;
+            }
+            ValueType::Class(name) => {
+                self.out.push(CLASS);
+                self.chunk(name.as_bytes())?;
+            }
+            ValueType::Module(name) => {
+                self.out.push(MODULE);
+                self.chunk(name.as_bytes())?;
+            }
+            ValueType::OldModule(name) => {
+                self.out.push(OLD_MODULE);
+                self.chunk(name.as_bytes())?;
+            }
+            ValueType::UserDefined(bytes) => {
+                self.out.push(USER_DEFINED);
+                self.symbol(&value.class)?;
+                self.chunk(bytes)?;
+            }
+            ValueType::UserMarshal(inner) => {
+                self.out.push(USER_MARSHAL);
+                self.symbol(&value.class)?;
+                self.value(inner)?;
+            }
+            ValueType::Data(inner) => {
+                self.out.push(DATA);
+                self.symbol(&value.class)?;
+                self.value(inner)?;
             }
         }
+        if has_ivars {
+            self.fields(&value.ivars)?;
+        }
+        if numbered_last {
+            self.number(value);
+        }
+        Ok(())
     }
-
-    /// Serializes JSON object to a Marshal byte stream.
-    ///
-    /// `instance_var_prefix` argument takes a string, and replaces instance variables' prefixes with Ruby's "@" prefix. It's value must be the same, as in [`load`] function.
-    ///
-    /// # Example
-    /// ```rust
-    /// use marshal_rs::{Dumper, Value};
-    ///
-    /// let mut dumper = Dumper::new();
-    /// let json = Value::null();
-    ///
-    /// // Serialize Value to Marshal bytes
-    /// let bytes: Vec<u8> = dumper.dump(json);
-    /// assert_eq!(&bytes, &[0x04, 0x08, 0x30]);
-    /// ```
-    pub fn dump(&mut self, value: Value) -> Vec<u8> {
-        self.write_buffer(MARSHAL_VERSION);
-        self.write_structure(value);
-
-        self.objects.clear();
-        self.symbols.clear();
-
-        take(&mut self.buffer)
-    }
-}
-
-impl Default for Dumper<'_> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Serializes [`Value`] to a Marshal byte stream.
-///
-/// `instance_var_prefix` argument takes a string, and replaces instance variables' prefixes with Ruby's "@" prefix. It's value must be the same, as in [`load`] function.
-///
-/// # Example
-/// ```rust
-/// use marshal_rs::{dump, Value};
-///
-/// let json = Value::null();
-///
-/// // Serialize Value to Marshal bytes
-/// let bytes: Vec<u8> = dump(json, None);
-/// assert_eq!(&bytes, &[0x04, 0x08, 0x30]);
-/// ```
-#[must_use]
-pub fn dump(value: Value, instance_var_prefix: Option<&str>) -> Vec<u8> {
-    let mut dumper = Dumper::new();
-
-    if let Some(prefix) = instance_var_prefix {
-        dumper.set_instance_var_prefix(prefix);
-    }
-
-    dumper.dump(value)
 }

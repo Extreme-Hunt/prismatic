@@ -29,9 +29,9 @@ Pick the game's engine, or let Prismatic detect it, and point it at the game or 
 | Engine | Save files | What you can edit | Debug mode |
 |---|---|---|---|
 | RPG Maker MV / MZ | `.rpgsave`, `.rmmzsave` | Party (stats, level, EXP, equipment), gold, inventory, variables, switches, raw | Adds a debug plugin: F9 variable and switch editor, F8 console |
-| RPG Maker VX Ace | `.rvdata2` | Party, gold, inventory, variables, switches, raw | Adds a shortcut that starts the game in test mode: F9, F8 |
+| RPG Maker VX Ace | `.rvdata2` | Party, gold, inventory, variables, switches, raw | Adds a script that starts the game in test mode: F9, F8 |
 | Ren'Py | `.save` | Variables (raw: view only) | Adds a config file: Shift+O developer console, Shift+R reload |
-| Wolf RPG Editor | `.sav` | Variables, raw | Adds a shortcut with debug flags: F3 debug window, F10 pause |
+| Wolf RPG Editor | `.sav` | Variables, raw | Adds a script with debug flags: F3 debug window, F10 pause |
 | Unity | `.json`, `.xml`, `.es3`; .NET binary (`BinaryFormatter`) in `.dat`, `.save`, `.sav`, `.bin`, `.gd` | Variables, raw (`.xml`: view only) | |
 | Unreal Engine | `.sav` (GVAS) | Raw; variables are view only | |
 | Pixel Game Maker MV | `.json` | Variables, switches, raw | |
@@ -161,7 +161,7 @@ To release:
 1. Set `version` in [`crates/prismatic/Cargo.toml`](crates/prismatic/Cargo.toml), for example `2.0.0`, and make sure `CHANGELOG.md` has a `## [2.0.0]` section; it becomes the release notes.
 2. Tag and push: `git tag v2.0.0 && git push origin v2.0.0`. The tag must match the version.
 
-The workflow builds every package under [Download and install](#download-and-install), signs those that update themselves, adds `SHA256SUMS.txt`, publishes the release as the latest one, and uploads `latest.json` last.
+The workflow builds every package under [Download and install](#download-and-install), signs those that update themselves, adds `SHA256SUMS.txt`, and uploads everything, `latest.json` included, to a draft that it then publishes as the latest release. A tag with a suffix, such as `v2.1.0-rc.1`, becomes a pre-release that installed copies aren't offered. A published version can't be released again.
 
 ## Licence
 

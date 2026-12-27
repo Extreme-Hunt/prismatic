@@ -1,709 +1,373 @@
-//! Utilities for serializing Marshal byte streams to JSON.
-
-use crate::{
-    constants::{
-        Constants, DEFAULT_SYMBOL, MARSHAL_VERSION, NON_UTF8_ENCODING_SYMBOL, NUMBER_PADDING,
-        UTF8_ENCODING_SYMBOL,
-    },
-    types::{HashMap, Object, SafeCell, Value, ValueType},
-    VALUE_INSTANCE_COUNTER,
-};
-use encoding_rs::{Encoding, UTF_8};
-use num_bigint::BigInt;
-use serde::{Deserialize, Serialize};
-use std::{mem::transmute, rc::Rc};
-use strum_macros::EnumIs;
+use crate::constants::*;
+use crate::dump::{dump, write_int};
+use crate::types::{Fields, HashMap, Value, ValueType};
+use num_bigint::{BigInt, Sign};
 use thiserror::Error;
 
-type ValueRc = Rc<SafeCell<Value>>;
+/// How deep values may nest. Real saves stay far below it; without a limit a
+/// small crafted file could overflow the stack, here or while the value is
+/// shown, copied or dropped.
+pub const MAX_DEPTH: usize = 64;
 
-macro_rules! value_rc {
-    ($val:expr) => {
-        std::rc::Rc::new(SafeCell::new($val))
-    };
-}
-
-#[derive(PartialEq, Clone, Copy, EnumIs, Serialize, Deserialize)]
-#[repr(u8)]
-pub enum StringMode {
-    Auto,
-    UTF8,
-    Binary,
-}
-
-#[derive(Debug, Error, Serialize, Deserialize)]
-#[repr(u8)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum LoadError {
-    #[error(
-        "Unexpected end of file encountered when expected more bytes. File is probably corrupted."
-    )]
-    UnexpectedEOF,
-    #[error(
-        "Invalid starting Marshal version bytes. Expected 4.8 Marshal version. File is probably of incompatible Marshal version or not Marshal."
-    )]
-    InvalidMarshalVersion,
+    #[error("the Ruby data ends too early; the file is probably cut off")]
+    UnexpectedEof,
+    #[error("not Ruby Marshal data (version 4.8)")]
+    InvalidVersion,
+    #[error("the Ruby data is damaged at byte {offset}: {what}")]
+    Invalid { offset: usize, what: &'static str },
 }
 
-/// Struct for serializing Marshal data buffers to [`Value`].
-///
-/// To construct a loader, use [`Loader::new`].
-///
-/// To change its string mode or instance var prefix, use [`Loader::set_string_mode`] and [`Loader::set_instance_var_prefix`] respectively.
-///
-/// To load the data from [`&[u8]`] buffer, use [`Loader::load`].
-pub struct Loader<'a> {
-    buffer: &'a [u8],
-    byte_position: usize,
-    symbols: Vec<ValueRc>,
-    objects: Vec<ValueRc>,
-    instance_var_prefix: Option<&'a str>,
-    string_mode: StringMode,
+type Result<T> = std::result::Result<T, LoadError>;
+
+/// Read the one value in `bytes`.
+pub fn load(bytes: &[u8]) -> Result<Value> {
+    load_prefix(bytes).map(|(value, _)| value)
+}
+
+/// Read the value at the start of `bytes`, and say how many bytes it takes:
+/// several values can follow each other in one file.
+pub fn load_prefix(bytes: &[u8]) -> Result<(Value, usize)> {
+    let mut loader = Loader::new(bytes);
+    let value = loader.start()?;
+    Ok((value, loader.pos))
+}
+
+/// The one value in `bytes`, provided [`dump`] can give back everything in
+/// it. `None` means that something would be lost or changed.
+pub fn load_lossless(bytes: &[u8]) -> Result<Option<Value>> {
+    let mut loader = Loader::new(bytes);
+    let value = loader.start()?;
+    // What Ruby itself would have written: some tools spell small integers
+    // with more bytes than needed. Nothing else may differ.
+    let mut expected = Vec::with_capacity(bytes.len());
+    let mut copied = 0;
+    for (start, end, n) in &loader.long_ints {
+        expected.extend(&bytes[copied..*start]);
+        write_int(*n, &mut expected);
+        copied = *end;
+    }
+    expected.extend(&bytes[copied..]);
+    let lossless = dump(&value).is_ok_and(|again| again == expected);
+    Ok(lossless.then_some(value))
+}
+
+struct Loader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    symbols: Vec<String>,
+    /// How many objects have been read. The file numbers them from 0, and an
+    /// id is that number plus one.
+    objects: usize,
+    /// Start, end and value of integers that take more bytes than needed.
+    long_ints: Vec<(usize, usize, i32)>,
 }
 
 impl<'a> Loader<'a> {
-    /// Constructs a new loader with default values.
-    ///
-    /// To change its string mode or instance var prefix, use [`Loader::set_string_mode`] and [`Loader::set_instance_var_prefix`] respectively.
-    ///
-    /// To load the data from [`&[u8]`] buffer, use [`Loader::load`].
-    #[must_use]
-    pub fn new() -> Self {
+    fn new(bytes: &'a [u8]) -> Self {
         Self {
-            buffer: &[],
-            byte_position: 0,
-            symbols: Vec::with_capacity(256),
-            objects: Vec::with_capacity(256),
-            instance_var_prefix: None,
-            string_mode: StringMode::Auto,
+            bytes,
+            pos: 0,
+            symbols: Vec::new(),
+            objects: 0,
+            long_ints: Vec::new(),
         }
     }
 
-    /// Sets loader's string mode to the passed `mode`.
-    #[inline]
-    pub fn set_string_mode(&mut self, mode: StringMode) {
-        self.string_mode = mode;
+    fn start(&mut self) -> Result<Value> {
+        if self.take(2)? != VERSION {
+            return Err(LoadError::InvalidVersion);
+        }
+        self.value(0)
     }
 
-    /// Sets loader's instance var prefix to the passed `prefix`.
-    #[inline]
-    pub fn set_instance_var_prefix(&mut self, prefix: &'a str) {
-        self.instance_var_prefix = Some(prefix);
+    fn invalid(&self, what: &'static str) -> LoadError {
+        LoadError::Invalid {
+            offset: self.pos,
+            what,
+        }
     }
 
-    #[inline]
-    fn read_byte(&mut self) -> Result<u8, LoadError> {
-        let Some(&byte) = self.buffer.get(self.byte_position) else {
-            return Err(LoadError::UnexpectedEOF);
-        };
-
-        self.byte_position += 1;
-        Ok(byte)
+    fn take(&mut self, len: usize) -> Result<&'a [u8]> {
+        let rest = &self.bytes[self.pos..];
+        let taken = rest.get(..len).ok_or(LoadError::UnexpectedEof)?;
+        self.pos += len;
+        Ok(taken)
     }
 
-    #[inline]
-    fn read_bytes(&mut self, amount: usize) -> Result<&[u8], LoadError> {
-        let Some(bytes) = self
-            .buffer
-            .get(self.byte_position..self.byte_position + amount)
-        else {
-            return Err(LoadError::UnexpectedEOF);
-        };
-
-        self.byte_position += amount;
-        Ok(bytes)
+    fn byte(&mut self) -> Result<u8> {
+        self.take(1).map(|b| b[0])
     }
 
-    #[inline]
-    fn read_int(&mut self) -> Result<i32, LoadError> {
-        let int_size: i8 = self.read_byte()? as i8;
-
-        Ok(match int_size {
-            // Fixnum is zero
+    fn int(&mut self) -> Result<i32> {
+        let start = self.pos;
+        let first = self.byte()? as i8;
+        let n = match first {
             0 => 0,
-            // These values mark the length of fixnum in bytes
-            -4..=4 => {
-                let size = int_size.unsigned_abs() as usize;
-                let bytes: &[u8] = self.read_bytes(size)?;
-                let mut int_buffer: [u8; 4] = [if int_size < 0 { 255u8 } else { 0u8 }; 4];
-
-                int_buffer[..size].copy_from_slice(&bytes[..size]);
-                i32::from_le_bytes(int_buffer)
-            }
-            // Otherwise fixnum is a single byte and we read it
+            5..=127 => i32::from(first) - 5,
+            -128..=-5 => i32::from(first) + 5,
+            // The number of bytes that follow, negative for a negative value.
             _ => {
-                if int_size > 0 {
-                    i32::from(int_size) - i32::from(NUMBER_PADDING)
+                let len = usize::from(first.unsigned_abs());
+                let mut bytes = if first < 0 { [0xff; 4] } else { [0; 4] };
+                bytes[..len].copy_from_slice(self.take(len)?);
+                i32::from_le_bytes(bytes)
+            }
+        };
+        let mut shortest = Vec::new();
+        write_int(n, &mut shortest);
+        if shortest.len() < self.pos - start {
+            self.long_ints.push((start, self.pos, n));
+        }
+        Ok(n)
+    }
+
+    fn len(&mut self) -> Result<usize> {
+        let len = self.int()?;
+        usize::try_from(len).map_err(|_| self.invalid("a negative length"))
+    }
+
+    fn chunk(&mut self) -> Result<&'a [u8]> {
+        let len = self.len()?;
+        self.take(len)
+    }
+
+    fn name(&mut self) -> Result<String> {
+        let bytes = self.chunk()?;
+        match std::str::from_utf8(bytes) {
+            Ok(name) => Ok(name.to_string()),
+            Err(_) => Err(self.invalid("a name that isn't UTF-8")),
+        }
+    }
+
+    fn new_id(&mut self) -> usize {
+        self.objects += 1;
+        self.objects
+    }
+
+    fn symbol(&mut self) -> Result<String> {
+        let tag = self.byte()?;
+        self.symbol_after(tag)
+    }
+
+    fn symbol_after(&mut self, tag: u8) -> Result<String> {
+        match tag {
+            SYMBOL => {
+                let name = self.name()?;
+                self.symbols.push(name.clone());
+                Ok(name)
+            }
+            SYMBOL_LINK => {
+                let index = self.len()?;
+                let name = self.symbols.get(index).cloned();
+                name.ok_or_else(|| self.invalid("a link to a symbol that isn't there"))
+            }
+            // A symbol with letters outside ASCII: only the encoding follows.
+            IVARS => {
+                if self.byte()? != SYMBOL {
+                    return Err(self.invalid("a symbol was expected"));
+                }
+                let name = self.symbol_after(SYMBOL)?;
+                let is_utf8 =
+                    self.len()? == 1 && self.symbol()? == UTF8_IVAR && self.byte()? == TRUE;
+                if !is_utf8 {
+                    return Err(self.invalid("a symbol that isn't UTF-8"));
+                }
+                Ok(name)
+            }
+            _ => Err(self.invalid("a symbol was expected")),
+        }
+    }
+
+    fn fields(&mut self, depth: usize) -> Result<Fields> {
+        // Not `with_capacity`: the count comes from the file.
+        let mut fields = Vec::new();
+        for _ in 0..self.len()? {
+            let name = self.symbol()?;
+            fields.push((name, self.value(depth + 1)?));
+        }
+        Ok(fields)
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Value> {
+        if depth > MAX_DEPTH {
+            return Err(self.invalid("values are nested too deeply"));
+        }
+        let start = self.pos;
+        let tag = self.byte()?;
+        let mut value = Value::default();
+        // An object gets its number before its contents, as in Ruby.
+        value.val = match tag {
+            NIL => ValueType::Null,
+            TRUE => ValueType::Bool(true),
+            FALSE => ValueType::Bool(false),
+            FIXNUM => return Ok(Value::int(self.int()?.into())),
+            SYMBOL | SYMBOL_LINK => ValueType::Symbol(self.symbol_after(tag)?),
+            OBJECT_LINK => {
+                let index = self.len()?;
+                if index >= self.objects {
+                    return Err(self.invalid("a link to an object that isn't there"));
+                }
+                ValueType::Link(index + 1)
+            }
+            IVARS => return self.with_ivars(depth),
+            EXTENDED | USER_CLASS => return self.with_class(tag, depth),
+            BIGNUM => {
+                value.id = self.new_id();
+                let sign = match self.byte()? {
+                    b'+' => Sign::Plus,
+                    b'-' => Sign::Minus,
+                    _ => return Err(self.invalid("a number without a sign")),
+                };
+                let words = self.len()?;
+                let digits = self.take(words.saturating_mul(2))?;
+                ValueType::Bigint(BigInt::from_bytes_le(sign, digits))
+            }
+            FLOAT => {
+                value.id = self.new_id();
+                ValueType::Float(self.chunk()?.to_vec())
+            }
+            STRING => {
+                value.id = self.new_id();
+                ValueType::Bytes(self.chunk()?.to_vec())
+            }
+            REGEXP => {
+                value.id = self.new_id();
+                ValueType::Regexp {
+                    source: self.chunk()?.to_vec(),
+                    flags: self.byte()?,
+                }
+            }
+            ARRAY => {
+                value.id = self.new_id();
+                self.array(depth)?
+            }
+            HASH | HASH_WITH_DEFAULT => {
+                value.id = self.new_id();
+                self.hash(tag == HASH_WITH_DEFAULT, depth)?
+            }
+            OBJECT | STRUCT => {
+                value.class = self.symbol()?;
+                value.id = self.new_id();
+                let fields = self.fields(depth)?;
+                if tag == OBJECT {
+                    ValueType::Object(fields)
                 } else {
-                    i32::from(int_size) + i32::from(NUMBER_PADDING)
+                    ValueType::Struct(fields)
                 }
             }
-        })
-    }
-
-    #[inline]
-    fn read_chunk(&mut self) -> Result<&[u8], LoadError> {
-        let chunk_size = self.read_int()?;
-        self.read_bytes(chunk_size as usize)
-    }
-
-    #[inline]
-    fn read_string(&mut self) -> Result<String, LoadError> {
-        let string_bytes: &[u8] = self.read_chunk()?;
-        Ok(String::from_utf8_lossy(string_bytes).into_owned())
-    }
-
-    #[inline]
-    fn read_symbol_link(&mut self) -> Result<ValueRc, LoadError> {
-        let symbol_link_pos = self.read_int()?;
-        Ok(self.symbols[symbol_link_pos as usize].clone())
-    }
-
-    #[inline]
-    fn read_object_link(&mut self) -> Result<ValueRc, LoadError> {
-        let object_link_pos = self.read_int()?;
-        Ok(self.objects[object_link_pos as usize].clone())
-    }
-
-    #[inline]
-    fn read_symbol(&mut self) -> Result<ValueRc, LoadError> {
-        let symbol_string: String = self.read_string()?;
-
-        let symbol_rc = value_rc!(Value::symbol(symbol_string));
-        self.symbols.push(symbol_rc.clone());
-        Ok(symbol_rc)
-    }
-
-    #[inline]
-    fn read_instance_var(&mut self) -> Result<ValueRc, LoadError> {
-        let object_rc = self.read_next()?;
-        let object_size = self.read_int()?;
-
-        let object = object_rc.get();
-        let mut decode_string = false;
-
-        if !self.string_mode.is_binary() && object.is_bytes() {
-            decode_string = true;
-        }
-
-        for _ in 0..object_size {
-            let key_rc = self.read_next()?;
-            let value_rc = self.read_next()?;
-
-            if !decode_string {
-                continue;
-            }
-
-            let key = key_rc.get();
-            let string_bytes = object.as_byte_vec().unwrap();
-
-            if let ValueType::Symbol(str) = &**key {
-                if str == UTF8_ENCODING_SYMBOL {
-                    object.set_value(ValueType::String(unsafe {
-                        String::from_utf8_unchecked(string_bytes.to_vec())
-                    }));
-                } else if str == NON_UTF8_ENCODING_SYMBOL {
-                    let value = value_rc.get();
-                    let encoding_label = value.as_byte_vec().unwrap();
-
-                    let (cow, _, _) = Encoding::for_label(encoding_label)
-                        .unwrap_or(UTF_8)
-                        .decode(string_bytes);
-
-                    object.set_value(ValueType::String(cow.into_owned()));
-                    *self.objects.last_mut().unwrap() = object_rc.clone();
+            CLASS | MODULE | OLD_MODULE => {
+                value.id = self.new_id();
+                let name = self.name()?;
+                match tag {
+                    CLASS => ValueType::Class(name),
+                    MODULE => ValueType::Module(name),
+                    _ => ValueType::OldModule(name),
                 }
             }
+            USER_DEFINED => {
+                value.class = self.symbol()?;
+                value.id = self.new_id();
+                ValueType::UserDefined(self.chunk()?.to_vec())
+            }
+            USER_MARSHAL | DATA => {
+                value.class = self.symbol()?;
+                value.id = self.new_id();
+                let inner = Box::new(self.value(depth + 1)?);
+                if tag == DATA {
+                    ValueType::Data(inner)
+                } else {
+                    ValueType::UserMarshal(inner)
+                }
+            }
+            _ => {
+                self.pos = start;
+                return Err(self.invalid("an unknown type of value"));
+            }
+        };
+        Ok(value)
+    }
+
+    fn array(&mut self, depth: usize) -> Result<ValueType> {
+        let mut items = Vec::new();
+        for _ in 0..self.len()? {
+            items.push(self.value(depth + 1)?);
         }
-
-        Ok(object_rc)
+        Ok(ValueType::Array(items))
     }
 
-    #[inline]
-    fn read_extended_object(&mut self) -> Result<ValueRc, LoadError> {
-        let symbol_rc = self.read_next()?;
-        let object_rc = self.read_next()?;
-        let object = object_rc.get();
-
-        object.add_extension(symbol_rc.get().as_str().unwrap().to_owned());
-        Ok(object_rc)
-    }
-
-    #[inline]
-    fn read_array(&mut self) -> Result<ValueRc, LoadError> {
-        let array_size = self.read_int()?;
-        let array_rc = value_rc!(Value::null());
-        self.objects.push(array_rc.clone());
-
-        let mut array: Vec<Value> = Vec::with_capacity(array_size as usize);
-
-        for _ in 0..array_size as usize {
-            let element_rc = self.read_next()?;
-            let element = element_rc.get();
-
-            array.push(element.clone());
+    fn hash(&mut self, has_default: bool, depth: usize) -> Result<ValueType> {
+        let mut map = HashMap::default();
+        for _ in 0..self.len()? {
+            let key = self.value(depth + 1)?;
+            map.entries.push((key, self.value(depth + 1)?));
         }
-
-        *array_rc.get() = Value::array(array);
-        Ok(array_rc)
+        if has_default {
+            map.default = Some(Box::new(self.value(depth + 1)?));
+        }
+        Ok(ValueType::HashMap(map))
     }
 
-    #[inline]
-    fn read_bigint(&mut self) -> Result<ValueRc, LoadError> {
-        let bigint_sign = self.read_byte()?;
-        let bigint_size = self.read_int()? << 1;
-        let bigint_bytes: &[u8] = self.read_bytes(bigint_size as usize)?;
-        let bignum: BigInt = BigInt::from_bytes_le(
-            if bigint_sign == Constants::SignPositive {
-                num_bigint::Sign::Plus
-            } else {
-                num_bigint::Sign::Minus
-            },
-            bigint_bytes,
+    /// A value followed by its instance variables.
+    fn with_ivars(&mut self, depth: usize) -> Result<Value> {
+        match self.bytes.get(self.pos) {
+            Some(&SYMBOL) => return Ok(Value::symbol(self.symbol_after(IVARS)?)),
+            // This one is numbered after its instance variables.
+            Some(&USER_DEFINED) => {
+                self.pos += 1;
+                let mut value = Value {
+                    class: self.symbol()?,
+                    val: ValueType::UserDefined(self.chunk()?.to_vec()),
+                    ..Value::default()
+                };
+                value.ivars = self.fields(depth)?;
+                value.id = self.new_id();
+                return Ok(value);
+            }
+            _ => {}
+        }
+        let mut inner = self.value(depth + 1)?;
+        if inner.id == 0 || !inner.ivars.is_empty() {
+            return Err(self.invalid("instance variables on a value without them"));
+        }
+        inner.ivars = self.fields(depth)?;
+        let mut ivars = inner.ivars.iter();
+        let is_text = ivars.any(|(k, v)| k == UTF8_IVAR && v.as_bool().is_some());
+        if let (true, ValueType::Bytes(bytes)) = (is_text, &mut inner.val) {
+            match String::from_utf8(std::mem::take(bytes)) {
+                Ok(text) => inner.val = ValueType::String(text),
+                Err(e) => *bytes = e.into_bytes(),
+            }
+        }
+        Ok(inner)
+    }
+
+    /// A value that was extended with a module, or whose class is a subclass
+    /// of a basic type.
+    fn with_class(&mut self, tag: u8, depth: usize) -> Result<Value> {
+        let name = self.symbol()?;
+        let mut inner = self.value(depth + 1)?;
+        let is_basic = matches!(
+            inner.val,
+            ValueType::Bytes(_)
+                | ValueType::Regexp { .. }
+                | ValueType::Array(_)
+                | ValueType::HashMap(_)
         );
-
-        let bigint_object = Value::bigint(bignum.to_string());
-
-        let bigint_rc = value_rc!(bigint_object);
-        self.objects.push(bigint_rc.clone());
-        Ok(bigint_rc)
-    }
-
-    #[inline]
-    fn read_class(&mut self) -> Result<ValueRc, LoadError> {
-        let class_class = self.read_string()?;
-        let class_rc = value_rc!(Value::class());
-        let class = class_rc.get();
-
-        class.set_class(class_class);
-
-        self.objects.push(class_rc.clone());
-        Ok(class_rc)
-    }
-
-    #[inline]
-    fn read_module(&mut self, is_old: bool) -> Result<ValueRc, LoadError> {
-        let module_class = self.read_string()?;
-        let module_rc = value_rc!(Value::module());
-        let module = module_rc.get();
-
-        module.set_old_module(is_old);
-        module.set_class(module_class);
-
-        self.objects.push(module_rc.clone());
-        Ok(module_rc)
-    }
-
-    #[inline]
-    fn read_float(&mut self) -> Result<ValueRc, LoadError> {
-        let float_string: &str = &self.read_string()?;
-
-        let float = match float_string {
-            "inf" | "-inf" | "nan" => float_string,
-            _ => {
-                let float_string_bytes = float_string.as_bytes();
-                let float_end = float_string_bytes.iter().rposition(u8::is_ascii_digit);
-
-                if let Some(end) = float_end {
-                    &float_string[..=end]
-                } else {
-                    float_string
-                }
-            }
-        };
-
-        let float_rc = value_rc!(Value::float(float));
-        self.objects.push(float_rc.clone());
-        Ok(float_rc)
-    }
-
-    #[inline]
-    fn read_hashmap(&mut self, has_default_value: bool) -> Result<ValueRc, LoadError> {
-        let hashmap_size = self.read_int()?;
-        let hashmap_rc = value_rc!(Value::null());
-        self.objects.push(hashmap_rc.clone());
-
-        let mut hashmap = HashMap::with_capacity(hashmap_size as usize);
-
-        for _ in 0..hashmap_size {
-            let key_rc = self.read_next()?;
-            let value_rc = self.read_next()?;
-
-            let key = key_rc.get();
-            let value = value_rc.get();
-
-            hashmap.insert(key.take(), value.take());
-        }
-
-        if has_default_value {
-            let default_value_rc = self.read_next()?;
-            let default_value = default_value_rc.get();
-
-            let default_value_key = Value::symbol(DEFAULT_SYMBOL);
-            hashmap.insert(default_value_key, default_value.take());
-        }
-
-        hashmap_rc.get().set_value(ValueType::HashMap(hashmap));
-        Ok(hashmap_rc)
-    }
-
-    #[inline]
-    fn read_object(&mut self) -> Result<ValueRc, LoadError> {
-        let object_class = self.read_next()?;
-        let object_rc = value_rc!(Value::null());
-        self.objects.push(object_rc.clone());
-
-        let object_size = self.read_int()?;
-        let object = object_rc.get();
-        let mut object_map = Object::with_capacity(object_size as usize);
-
-        object.set_class(object_class.get().as_str().unwrap().to_owned());
-
-        for _ in 0..object_size {
-            let key_rc = self.read_next()?;
-            let value_rc = self.read_next()?;
-
-            let key = key_rc.get();
-            let value = value_rc.get();
-
-            let mut key_string = key.as_str().unwrap().to_string();
-
-            if let Some(prefix) = self.instance_var_prefix {
-                key_string.replace_range(0..1, prefix);
-            }
-
-            object_map.insert(key_string, value.clone());
-        }
-
-        object.set_value(ValueType::Object(object_map));
-        Ok(object_rc)
-    }
-
-    #[inline]
-    fn read_regexp(&mut self) -> Result<ValueRc, LoadError> {
-        let regexp_expression = self.read_string()?;
-        let regexp_flags = self.read_byte()?;
-
-        let mut regexp = format!("/{regexp_expression}/");
-        regexp.reserve_exact(3);
-
-        if regexp_flags & Constants::RegexpIgnore != 0 {
-            regexp.push('i');
-        }
-
-        if regexp_flags & Constants::RegexpExtended != 0 {
-            regexp.push('x');
-        }
-
-        if regexp_flags & Constants::RegexpMultiline != 0 {
-            regexp.push('m');
-        }
-
-        let regexp_rc = value_rc!(Value::regexp(regexp));
-        self.objects.push(regexp_rc.clone());
-        Ok(regexp_rc)
-    }
-
-    #[inline]
-    fn read_string_object(&mut self) -> Result<ValueRc, LoadError> {
-        let string_mode = self.string_mode;
-        let string_bytes = self.read_chunk()?;
-
-        let object = if string_mode.is_utf_8() {
-            if let Ok(string) = std::str::from_utf8(string_bytes) {
-                Value::string(string)
-            } else {
-                Value::bytes(string_bytes)
-            }
+        let fits = if tag == EXTENDED {
+            inner.id != 0
         } else {
-            Value::bytes(string_bytes)
+            is_basic && inner.class.is_empty() && inner.extensions.is_empty()
         };
-
-        let string_rc = value_rc!(object);
-        self.objects.push(string_rc.clone());
-        Ok(string_rc)
-    }
-
-    #[inline]
-    fn read_struct(&mut self) -> Result<ValueRc, LoadError> {
-        let struct_class = self.read_next()?;
-        let struct_rc = value_rc!(Value::null());
-        self.objects.push(struct_rc.clone());
-
-        let struct_size = self.read_int()?;
-        let mut struct_map = HashMap::with_capacity(struct_size as usize);
-
-        for _ in 0..struct_size {
-            let key_rc = self.read_next()?;
-            let value_rc = self.read_next()?;
-
-            let key = key_rc.get();
-            let value = value_rc.get();
-
-            struct_map.insert(key.take(), value.take());
+        if !fits || !inner.ivars.is_empty() {
+            return Err(self.invalid("a class on a value that can't have one"));
         }
-
-        let mut struct_object = Value::rstruct(struct_map);
-        struct_object.set_class(struct_class.get().as_str().unwrap().to_owned());
-        *struct_rc.get() = struct_object;
-
-        Ok(struct_rc)
-    }
-
-    #[inline]
-    fn read_data(&mut self, structure_type: Constants) -> Result<ValueRc, LoadError> {
-        let data_class = self.read_next()?;
-        let data_rc = value_rc!(Value::null());
-        self.objects.push(data_rc.clone());
-
-        let data = data_rc.get();
-
-        match structure_type {
-            Constants::Data => {
-                *data = self.read_next()?.get().take();
-                data.set_data(true);
-            }
-            Constants::UserClass => {
-                *data = self.read_next()?.get().take();
-                data.set_user_class(true);
-            }
-            Constants::UserDefined => {
-                *data = Value::bytes(self.read_chunk()?);
-                data.set_user_defined(true);
-            }
-            Constants::UserMarshal => {
-                *data = self.read_next()?.get().take();
-                data.set_user_marshal(true);
-            }
-            _ => unreachable!(),
+        if tag == EXTENDED {
+            inner.extensions.insert(0, name);
+        } else {
+            inner.class = name;
         }
-
-        data.set_class(data_class.get().as_str().unwrap().to_owned());
-        Ok(data_rc)
+        Ok(inner)
     }
-
-    #[inline]
-    fn read_next(&mut self) -> Result<ValueRc, LoadError> {
-        let structure_type: Constants = unsafe { transmute(self.read_byte()?) };
-
-        Ok(match structure_type {
-            Constants::Null => value_rc!(Value::null()),
-            Constants::True => value_rc!(Value::bool(true)),
-            Constants::False => value_rc!(Value::bool(false)),
-            Constants::Int => {
-                value_rc!(Value::int(self.read_int()?))
-            }
-            Constants::SymbolLink => self.read_symbol_link()?,
-            Constants::ObjectLink => self.read_object_link()?,
-            Constants::Symbol => self.read_symbol()?,
-            Constants::InstanceVar => self.read_instance_var()?,
-            Constants::ExtendedObject => self.read_extended_object()?,
-            Constants::Array => self.read_array()?,
-            Constants::BigInt => self.read_bigint()?,
-            Constants::Class => self.read_class()?,
-            Constants::Module | Constants::ModuleOld => {
-                self.read_module(structure_type == Constants::ModuleOld)?
-            }
-            Constants::Float => self.read_float()?,
-            Constants::HashMap | Constants::HashMapDefault => {
-                self.read_hashmap(structure_type == Constants::HashMapDefault)?
-            }
-            Constants::Object => self.read_object()?,
-            Constants::Regexp => self.read_regexp()?,
-            Constants::String => self.read_string_object()?,
-            Constants::Struct => self.read_struct()?,
-            Constants::Data
-            | Constants::UserClass
-            | Constants::UserDefined
-            | Constants::UserMarshal => self.read_data(structure_type)?,
-            _ => unreachable!(),
-        })
-    }
-
-    /// Serializes Ruby Marshal byte stream to JSON.
-    ///
-    /// `string_mode` arguments takes a [`StringMode`] enum value, and decodes strings either as binary data or as string objects.
-    ///
-    /// `instance_var_prefix` argument takes a string, and replaces instance variables' "@" prefixes by this string.
-    ///
-    /// # Returns
-    ///
-    /// - [`Value`] if load was successful.
-    /// - [`LoadError`] otherwise.
-    ///
-    /// # Errors
-    ///
-    /// - [`LoadError::InvalidMarshalVersion`] - when passed byte stream is of non-4.8 Marshal version (indicated by two first bytes).
-    /// - [`LoadError::UnexpectedEOF`] - when passed byte stream's data is invalid.
-    ///
-    /// # Example
-    /// ```rust
-    /// use marshal_rs::{Loader, Value};
-    ///
-    /// // Bytes slice of Ruby Marshal data
-    /// // Files with Marshal data can be read with std::fs::read
-    /// let bytes: [u8; 3] = [0x04, 0x08, 0x30]; // null
-    ///
-    /// // Initialize loader
-    /// let mut loader = Loader::new();
-    ///
-    /// // Serialize bytes to a Value
-    /// // Returns Result<Value, LoadError>
-    /// let json = loader.load(&bytes).unwrap();
-    /// assert_eq!(json, Value::null());
-    /// ```
-    #[inline]
-    pub fn load(&mut self, buffer: &'a [u8]) -> Result<Value, LoadError> {
-        self.buffer = buffer;
-
-        let Some(marshal_version) = self.buffer.get(0..2) else {
-            return Err(LoadError::UnexpectedEOF);
-        };
-
-        if marshal_version != MARSHAL_VERSION {
-            return Err(LoadError::InvalidMarshalVersion);
-        }
-
-        self.byte_position += 2;
-
-        // Reset instance counter
-        VALUE_INSTANCE_COUNTER.with(|x| *x.get() = 0);
-
-        let json = self.read_next()?;
-
-        self.symbols.clear();
-        self.objects.clear();
-        self.byte_position = 0;
-
-        // We just cleared all of the references to this Rc, and can safely unsafely unwrap
-        let json = unsafe { Rc::try_unwrap(json).unwrap_unchecked() }.into_inner();
-        Ok(json)
-    }
-}
-
-impl Default for Loader<'_> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Serializes Ruby Marshal byte stream to JSON.
-///
-/// Automatically decides whether to convert strings to UTF-8. If you want to try to convert all strings to UTF-8, use [`load_utf8`]. If you want to keep all strings binary, use [`load_binary`].
-///
-/// `instance_var_prefix` argument takes an [`Option<&str>`], and replaces instance variables' "@" prefixes by this string.
-///
-/// # Returns
-///
-/// - [`Value`] if load was successful.
-/// - [`LoadError`] otherwise.
-///
-/// # Errors
-///
-/// - [`LoadError::InvalidMarshalVersion`] when passed byte stream is of non-4.8 Marshal version (indicated by two first bytes).
-/// - [`LoadError::UnexpectedEOF`] when passed byte stream's data is invalid.
-///
-/// # Example
-/// ```rust
-/// use marshal_rs::{load, Value};
-///
-/// // Bytes slice of Ruby Marshal data
-/// // Files with Marshal data can be read with std::fs::read
-/// let bytes: [u8; 3] = [0x04, 0x08, 0x30]; // null
-///
-/// // Serialize bytes to a Value
-/// // Returns Result<Value, LoadError>
-/// let json = load(&bytes, None).unwrap();
-/// assert_eq!(json, Value::null());
-/// ```
-#[inline]
-pub fn load(buffer: &[u8], instance_var_prefix: Option<&str>) -> Result<Value, LoadError> {
-    let mut loader = Loader::new();
-
-    if let Some(prefix) = instance_var_prefix {
-        loader.set_instance_var_prefix(prefix);
-    }
-
-    loader.load(buffer)
-}
-
-/// Serializes Ruby Marshal byte stream to JSON.
-///
-/// This function tries to convert all encountered strings to UTF-8, and falls back to binary format if it's impossible. If you want to convert only UTF-8 strings to UTF-8, use [`load`]. If you want to keep all strings binary, use [`load_binary`].
-///
-/// `instance_var_prefix` argument takes an [`Option<&str>`], and replaces instance variables' "@" prefixes by this string.
-///
-/// # Returns
-///
-/// - [`Value`] if load was successful.
-/// - [`LoadError`] otherwise.
-///
-/// # Errors
-///
-/// - [`LoadError::InvalidMarshalVersion`] - when passed byte stream is of non-4.8 Marshal version (indicated by two first bytes).
-/// - [`LoadError::UnexpectedEOF`] - when passed byte stream's data is invalid.
-///
-/// # Example
-/// ```rust
-/// use marshal_rs::{load, Value};
-///
-/// // Bytes slice of Ruby Marshal data
-/// // Files with Marshal data can be read with std::fs::read
-/// let bytes: [u8; 3] = [0x04, 0x08, 0x30]; // null
-///
-/// // Serialize bytes to a Value
-/// // Returns Result<Value, LoadError>
-/// let json = load(&bytes, None).unwrap();
-/// assert_eq!(json, Value::null());
-/// ```
-#[inline]
-pub fn load_utf8(buffer: &[u8], instance_var_prefix: Option<&str>) -> Result<Value, LoadError> {
-    let mut loader = Loader::new();
-    loader.set_string_mode(StringMode::UTF8);
-
-    if let Some(prefix) = instance_var_prefix {
-        loader.set_instance_var_prefix(prefix);
-    }
-
-    loader.load(buffer)
-}
-
-/// Serializes Ruby Marshal byte stream to JSON.
-///
-/// This function doesn't try to convert any string to UTF-8, and keeps everything binary. Use if you want to convert only UTF-8 strings to strings, use [`load`]. If you want to try to convert all strings to UTF-8, use [`load_utf8`].
-///
-/// `instance_var_prefix` argument takes an [`Option<&str>`], and replaces instance variables' "@" prefixes by this string.
-///
-/// # Returns
-///
-/// - [`Value`] if load was successful.
-/// - [`LoadError`] otherwise.
-///
-/// # Errors
-///
-/// - [`LoadError::InvalidMarshalVersion`] - when passed byte stream is of non-4.8 Marshal version (indicated by two first bytes).
-/// - [`LoadError::UnexpectedEOF`] - when passed byte stream's data is invalid.
-///
-/// # Example
-/// ```rust
-/// use marshal_rs::{load, Value};
-///
-/// // Bytes slice of Ruby Marshal data
-/// // Files with Marshal data can be read with std::fs::read
-/// let bytes: [u8; 3] = [0x04, 0x08, 0x30]; // null
-///
-/// // Serialize bytes to a Value
-/// // Returns Result<Value, LoadError>
-/// let json = load(&bytes, None).unwrap();
-/// assert_eq!(json, Value::null());
-/// ```
-#[inline]
-pub fn load_binary(buffer: &[u8], instance_var_prefix: Option<&str>) -> Result<Value, LoadError> {
-    let mut loader = Loader::new();
-    loader.set_string_mode(StringMode::Binary);
-
-    if let Some(prefix) = instance_var_prefix {
-        loader.set_instance_var_prefix(prefix);
-    }
-
-    loader.load(buffer)
 }

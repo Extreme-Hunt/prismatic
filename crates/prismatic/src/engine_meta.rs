@@ -25,7 +25,7 @@ pub fn debug_info(engine_id: &str) -> Option<DebugInfo> {
         },
         "rpg-maker-vx-ace" => DebugInfo {
             keys: RPG_MAKER_KEYS,
-            note: "Adds a shortcut that starts the game in test mode",
+            note: "Adds a script that starts the game in test mode",
         },
         "renpy" => DebugInfo {
             keys: &[("Shift+O", "Developer console"), ("Shift+R", "Reload game")],
@@ -33,7 +33,7 @@ pub fn debug_info(engine_id: &str) -> Option<DebugInfo> {
         },
         "wolf-rpg-editor" => DebugInfo {
             keys: &[("F3", "Debug window"), ("F10", "Pause game")],
-            note: "Adds a shortcut that starts the game with debug flags",
+            note: "Adds a script that starts the game with debug flags",
         },
         _ => return None,
     })

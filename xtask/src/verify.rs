@@ -1,9 +1,10 @@
 //! `xtask verify`: checks an update signature as the app and the 1.0.0 updater
 //! do, with `minisign-verify`. `.github/scripts/sign.sh` writes them: `<file>.sig`
 //! is the base64 of a whole minisign signature text, and a public key file the
-//! base64 of a minisign public key.
+//! base64 of a minisign public key. The app also wants the file's name in the
+//! trusted comment.
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use std::path::Path;
@@ -18,7 +19,8 @@ pub fn command(file: &Path, sig: &Path, public_key: Option<&Path>) -> Result<()>
     };
     let data = std::fs::read(file).with_context(|| format!("couldn't read {}", file.display()))?;
     let public_key = public_key.map_or_else(|| Ok(UPDATER_PUBKEY.to_string()), read)?;
-    verify(&data, &read(sig)?, &public_key)
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    verify(&data, &name, &read(sig)?, &public_key)
         .with_context(|| format!("{} does not verify", file.display()))?;
     println!(
         "{}: signature OK (key {})",
@@ -29,8 +31,9 @@ pub fn command(file: &Path, sig: &Path, public_key: Option<&Path>) -> Result<()>
 }
 
 /// Check `data` against a base64 signature and a base64 public key, exactly
-/// like tauri-plugin-updater 2.10.0's `verify_signature`.
-fn verify(data: &[u8], signature_b64: &str, pubkey_b64: &str) -> Result<()> {
+/// like tauri-plugin-updater 2.10.0's `verify_signature`, and that it was
+/// signed as `name`, like the app.
+fn verify(data: &[u8], name: &str, signature_b64: &str, pubkey_b64: &str) -> Result<()> {
     let pk_text = decode_text(pubkey_b64).context("bad public key")?;
     let public_key = minisign_verify::PublicKey::decode(&pk_text)
         .map_err(|e| anyhow::anyhow!("bad public key: {e}"))?;
@@ -39,7 +42,11 @@ fn verify(data: &[u8], signature_b64: &str, pubkey_b64: &str) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("bad signature: {e}"))?;
     public_key
         .verify(data, &signature, true)
-        .map_err(|e| anyhow::anyhow!("signature mismatch: {e}"))
+        .map_err(|e| anyhow::anyhow!("signature mismatch: {e}"))?;
+    let comment = signature.trusted_comment();
+    let signed = comment.split('\t').find_map(|f| f.strip_prefix("file:"));
+    ensure!(signed == Some(name), "not signed as {name}: {comment:?}");
+    Ok(())
 }
 
 /// The minisign key ID from the public key's comment line, for messages.
@@ -65,13 +72,15 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_this_key_and_this_data() {
+    fn accepts_only_this_key_data_and_name() {
         let (pk, sk) = keypair();
-        let sig = minisign::sign(None, &sk, &b"installer"[..], None, None).unwrap();
+        let comment = Some("timestamp:1766400000\tfile:app.msi");
+        let sig = minisign::sign(None, &sk, &b"installer"[..], comment, None).unwrap();
         let sig = B64.encode(sig.to_string());
-        verify(b"installer", &sig, &pk).unwrap();
-        assert!(verify(b"Installer", &sig, &pk).is_err());
-        assert!(verify(b"installer", &sig, &keypair().0).is_err());
+        verify(b"installer", "app.msi", &sig, &pk).unwrap();
+        assert!(verify(b"Installer", "app.msi", &sig, &pk).is_err());
+        assert!(verify(b"installer", "app.msi", &sig, &keypair().0).is_err());
+        assert!(verify(b"installer", "old.msi", &sig, &pk).is_err());
     }
 
     #[test]

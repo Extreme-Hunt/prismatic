@@ -101,7 +101,23 @@ From 2.0.0 on, Prismatic checks for updates on its own.
   `save.dat`.
 - The update behaviour setting was stored but never used.
 - A failed update check was reported as "You're on the latest version".
-
+- An update that failed could leave no Prismatic installed; now the old version
+  stays. Unsaved edits are asked about right before an update restarts the app,
+  a download that stops receiving data reports an error, and an update is
+  accepted only if it was signed as that version for your system.
+- RPG Maker VX Ace: saving lost links between the game's objects and damaged
+  some numbers. Now only the values you edited change, large numbers, decimals,
+  EXP and equipment are saved correctly, and a save that can't be written back
+  exactly is refused and left as it is.
+- Wolf RPG Editor: Japanese text is shown and saved correctly, and editing a
+  variable in a large database no longer changes another one.
+- RPG Maker MV/MZ: saving left out item list details and relabelled empty
+  equipment slots. EXP edits apply to the actor's current class.
+- Debug mode for VX Ace and Wolf adds a `Debug Mode.cmd` script, which works in
+  a folder with any name. Prismatic no longer replaces or removes debug files
+  it didn't make.
+- Damaged saves of these engines could use up all memory; now they give an
+  error.
 - Text you are typing is kept when you scroll away, close the window, reload or
   switch saves. Text that can't be used counts as an unsaved change, and the app
   says what is wrong with it.
@@ -116,7 +132,6 @@ From 2.0.0 on, Prismatic checks for updates on its own.
 - The deep folder scan stops when you cancel it and doesn't follow links.
 - A preferences file that can't be read is no longer overwritten.
 - Crashes are recorded in `crash.log` in the settings folder. Nothing is sent.
-
 - Flash: saving an edit changed the type of other values and damaged numbers
   above 268 million.
 - Ren'Py: the save's variables are listed instead of its internal data.

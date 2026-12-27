@@ -2,6 +2,7 @@
 //! [`EngineRegistry`] holds them and picks one for a folder.
 
 pub mod flash;
+mod launcher;
 pub mod pixel_game_maker_mv;
 pub mod renpy;
 pub mod rpg_maker_mv;

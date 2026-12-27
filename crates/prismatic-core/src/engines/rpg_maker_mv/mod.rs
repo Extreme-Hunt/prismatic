@@ -1,3 +1,4 @@
+mod lz;
 pub mod names;
 
 use crate::engines::types::*;
@@ -5,7 +6,6 @@ use crate::engines::utils::has_extension;
 use crate::engines::{sync, EnginePlugin};
 use crate::error::{format_err, CoreError, Result};
 use crate::file;
-use chrono::Local;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,7 +24,12 @@ const NON_SLOT_SAVES: &[&str] = &["config", "global"];
 const DEBUG_PLUGIN_NAME: &str = "SaveEditorDebug";
 const DEBUG_PLUGIN_FILE: &str = "SaveEditorDebug.js";
 const DEBUG_PLUGIN_ENTRY: &str = r#"{"name":"SaveEditorDebug","status":true,"description":"Debug mode for Prismatic","parameters":{}}"#;
+const PARAM_KEYS: [&str; 8] = ["mhp", "mmp", "atk", "def", "mat", "mdf", "agi", "luk"];
 const EQUIP_SLOT_NAMES: &[&str] = &["Weapon", "Shield", "Head", "Body", "Accessory"];
+
+/// Far more than any save unpacks to. Without a limit a small crafted file
+/// could use up all memory.
+const MAX_UNPACKED: usize = 128 << 20;
 
 pub struct RpgMakerMvPlugin;
 
@@ -62,6 +67,47 @@ impl RpgMakerMvPlugin {
         }
     }
 
+    /// Whether the file is the debug plugin this editor writes (its log
+    /// message has been the same in every version).
+    fn is_debug_plugin(path: &Path) -> bool {
+        let message = format!("[{DEBUG_PLUGIN_NAME}] Debug mode enabled");
+        fs::read_to_string(path).is_ok_and(|text| text.contains(&message))
+    }
+
+    /// `plugins.js` with the debug plugin as the last entry of its list, and
+    /// nothing else changed.
+    fn add_plugin(list: &str) -> Option<String> {
+        let body = list.trim_end().trim_end_matches(';').trim_end();
+        let entries = body.strip_suffix(']')?.trim_end();
+        let rest = &list[entries.len()..];
+        // A comma after the last entry stays the last thing in the list.
+        let (before, after) = match entries.chars().last()? {
+            '}' => (",", ""),
+            ',' => ("", ","),
+            _ => ("", ""),
+        };
+        Some(format!(
+            "{entries}{before}\n{DEBUG_PLUGIN_ENTRY}{after}{rest}"
+        ))
+    }
+
+    fn remove_plugin(list: &str) -> String {
+        let list = list
+            // As `add_plugin` writes it, and as earlier versions did.
+            .replace(&format!("\n{DEBUG_PLUGIN_ENTRY},"), "")
+            .replace(&format!(",\n{DEBUG_PLUGIN_ENTRY}"), "")
+            .replace(&format!("\n{DEBUG_PLUGIN_ENTRY}"), "")
+            .replace(&format!(",{DEBUG_PLUGIN_ENTRY}"), "")
+            .replace(&format!("{DEBUG_PLUGIN_ENTRY},"), "")
+            .replace(DEBUG_PLUGIN_ENTRY, "");
+        // RPG Maker writes the entry its own way when the project is saved
+        // there, one per line. A comma left at the end is fine in JavaScript.
+        let own_entry = format!("{{\"name\":\"{DEBUG_PLUGIN_NAME}\"");
+        list.split_inclusive('\n')
+            .filter(|line| !line.trim_start().starts_with(&own_entry))
+            .collect()
+    }
+
     /// Find the save directory (www/save/ for MV, save/ for MZ)
     fn find_save_dir(game_dir: &Path) -> Result<PathBuf> {
         let candidates = [game_dir.join("www").join("save"), game_dir.join("save")];
@@ -75,8 +121,8 @@ impl RpgMakerMvPlugin {
 
     /// Decode an MV `.rpgsave`: base64 → LZString decompress → JSON
     fn decode_lz(content: &str) -> Result<serde_json::Value> {
-        let decompressed = lz_str::decompress_from_base64(content)
-            .ok_or("Failed to LZString decompress save data")?;
+        let decompressed = lz::decompress_from_base64(content, MAX_UNPACKED)
+            .map_err(|e| format_err!("Failed to LZString decompress save data: {e}"))?;
         let json_str = String::from_utf16(&decompressed)
             .map_err(|e| format!("Failed to convert decompressed data to string: {e}"))?;
         serde_json::from_str(&json_str)
@@ -105,12 +151,23 @@ impl RpgMakerMvPlugin {
                 .map_err(|_| format_err!("MZ save is not a zlib binary string"))?,
             Err(_) => bytes.to_vec(),
         };
-        let mut json = String::new();
-        flate2::read::ZlibDecoder::new(zlib.as_slice())
-            .read_to_string(&mut json)
-            .map_err(|e| format_err!("Failed to zlib-decompress MZ save: {e}"))?;
+        let json = Self::inflate(&zlib, MAX_UNPACKED)?;
         serde_json::from_str(&json)
             .map_err(|e| format_err!("Failed to parse decompressed save JSON: {e}"))
+    }
+
+    fn inflate(zlib: &[u8], limit: usize) -> Result<String> {
+        let mut json = String::new();
+        flate2::read::ZlibDecoder::new(zlib)
+            .take(limit as u64 + 1)
+            .read_to_string(&mut json)
+            .map_err(|e| format_err!("Failed to zlib-decompress MZ save: {e}"))?;
+        if json.len() > limit {
+            return Err(format_err!(
+                "The save unpacks to more than {limit} bytes, which no real save does"
+            ));
+        }
+        Ok(json)
     }
 
     /// Encode an MZ `.rmmzsave` the way MZ does (see [`Self::decode_mz`]).
@@ -185,170 +242,9 @@ impl RpgMakerMvPlugin {
                 continue;
             }
 
-            let id = match actor_val.get("_actorId").and_then(|v| v.as_u64()) {
-                Some(id) => id as u32,
-                None => continue,
-            };
-            let name = actor_val
-                .get("_name")
-                .and_then(|v| v.as_str())
-                .or_else(|| names.actors.get(&id).map(|s| s.as_str()))
-                .unwrap_or("Unknown")
-                .to_string();
-
-            let class_id = actor_val
-                .get("_classId")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as u32;
-            let class_name = names.classes.get(&class_id).cloned();
-
-            let level = actor_val
-                .get("_level")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(1) as u32;
-
-            let exp = actor_val
-                .get("_exp")
-                .and_then(|v| v.as_object())
-                .and_then(|obj| {
-                    // _exp is an object keyed by class ID, skip @c metadata
-                    obj.iter()
-                        .find(|(k, _)| !k.starts_with('@'))
-                        .and_then(|(_, v)| v.as_u64())
-                })
-                .unwrap_or(0);
-
-            let hp = actor_val.get("_hp").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let mp = actor_val.get("_mp").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let tp = actor_val.get("_tp").and_then(|v| v.as_f64()).unwrap_or(0.0);
-
-            // Permanent bonuses, which the game adds to the class's stats.
-            let param_base = actor_val.get("_paramPlus").and_then(|v| unwrap_array(v));
-            let param_labels = [
-                "Max HP",
-                "Max MP",
-                "Attack",
-                "Defence",
-                "Magic attack",
-                "Magic defence",
-                "Agility",
-                "Luck",
-            ];
-            let param_keys = ["mhp", "mmp", "atk", "def", "mat", "mdf", "agi", "luk"];
-
-            let mut stats = vec![
-                Stat {
-                    key: "hp".into(),
-                    label: "HP".into(),
-                    current: hp,
-                    max: None,
-                },
-                Stat {
-                    key: "mp".into(),
-                    label: "MP".into(),
-                    current: mp,
-                    max: None,
-                },
-                Stat {
-                    key: "tp".into(),
-                    label: "TP".into(),
-                    current: tp,
-                    max: None,
-                },
-            ];
-
-            if let Some(params) = param_base {
-                for (i, param) in params.iter().enumerate() {
-                    if i < param_keys.len() {
-                        stats.push(Stat {
-                            key: param_keys[i].to_string(),
-                            label: format!("{} bonus", param_labels[i]),
-                            current: param.as_f64().unwrap_or(0.0),
-                            max: None,
-                        });
-                    }
-                }
+            if let Some(id) = Self::actor_id(actor_val) {
+                characters.push(Self::extract_character(id, actor_val, names));
             }
-
-            // Equipment
-            let mut equipment = Vec::new();
-            if let Some(equips) = actor_val.get("_equips").and_then(|v| unwrap_array(v)) {
-                for (i, equip) in equips.iter().enumerate() {
-                    let slot_name = EQUIP_SLOT_NAMES.get(i).unwrap_or(&"Slot").to_string();
-                    let item_id = equip
-                        .get("_itemId")
-                        .and_then(|v| v.as_u64())
-                        .map(|v| v as u32);
-                    let data_class = equip
-                        .get("_dataClass")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-
-                    let item_name = item_id.and_then(|id| {
-                        if id == 0 {
-                            return None;
-                        }
-                        match data_class {
-                            WEAPON_CLASS => names.weapons.get(&id),
-                            ARMOR_CLASS => names.armors.get(&id),
-                            _ => None,
-                        }
-                        .cloned()
-                    });
-
-                    // Default data_class based on slot if empty
-                    let data_class_str = if data_class.is_empty() {
-                        if i == 0 {
-                            WEAPON_CLASS
-                        } else {
-                            ARMOR_CLASS
-                        }
-                    } else {
-                        data_class
-                    };
-
-                    equipment.push(EquipSlot {
-                        slot_name,
-                        item_id: item_id.filter(|&id| id != 0),
-                        item_name,
-                        data_class: data_class_str.to_string(),
-                    });
-                }
-            }
-
-            // Skills
-            let skills = actor_val
-                .get("_skills")
-                .and_then(|v| unwrap_array(v))
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_u64())
-                        .map(|id| {
-                            let id = id as u32;
-                            NamedId {
-                                id,
-                                name: names
-                                    .skills
-                                    .get(&id)
-                                    .cloned()
-                                    .unwrap_or_else(|| format!("Skill #{id}")),
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            characters.push(Character {
-                id,
-                name,
-                class_name,
-                level,
-                exp,
-                stats,
-                equipment,
-                skills,
-                states: Vec::new(),
-            });
         }
 
         if characters.is_empty() {
@@ -356,6 +252,182 @@ impl RpgMakerMvPlugin {
         } else {
             Some(characters)
         }
+    }
+
+    fn actor_id(actor_val: &serde_json::Value) -> Option<u32> {
+        let id = actor_val.get("_actorId")?.as_u64()?;
+        Some(id as u32)
+    }
+
+    /// The key in `_exp` of the actor's class, which has the EXP that counts;
+    /// the EXP of other classes is kept for when the actor changes back.
+    fn exp_key(actor_val: &serde_json::Value) -> Option<String> {
+        if let Some(class) = actor_val.get("_classId").and_then(|v| v.as_u64()) {
+            return Some(class.to_string());
+        }
+        let exp = actor_val.get("_exp")?.as_object()?;
+        exp.keys().find(|k| !k.starts_with('@')).cloned()
+    }
+
+    fn extract_character(id: u32, actor_val: &serde_json::Value, names: &NameMap) -> Character {
+        let name = actor_val
+            .get("_name")
+            .and_then(|v| v.as_str())
+            .or_else(|| names.actors.get(&id).map(|s| s.as_str()))
+            .unwrap_or("Unknown")
+            .to_string();
+
+        let class_id = actor_val
+            .get("_classId")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
+        let class_name = names.classes.get(&class_id).cloned();
+
+        let level = actor_val
+            .get("_level")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1) as u32;
+
+        let exp = Self::exp_key(actor_val)
+            .and_then(|key| actor_val.get("_exp")?.get(&key)?.as_u64())
+            .unwrap_or(0);
+
+        let hp = actor_val.get("_hp").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let mp = actor_val.get("_mp").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let tp = actor_val.get("_tp").and_then(|v| v.as_f64()).unwrap_or(0.0);
+
+        // Permanent bonuses, which the game adds to the class's stats.
+        let param_base = actor_val.get("_paramPlus").and_then(|v| unwrap_array(v));
+        let param_labels = [
+            "Max HP",
+            "Max MP",
+            "Attack",
+            "Defence",
+            "Magic attack",
+            "Magic defence",
+            "Agility",
+            "Luck",
+        ];
+
+        let mut stats = vec![
+            Stat {
+                key: "hp".into(),
+                label: "HP".into(),
+                current: hp,
+                max: None,
+            },
+            Stat {
+                key: "mp".into(),
+                label: "MP".into(),
+                current: mp,
+                max: None,
+            },
+            Stat {
+                key: "tp".into(),
+                label: "TP".into(),
+                current: tp,
+                max: None,
+            },
+        ];
+
+        if let Some(params) = param_base {
+            for (i, param) in params.iter().enumerate() {
+                if i < PARAM_KEYS.len() {
+                    stats.push(Stat {
+                        key: PARAM_KEYS[i].to_string(),
+                        label: format!("{} bonus", param_labels[i]),
+                        current: param.as_f64().unwrap_or(0.0),
+                        max: None,
+                    });
+                }
+            }
+        }
+
+        // Equipment
+        let mut equipment = Vec::new();
+        if let Some(equips) = actor_val.get("_equips").and_then(|v| unwrap_array(v)) {
+            for (i, equip) in equips.iter().enumerate() {
+                let slot_name = EQUIP_SLOT_NAMES.get(i).unwrap_or(&"Slot").to_string();
+                let item_id = equip
+                    .get("_itemId")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32);
+                let data_class = equip
+                    .get("_dataClass")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+
+                let item_name = item_id.and_then(|id| {
+                    if id == 0 {
+                        return None;
+                    }
+                    match data_class {
+                        WEAPON_CLASS => names.weapons.get(&id),
+                        ARMOR_CLASS => names.armors.get(&id),
+                        _ => None,
+                    }
+                    .cloned()
+                });
+
+                // Default data_class based on slot if empty
+                let data_class_str = if data_class.is_empty() {
+                    if i == 0 {
+                        WEAPON_CLASS
+                    } else {
+                        ARMOR_CLASS
+                    }
+                } else {
+                    data_class
+                };
+
+                equipment.push(EquipSlot {
+                    slot_name,
+                    item_id: item_id.filter(|&id| id != 0),
+                    item_name,
+                    data_class: data_class_str.to_string(),
+                });
+            }
+        }
+
+        // Skills
+        let skills = actor_val
+            .get("_skills")
+            .and_then(|v| unwrap_array(v))
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_u64())
+                    .map(|id| {
+                        let id = id as u32;
+                        NamedId {
+                            id,
+                            name: names
+                                .skills
+                                .get(&id)
+                                .cloned()
+                                .unwrap_or_else(|| format!("Skill #{id}")),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Character {
+            id,
+            name,
+            class_name,
+            level,
+            exp,
+            stats,
+            equipment,
+            skills,
+            states: Vec::new(),
+        }
+    }
+
+    /// The quantity of an inventory entry, if it is one: the game's own
+    /// bookkeeping (`@c`) and unusual values are left alone.
+    fn quantity(id: &str, value: &serde_json::Value) -> Option<(u32, u32)> {
+        Some((id.parse().ok()?, u32::try_from(value.as_u64()?).ok()?))
     }
 
     fn extract_inventory(raw: &serde_json::Value, names: &NameMap) -> Option<Inventory> {
@@ -369,8 +441,7 @@ impl RpgMakerMvPlugin {
                     .map(|obj| {
                         obj.iter()
                             .filter_map(|(id_str, qty)| {
-                                let id = id_str.parse::<u32>().ok()?;
-                                let quantity = qty.as_u64()? as u32;
+                                let (id, quantity) = Self::quantity(id_str, qty)?;
                                 if quantity == 0 {
                                     return None;
                                 }
@@ -470,151 +541,160 @@ impl RpgMakerMvPlugin {
         }
     }
 
-    /// Apply structured edits back to the raw JSON
+    /// Apply structured edits back to the raw JSON. Only values that differ
+    /// from what the save has are written: the sections simplify what they
+    /// show, and that must not reach values nobody edited.
     fn apply_edits(raw: &mut serde_json::Value, data: &SaveData) {
         // Apply currency
-        if let Some(ref currency) = data.currency {
-            if let Some(party) = raw.get_mut(PARTY_KEY) {
-                party["_gold"] = serde_json::json!(currency.amount);
+        if let (Some(new), Some(current)) = (&data.currency, Self::extract_currency(raw)) {
+            if new.amount != current.amount {
+                raw[PARTY_KEY]["_gold"] = serde_json::json!(new.amount);
             }
         }
 
         // Apply variables
-        if let Some(ref variables) = data.variables {
-            if let Some(var_data) = raw
-                .get_mut("variables")
-                .and_then(|v| v.get_mut(DATA_KEY))
-                .and_then(|v| unwrap_array_mut(v))
-            {
-                for var in variables {
-                    if (var.id as usize) < var_data.len() {
-                        var_data[var.id as usize] = var.value.clone();
+        if let Some(slots) = Self::data_list_mut(raw, "variables") {
+            for var in data.variables.iter().flatten() {
+                if let Some(slot) = slots.get_mut(var.id as usize) {
+                    if *slot != var.value {
+                        *slot = var.value.clone();
                     }
                 }
             }
         }
 
         // Apply switches
-        if let Some(ref switches) = data.switches {
-            if let Some(sw_data) = raw
-                .get_mut("switches")
-                .and_then(|v| v.get_mut(DATA_KEY))
-                .and_then(|v| unwrap_array_mut(v))
-            {
-                for sw in switches {
-                    if (sw.id as usize) < sw_data.len() {
-                        sw_data[sw.id as usize] = serde_json::json!(sw.value);
+        if let Some(slots) = Self::data_list_mut(raw, "switches") {
+            for sw in data.switches.iter().flatten() {
+                if let Some(slot) = slots.get_mut(sw.id as usize) {
+                    // An unset switch is null, which shows as off.
+                    if slot.as_bool().unwrap_or(false) != sw.value {
+                        *slot = serde_json::json!(sw.value);
                     }
                 }
             }
         }
 
         // Apply inventory
-        if let Some(ref inventory) = data.inventory {
-            if let Some(party) = raw.get_mut(PARTY_KEY) {
-                let apply_inv =
-                    |key: &str, items: &[InventoryItem], party: &mut serde_json::Value| {
-                        let mut obj = serde_json::Map::new();
-                        for item in items {
-                            if item.quantity > 0 {
-                                obj.insert(item.id.to_string(), serde_json::json!(item.quantity));
-                            }
-                        }
-                        party[key] = serde_json::Value::Object(obj);
-                    };
-                apply_inv(ITEMS_KEY, &inventory.items, party);
-                apply_inv(WEAPONS_KEY, &inventory.weapons, party);
-                apply_inv(ARMORS_KEY, &inventory.armors, party);
+        let party = raw.get_mut(PARTY_KEY).and_then(|p| p.as_object_mut());
+        if let (Some(inventory), Some(party)) = (&data.inventory, party) {
+            for (key, items) in [
+                (ITEMS_KEY, &inventory.items),
+                (WEAPONS_KEY, &inventory.weapons),
+                (ARMORS_KEY, &inventory.armors),
+            ] {
+                Self::apply_quantities(party, key, items);
             }
         }
 
         // Apply party/actor edits
-        if let Some(ref characters) = data.party {
-            if let Some(actors_data) = raw
-                .get_mut("actors")
-                .and_then(|v| v.get_mut(DATA_KEY))
-                .and_then(|v| unwrap_array_mut(v))
-            {
-                for character in characters {
-                    // Find the matching actor in the raw data
-                    for actor_val in actors_data.iter_mut() {
-                        if actor_val.is_null() {
-                            continue;
-                        }
-                        let actor_id = actor_val
-                            .get("_actorId")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0) as u32;
-                        if actor_id != character.id {
-                            continue;
-                        }
+        if let Some(actors) = Self::data_list_mut(raw, "actors") {
+            for character in data.party.iter().flatten() {
+                let mut actors = actors.iter_mut();
+                if let Some(actor) = actors.find(|a| Self::actor_id(a) == Some(character.id)) {
+                    Self::apply_character(actor, character);
+                }
+            }
+        }
+    }
 
-                        actor_val["_level"] = serde_json::json!(character.level);
-                        actor_val["_name"] = serde_json::json!(character.name);
-                        // _exp is keyed by class id; extract_party reads the first entry.
-                        if let Some(exp) = actor_val.get_mut("_exp").and_then(|v| v.as_object_mut())
-                        {
-                            if let Some(key) = exp.keys().find(|k| !k.starts_with('@')).cloned() {
-                                exp[&key] = serde_json::json!(character.exp);
-                            }
-                        }
+    /// The list in `variables`, `switches` or `actors`.
+    fn data_list_mut<'a>(
+        raw: &'a mut serde_json::Value,
+        key: &str,
+    ) -> Option<&'a mut Vec<serde_json::Value>> {
+        unwrap_array_mut(raw.get_mut(key)?.get_mut(DATA_KEY)?)
+    }
 
-                        // Apply stats
-                        for stat in &character.stats {
-                            match stat.key.as_str() {
-                                "hp" => actor_val["_hp"] = sync::number(stat.current),
-                                "mp" => actor_val["_mp"] = sync::number(stat.current),
-                                "tp" => actor_val["_tp"] = sync::number(stat.current),
-                                _ => {
-                                    // _paramPlus values
-                                    let idx = match stat.key.as_str() {
-                                        "mhp" => Some(0),
-                                        "mmp" => Some(1),
-                                        "atk" => Some(2),
-                                        "def" => Some(3),
-                                        "mat" => Some(4),
-                                        "mdf" => Some(5),
-                                        "agi" => Some(6),
-                                        "luk" => Some(7),
-                                        _ => None,
-                                    };
-                                    if let Some(idx) = idx {
-                                        if let Some(params) = actor_val
-                                            .get_mut("_paramPlus")
-                                            .and_then(|v| unwrap_array_mut(v))
-                                        {
-                                            if idx < params.len() {
-                                                params[idx] = sync::number(stat.current);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+    fn apply_quantities(
+        party: &mut serde_json::Map<String, serde_json::Value>,
+        key: &str,
+        items: &[InventoryItem],
+    ) {
+        if !party.contains_key(key) && items.iter().any(|item| item.quantity > 0) {
+            party.insert(key.to_string(), serde_json::json!({}));
+        }
+        let Some(current) = party.get_mut(key).and_then(|v| v.as_object_mut()) else {
+            return;
+        };
+        // An added item that was undone is no longer in the list.
+        current.retain(|id, value| match Self::quantity(id, value) {
+            Some((id, quantity)) => quantity == 0 || items.iter().any(|item| item.id == id),
+            None => true,
+        });
+        for item in items {
+            let id = item.id.to_string();
+            let quantity = current.get(&id).and_then(|v| Self::quantity(&id, v));
+            if quantity.map_or(0, |q| q.1) == item.quantity {
+                continue;
+            }
+            // The game removes an item when none are left.
+            if item.quantity == 0 {
+                current.shift_remove(&id);
+            } else {
+                current.insert(id, serde_json::json!(item.quantity));
+            }
+        }
+    }
 
-                        // Apply equipment
-                        if let Some(equips) = actor_val
-                            .get_mut("_equips")
-                            .and_then(|v| unwrap_array_mut(v))
-                        {
-                            for (i, eq) in character.equipment.iter().enumerate() {
-                                if i < equips.len() {
-                                    equips[i]["_itemId"] =
-                                        serde_json::json!(eq.item_id.unwrap_or(0));
-                                    equips[i]["_dataClass"] =
-                                        serde_json::json!(if eq.item_id.unwrap_or(0) == 0 {
-                                            ""
-                                        } else {
-                                            &eq.data_class
-                                        });
-                                }
-                            }
-                        }
+    fn apply_character(actor: &mut serde_json::Value, new: &Character) {
+        let current = Self::extract_character(new.id, actor, &NameMap::default());
+        // Without a name of its own, the actor shows the one from the game's
+        // data.
+        let has_name = actor.get("_name").is_some_and(|v| v.is_string());
+        if has_name && current.name != new.name {
+            actor["_name"] = serde_json::json!(new.name);
+        }
+        if current.level != new.level {
+            actor["_level"] = serde_json::json!(new.level);
+        }
+        if current.exp != new.exp {
+            if let Some(key) = Self::exp_key(actor) {
+                if let Some(exp) = actor.get_mut("_exp").and_then(|v| v.as_object_mut()) {
+                    exp.insert(key, serde_json::json!(new.exp));
+                }
+            }
+        }
 
-                        break;
+        for stat in &new.stats {
+            let old = current.stats.iter().find(|s| s.key == stat.key);
+            if old.is_none_or(|old| old.current == stat.current) {
+                continue;
+            }
+            match stat.key.as_str() {
+                "hp" => actor["_hp"] = sync::number(stat.current),
+                "mp" => actor["_mp"] = sync::number(stat.current),
+                "tp" => actor["_tp"] = sync::number(stat.current),
+                key => {
+                    let bonuses = actor.get_mut("_paramPlus").and_then(unwrap_array_mut);
+                    let index = PARAM_KEYS.iter().position(|k| *k == key);
+                    if let (Some(bonuses), Some(index)) = (bonuses, index) {
+                        if let Some(slot) = bonuses.get_mut(index) {
+                            *slot = sync::number(stat.current);
+                        }
                     }
                 }
             }
+        }
+
+        let Some(slots) = actor.get_mut("_equips").and_then(unwrap_array_mut) else {
+            return;
+        };
+        for ((slot, old), new) in slots.iter_mut().zip(&current.equipment).zip(&new.equipment) {
+            let item_id = new.item_id.unwrap_or(0);
+            if old.item_id.unwrap_or(0) == item_id {
+                continue;
+            }
+            // A slot nothing was ever in can be null; the game expects one of
+            // its own objects in the others.
+            if !slot.is_object() {
+                *slot = serde_json::json!({"@": "Game_Item"});
+            }
+            slot["_dataClass"] = match item_id {
+                0 => "".into(),
+                _ => new.data_class.as_str().into(),
+            };
+            slot["_itemId"] = item_id.into();
         }
     }
 }
@@ -824,6 +904,26 @@ impl EnginePlugin for RpgMakerMvPlugin {
     fn apply_debug_patch(&self, game_dir: &Path) -> Result<PatchInfo> {
         let plugins_dir = Self::plugins_dir(game_dir).ok_or("Could not find plugins directory")?;
         let plugin_path = plugins_dir.join(DEBUG_PLUGIN_FILE);
+        if plugin_path.exists() && !Self::is_debug_plugin(&plugin_path) {
+            return Err(format_err!(
+                "The game already has a {DEBUG_PLUGIN_FILE} that Prismatic didn't make"
+            ));
+        }
+
+        // The game loads the plugins in this list.
+        let list_path = Self::plugins_js_path(game_dir);
+        let list = fs::read_to_string(&list_path)
+            .map_err(|e| CoreError::io("Failed to read", &list_path, e))?;
+        let new_list = if list.contains(DEBUG_PLUGIN_NAME) {
+            list
+        } else {
+            Self::add_plugin(&list).ok_or_else(|| {
+                format_err!(
+                    "{} isn't a plugin list Prismatic knows",
+                    list_path.display()
+                )
+            })?
+        };
 
         // Write the debug plugin
         let plugin_content = r#"/*:
@@ -856,50 +956,26 @@ impl EnginePlugin for RpgMakerMvPlugin {
 })();
 "#;
 
-        fs::write(&plugin_path, plugin_content)
-            .map_err(|e| format!("Failed to write debug plugin: {e}"))?;
-
-        // Add to plugins.js
-        let plugins_js_path = plugins_dir.parent().unwrap().join("plugins.js");
-        if plugins_js_path.exists() {
-            let content = fs::read_to_string(&plugins_js_path)
-                .map_err(|e| format!("Failed to read plugins.js: {e}"))?;
-
-            if !content.contains(DEBUG_PLUGIN_NAME) {
-                // Insert before the closing bracket
-                let new_entry = DEBUG_PLUGIN_ENTRY;
-                let new_content = if content.trim().ends_with("];") {
-                    let trimmed = content.trim_end();
-                    let without_end = &trimmed[..trimmed.len() - 2];
-                    let without_end = without_end.trim_end();
-                    if without_end.ends_with('}') {
-                        format!("{without_end},\n{new_entry}\n];\n")
-                    } else {
-                        format!("{without_end}\n{new_entry}\n];\n")
-                    }
-                } else {
-                    content
-                };
-                file::replace(&plugins_js_path, new_content.as_bytes())?;
-            }
+        // The plugin before the list, as the game stops at a listed plugin
+        // that isn't there.
+        file::replace(&plugin_path, plugin_content.as_bytes())?;
+        if let Err(e) = file::replace(&list_path, new_list.as_bytes()) {
+            fs::remove_file(&plugin_path).ok();
+            return Err(e);
         }
 
-        Ok(PatchInfo {
-            engine: "rpg-maker-mv".into(),
-            game_dir: game_dir.to_string_lossy().to_string(),
-            patches: vec![PatchEntry {
-                file_path: plugin_path.to_string_lossy().to_string(),
-                action: PatchAction::Created,
-                original_hash: None,
-            }],
-            applied_at: Local::now().to_rfc3339(),
-        })
+        self.debug_patch_status(game_dir)
+            .ok_or_else(|| "Failed to add the debug plugin".into())
     }
 
     fn debug_patch_status(&self, game_dir: &Path) -> Option<PatchInfo> {
         let plugin = Self::plugins_dir(game_dir)?.join(DEBUG_PLUGIN_FILE);
-        if let Some(info) = PatchInfo::from_created_files("rpg-maker-mv", game_dir, &[plugin]) {
-            return Some(info);
+        if Self::is_debug_plugin(&plugin) {
+            return PatchInfo::from_created_files("rpg-maker-mv", game_dir, &[plugin]);
+        }
+        // A plugin of that name from someone else.
+        if plugin.exists() {
+            return None;
         }
         // The plugin file is gone but plugins.js still loads it: reverting
         // cleans that up.
@@ -913,39 +989,31 @@ impl EnginePlugin for RpgMakerMvPlugin {
         })
     }
 
-    fn revert_debug_patch(&self, game_dir: &Path, patch: &PatchInfo) -> Result<()> {
-        for entry in &patch.patches {
-            match &entry.action {
-                PatchAction::Created => {
-                    let path = Path::new(&entry.file_path);
-                    if path.exists() {
-                        fs::remove_file(path)
-                            .map_err(|e| format!("Failed to remove {}: {e}", entry.file_path))?;
-                    }
+    fn revert_debug_patch(&self, game_dir: &Path, _patch: &PatchInfo) -> Result<()> {
+        // First the list, then the plugin: the game stops at a listed plugin
+        // that isn't there.
+        let list_path = Self::plugins_js_path(game_dir);
+        if list_path.exists() {
+            let list = fs::read_to_string(&list_path)
+                .map_err(|e| CoreError::io("Failed to read", &list_path, e))?;
+            if list.contains(DEBUG_PLUGIN_NAME) {
+                let new_list = Self::remove_plugin(&list);
+                if new_list.contains(DEBUG_PLUGIN_NAME) {
+                    return Err(format_err!(
+                        "Couldn't find where {} lists {DEBUG_PLUGIN_NAME}. \
+                         Turn the plugin off in it by hand",
+                        list_path.display()
+                    ));
                 }
-                PatchAction::Modified { original } => {
-                    fs::write(&entry.file_path, original)
-                        .map_err(|e| format!("Failed to restore {}: {e}", entry.file_path))?;
-                }
+                file::replace(&list_path, new_list.as_bytes())?;
             }
         }
-
-        // Remove from plugins.js
-        let plugins_js_path = Self::plugins_js_path(game_dir);
-        if plugins_js_path.exists() {
-            let content = fs::read_to_string(&plugins_js_path)
-                .map_err(|e| format!("Failed to read plugins.js: {e}"))?;
-            if content.contains(DEBUG_PLUGIN_NAME) {
-                // apply_debug_patch writes ",\n{entry}"; also handle hand-edited forms.
-                let new_content = content
-                    .replace(&format!(",\n{DEBUG_PLUGIN_ENTRY}"), "")
-                    .replace(&format!(",{DEBUG_PLUGIN_ENTRY}"), "")
-                    .replace(&format!("{DEBUG_PLUGIN_ENTRY},"), "")
-                    .replace(DEBUG_PLUGIN_ENTRY, "");
-                file::replace(&plugins_js_path, new_content.as_bytes())?;
+        if let Some(plugin) = Self::plugins_dir(game_dir).map(|d| d.join(DEBUG_PLUGIN_FILE)) {
+            if Self::is_debug_plugin(&plugin) {
+                fs::remove_file(&plugin)
+                    .map_err(|e| CoreError::io("Failed to remove", &plugin, e))?;
             }
         }
-
         Ok(())
     }
 }
@@ -1139,5 +1207,175 @@ mod tests {
         let names: Vec<&str> = saves.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["file1"]);
         fs::remove_dir_all(&game).ok();
+    }
+
+    /// Values as real saves have them that the sections show differently.
+    fn unusual_save() -> serde_json::Value {
+        serde_json::json!({
+            "party": {
+                "_gold": 5,
+                "_items": {"1": 2, "3": 0, "7": -1, "9": 1.5, "@c": 11},
+                "_weapons": {"@c": 12},
+                "_armors": {"2": 1, "@c": 13}
+            },
+            "actors": {"_data": {"@c": 2, "@a": [null, {
+                "_actorId": 1, "_classId": 2, "_level": 7,
+                "_exp": {"1": 10, "2": 300, "@c": 14},
+                "_hp": 90.0, "_mp": null, "_tp": 12.5,
+                "_paramPlus": {"@c": 15, "@a": [0, 1.0, null]},
+                "_equips": {"@c": 16, "@a": [
+                    {"@": "Game_Item", "_dataClass": "weapon", "_itemId": 0},
+                    null,
+                    {"@": "Game_Item", "_dataClass": "armor", "_itemId": 4},
+                    5
+                ]}
+            }]}},
+            "variables": {"_data": {"@a": [null, 1.0, [1, 2]]}},
+            "switches": {"_data": {"@a": [null, null, true]}}
+        })
+    }
+
+    #[test]
+    fn unedited_values_are_not_rewritten() {
+        let mut data = data_from(unusual_save());
+        RpgMakerMvPlugin.sections_to_raw(&mut data);
+        assert_eq!(data.raw.to_string(), unusual_save().to_string());
+    }
+
+    #[test]
+    fn edits_change_only_their_own_value() {
+        let mut data = data_from(unusual_save());
+        let hero = &mut data.party.as_mut().unwrap()[0];
+        assert_eq!(hero.exp, 300, "of the current class");
+        hero.exp = 400;
+        hero.stats[2].current = 20.0;
+        hero.equipment[0].item_id = Some(3);
+        hero.equipment[1].item_id = Some(6);
+        hero.equipment[2].item_id = None;
+        let inventory = data.inventory.as_mut().unwrap();
+        inventory.items[0].quantity = 9;
+        inventory.armors[0].quantity = 0;
+        data.switches.as_mut().unwrap()[0].value = false;
+        RpgMakerMvPlugin.sections_to_raw(&mut data);
+
+        let mut expected = unusual_save();
+        let actor = &mut expected["actors"]["_data"]["@a"][1];
+        actor["_exp"]["2"] = 400.into();
+        actor["_tp"] = 20.into();
+        let slots = &mut actor["_equips"]["@a"];
+        slots[0]["_itemId"] = 3.into();
+        slots[1] = serde_json::json!({"@": "Game_Item", "_dataClass": "armor", "_itemId": 6});
+        slots[2]["_dataClass"] = "".into();
+        slots[2]["_itemId"] = 0.into();
+        expected["party"]["_items"]["1"] = 9.into();
+        expected["party"]["_armors"] = serde_json::json!({"@c": 13});
+        expected["switches"]["_data"]["@a"][2] = false.into();
+        assert_eq!(data.raw.to_string(), expected.to_string());
+    }
+
+    #[test]
+    fn unpacking_stops_at_the_limit() {
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(9));
+        encoder.write_all(&[b' '; 10_000]).unwrap();
+        let zlib = encoder.finish().unwrap();
+        assert!(zlib.len() < 100);
+        assert_eq!(
+            RpgMakerMvPlugin::inflate(&zlib, 10_000).unwrap().len(),
+            10_000
+        );
+        assert!(RpgMakerMvPlugin::inflate(&zlib, 9_999).is_err());
+    }
+
+    #[test]
+    fn the_plugin_list_comes_back_as_it_was() {
+        for list in [
+            "var $plugins =\n[\n{\"name\":\"A\"}\n];\n",
+            "var $plugins =\r\n[\r\n{\"name\":\"A\"},\r\n];",
+            "var $plugins = [\n];\n",
+            "var $plugins = [{\"name\":\"A\"}]",
+        ] {
+            let added = RpgMakerMvPlugin::add_plugin(list).unwrap();
+            assert!(added.contains(DEBUG_PLUGIN_ENTRY), "{added}");
+            assert_eq!(RpgMakerMvPlugin::remove_plugin(&added), list);
+        }
+        assert!(RpgMakerMvPlugin::add_plugin("something else").is_none());
+
+        let resaved = "[\n{\"name\":\"A\"},\n{\"name\":\"SaveEditorDebug\",\"status\":false}\n];";
+        assert_eq!(
+            RpgMakerMvPlugin::remove_plugin(resaved),
+            "[\n{\"name\":\"A\"},\n];"
+        );
+    }
+
+    #[test]
+    fn a_failed_revert_keeps_the_plugin() {
+        let game = temp_dir("debug_order");
+        let js = game.join("js");
+        fs::create_dir_all(js.join("plugins")).unwrap();
+        fs::write(js.join("plugins.js"), "var $plugins = [\n];\n").unwrap();
+        let plugin = RpgMakerMvPlugin;
+        let status = plugin.apply_debug_patch(&game).unwrap();
+
+        // An entry in a form that can't be taken out.
+        let odd = "var $plugins = [{ name: 'SaveEditorDebug' }];";
+        fs::write(js.join("plugins.js"), odd).unwrap();
+        assert!(plugin.revert_debug_patch(&game, &status).is_err());
+        assert!(js.join("plugins").join(DEBUG_PLUGIN_FILE).exists());
+        fs::remove_dir_all(&game).ok();
+    }
+
+    #[test]
+    fn a_plugin_of_the_same_name_is_left_alone() {
+        let game = temp_dir("debug_foreign");
+        let js = game.join("js");
+        fs::create_dir_all(js.join("plugins")).unwrap();
+        fs::write(js.join("plugins.js"), "var $plugins = [\n];\n").unwrap();
+        let file = js.join("plugins").join(DEBUG_PLUGIN_FILE);
+        fs::write(&file, "// from the game").unwrap();
+        let plugin = RpgMakerMvPlugin;
+        assert!(plugin.apply_debug_patch(&game).is_err());
+        assert!(plugin.debug_patch_status(&game).is_none());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "// from the game");
+        fs::remove_dir_all(&game).ok();
+    }
+
+    /// Unedited, each save in the folder PRISMATIC_REAL_SAVES has to keep the
+    /// same data; after an edit only the edited value may differ.
+    #[test]
+    #[ignore = "needs a folder with real saves"]
+    fn real_saves_survive() {
+        let root = std::env::var("PRISMATIC_REAL_SAVES").expect("PRISMATIC_REAL_SAVES");
+        let dir = temp_dir("real");
+        let plugin = RpgMakerMvPlugin;
+        // As text, which also shows the order of keys.
+        let text = |json: &serde_json::Value| json.to_string();
+        let mut count = 0;
+        for kind in ["rpgsave", "rmmzsave"] {
+            let path = dir.join(format!("file1.{kind}"));
+            for folder in fs::read_dir(Path::new(&root).join(kind)).unwrap() {
+                for file in fs::read_dir(folder.unwrap().path()).unwrap() {
+                    let file = file.unwrap().path();
+                    fs::copy(&file, &path).unwrap();
+                    let mut data = plugin.parse_save(&path, &dir).unwrap();
+                    let original = data.raw.clone();
+                    plugin.write_save(&path, &data).unwrap();
+                    let written = plugin.parse_save(&path, &dir).unwrap();
+                    assert!(text(&written.raw) == text(&original));
+                    if let Some(currency) = &mut data.currency {
+                        currency.amount += 1;
+                        let amount = currency.amount;
+                        plugin.write_save(&path, &data).unwrap();
+                        let written = plugin.parse_save(&path, &dir).unwrap();
+                        let mut expected = original;
+                        expected["party"]["_gold"] = amount.into();
+                        assert!(text(&written.raw) == text(&expected));
+                    }
+                    count += 1;
+                }
+            }
+        }
+        fs::remove_dir_all(&dir).ok();
+        println!("{count} saves");
+        assert!(count > 0);
     }
 }

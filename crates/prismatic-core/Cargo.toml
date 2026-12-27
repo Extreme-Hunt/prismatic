@@ -21,3 +21,5 @@ uesave = "0.7"
 rusqlite = { version = "0.44", features = ["bundled", "backup", "serialize"] }
 quick-xml = { version = "0.43", features = ["serialize"] }
 dirs = "7"
+# Shift_JIS text in Wolf RPG Editor saves.
+encoding_rs = "0.8"
