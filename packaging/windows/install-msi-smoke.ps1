@@ -7,8 +7,9 @@
   Install, run, update and uninstall an MSI, for one user and over a stand-in for 1.0.0.
 
 .DESCRIPTION
-  1. Per user: installs with the updater's arguments, runs the installed exe with --version, updates
-     it the same way (one product stays registered, the app is started again) and uninstalls.
+  1. Per user: installs with the updater's arguments, runs the installed exe with --version, fails an
+     update on purpose (the old version stays), updates it the same way (one product stays
+     registered, the app is started again) and uninstalls.
   2. Per machine: x64 over the 1.0.0 MSI (test-v1.wxs, per machine), where a per-user install is
      refused and one with ALLUSERS=1 replaces 1.0.0 in the same folder; the others afresh. Then
      uninstalls.
@@ -75,6 +76,24 @@ function Get-InstalledVersions {
 function Assert-Log([string] $What, [string] $Pattern, [string] $Message) {
   if (-not (Select-String -LiteralPath (Join-Path $work "$What.log") -Pattern $Pattern -Quiet)) { throw $Message }
 }
+# A copy of an MSI that fails at the end of the installation: custom action type 19 is an error.
+function New-FailingMsi([string] $Source, [string] $Destination) {
+  Copy-Item -LiteralPath $Source -Destination $Destination
+  $installer = New-Object -ComObject WindowsInstaller.Installer
+  $database = $installer.OpenDatabase($Destination, 1)
+  foreach ($sql in
+    'INSERT INTO `CustomAction` (`Action`, `Type`, `Target`) VALUES (''SmokeFail'', 19, ''Failed on purpose.'')',
+    'INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES (''SmokeFail'', 6599)') {
+    $view = $database.OpenView($sql)
+    [void]$view.Execute()
+    [void]$view.Close()
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+  }
+  [void]$database.Commit()
+  # msiexec can't open the file while the database is.
+  [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
+  [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+}
 # Runs --version and checks how the app says it was installed.
 function Assert-Runs([string] $Exe, [string] $Installed) {
   $out = Join-Path $work 'stdout.txt'
@@ -95,6 +114,13 @@ try {
   Assert-Runs (Get-Item (Join-Path $work 'portable\*\prismatic.exe')).FullName 'standalone exe'
   Assert-Runs (Join-Path $userDir 'prismatic.exe') 'installed with the MSI for one user'
   if (Test-Path $machineKey) { throw 'A per-user install must not register under HKLM (the app would take itself for per-machine).' }
+  $failing = Join-Path $work 'failing.msi'
+  New-FailingMsi $UpdateMsi $failing
+  Invoke-Msiexec 'failed-update' "/i `"$failing`" $perUser" 1603
+  Assert-Log 'failed-update' 'Doing action: RemoveExistingProducts' 'The failing update never got to replacing the old version.'
+  Assert-Log 'failed-update' 'Failed on purpose' 'The update failed for another reason than the one planned.'
+  Assert-Runs (Join-Path $userDir 'prismatic.exe') 'installed with the MSI for one user'
+  if (@(Get-InstalledVersions).Count -ne 1) { throw 'Expected the old version to stay registered after a failed update.' }
   Invoke-Msiexec 'update' "/i `"$UpdateMsi`" $perUser"
   Assert-Runs (Join-Path $userDir 'prismatic.exe') 'installed with the MSI for one user'
   if (@(Get-InstalledVersions).Count -ne 1) { throw 'Expected one registered product after the update.' }

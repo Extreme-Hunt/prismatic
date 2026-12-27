@@ -36,8 +36,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 egui-phosphor = "0.15.0"
 rfd = "0.18.0"
 directories = "6.0.0"
-# Updater: HTTPS with rustls (no OpenSSL), the same minisign verifier as the
-# 1.0.0 updater, and in-place replacement of the standalone exe.
+# Updater: HTTPS with rustls (no OpenSSL) and the same minisign verifier as the
+# 1.0.0 updater.
 ureq = "3.6"
 minisign-verify = "=0.2.5"
 semver = "1"
@@ -48,7 +48,6 @@ thiserror.workspace = true
 fontique = { version = "0.14", default-features = false, features = ["system", "fontconfig-dlopen"] }
 
 [target.'cfg(windows)'.dependencies]
-self-replace = "1.5"
 windows-sys = { version = "0.101", features = [
     "Win32_System_Registry",
     "Win32_UI_Shell",

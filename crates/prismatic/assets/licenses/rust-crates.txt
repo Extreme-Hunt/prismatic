@@ -5914,14 +5914,12 @@ rustix
 rustls
 scoped-tls
 scopeguard
-self-replace
 signal-hook-registry
 simplecss
 smallvec
 smol_str
 stable_deref_trait
 svgtypes
-tempfile
 unicase
 unicode-properties
 unicode-segmentation

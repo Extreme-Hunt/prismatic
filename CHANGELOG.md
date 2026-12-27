@@ -97,6 +97,11 @@ From 2.0.0 on, Prismatic checks for updates on its own.
 - The update behaviour setting was stored but never used.
 - A failed update check was reported as "You're on the latest version".
 
+- An update that failed could leave no Prismatic installed; now the old version
+  stays. Unsaved edits are asked about right before an update restarts the app,
+  a download that stops receiving data reports an error, and an update is
+  accepted only if it was signed as that version for your system.
+
 ### Removed
 
 - The Windows `setup.exe`; use the MSI or the standalone exe.
