@@ -810,7 +810,8 @@ pub fn ui(
     if let Some((ptr, text)) = commit {
         state.editing = None;
         state.focus_tree = true;
-        let new = rawtree::parse_edit(&text);
+        let old = doc.get(&ptr).unwrap_or(&Value::Null);
+        let new = rawtree::edited(old, &text);
         if let Some(c) = doc.command(&ptr, new, &edit_label(doc, &ptr)) {
             out.edits.push(c);
         }

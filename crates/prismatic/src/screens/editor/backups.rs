@@ -126,7 +126,7 @@ impl Backups {
         self.compared = Some(doc.revision());
         let paths: Vec<String> = self.entries().iter().map(|b| b.path.clone()).collect();
         let (plugin, dir) = (Arc::clone(plugin), game_dir.to_path_buf());
-        let open = doc.data().clone();
+        let open = doc.save_data();
         self.comparing = Some(tasks::spawn(ctx, "compare-backups", move |cx| {
             for path in paths {
                 if cx.is_cancelled() {

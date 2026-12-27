@@ -123,11 +123,14 @@ pub fn browse_dir(dir: &Path, extensions: &[String]) -> Result<Vec<SaveDirEntry>
 }
 
 /// Count matching files below each subfolder of `dir`, calling `progress`
-/// after each one. Counts are cached in `cache` per folder.
+/// after each one. Counts are cached in `cache` per folder. Links to folders
+/// aren't followed: they can lead back up, or out to the whole disk (`z:` in
+/// a Wine prefix). Stops early once `cancelled` returns true.
 pub fn deep_scan(
     dir: &Path,
     extensions: &[String],
     cache: &ScanCache,
+    cancelled: &dyn Fn() -> bool,
     mut progress: impl FnMut(ScanProgress),
 ) -> Result<()> {
     if !dir.is_dir() {
@@ -140,14 +143,18 @@ pub fn deep_scan(
     let subdirs: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| CoreError::io("Failed to read", dir, e))?
         .flatten()
+        .filter(is_real_dir)
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
         .collect();
 
     let ext_key = extension_key(extensions);
     let total = subdirs.len();
     for (i, subdir) in subdirs.iter().enumerate() {
-        let file_count = count_files_recursive_cached(subdir, extensions, &ext_key, cache);
+        let Some(file_count) =
+            count_files_recursive_cached(subdir, extensions, &ext_key, cache, cancelled)
+        else {
+            return Ok(());
+        };
         progress(ScanProgress {
             path: subdir.to_string_lossy().to_string(),
             file_count,
@@ -168,16 +175,26 @@ fn dir_modified(dir: &Path) -> Option<SystemTime> {
     std::fs::metadata(dir).and_then(|m| m.modified()).ok()
 }
 
+/// A folder itself, not a link to one (`file_type` doesn't follow links).
+fn is_real_dir(entry: &std::fs::DirEntry) -> bool {
+    entry.file_type().is_ok_and(|t| t.is_dir())
+}
+
+/// `None` once cancelled.
 fn count_files_recursive_cached(
     dir: &Path,
     extensions: &[String],
     ext_key: &str,
     cache: &ScanCache,
-) -> usize {
+    cancelled: &dyn Fn() -> bool,
+) -> Option<usize> {
+    if cancelled() {
+        return None;
+    }
     let key = (dir.to_path_buf(), ext_key.to_string());
     if let Some(modified) = dir_modified(dir) {
         if let Some(count) = cache.get(&key, modified) {
-            return count;
+            return Some(count);
         }
     }
 
@@ -185,8 +202,9 @@ fn count_files_recursive_cached(
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
-                count += count_files_recursive_cached(&path, extensions, ext_key, cache);
+            if is_real_dir(&entry) {
+                count +=
+                    count_files_recursive_cached(&path, extensions, ext_key, cache, cancelled)?;
             } else if has_any_extension(&path, extensions) {
                 count += 1;
             }
@@ -196,7 +214,7 @@ fn count_files_recursive_cached(
     if let Some(modified) = dir_modified(dir) {
         cache.insert(key, count, modified);
     }
-    count
+    Some(count)
 }
 
 /// Count matching files in a directory's immediate children only.
@@ -233,6 +251,10 @@ mod tests {
         dir
     }
 
+    fn never() -> bool {
+        false
+    }
+
     fn exts() -> Vec<String> {
         vec!["rpgsave".into(), "rmmzsave".into()]
     }
@@ -260,7 +282,7 @@ mod tests {
         let dir = temp_tree("scan");
         let cache = ScanCache::new();
         let mut reports = Vec::new();
-        deep_scan(&dir, &exts(), &cache, |p| reports.push(p)).unwrap();
+        deep_scan(&dir, &exts(), &cache, &never, |p| reports.push(p)).unwrap();
         reports.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(reports.len(), 2);
         assert_eq!(reports[0].file_count, 3);
@@ -270,9 +292,65 @@ mod tests {
 
         // A second scan gives the same answer from the cache.
         let mut again = Vec::new();
-        deep_scan(&dir, &exts(), &cache, |p| again.push(p.file_count)).unwrap();
+        deep_scan(&dir, &exts(), &cache, &never, |p| again.push(p.file_count)).unwrap();
         again.sort();
         assert_eq!(again, [0, 3]);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_cancelled_scan_stops_and_caches_nothing() {
+        let dir = temp_tree("cancel");
+        let cache = ScanCache::new();
+        let calls = std::cell::Cell::new(0);
+        // Cancelled inside the first folder that has subfolders or after it.
+        let cancelled = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 1
+        };
+        let mut reports = 0;
+        deep_scan(&dir, &exts(), &cache, &cancelled, |_| reports += 1).unwrap();
+        assert!(reports < 2, "{reports} folders reported");
+        assert!(!cache
+            .entries
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|(d, _)| *d == dir.join("a")));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Make `link` lead to the folder `to`.
+    fn link_dir(to: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, link).unwrap();
+        // A junction: symbolic links need extra rights on Windows.
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(to)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+
+    #[test]
+    fn deep_scan_does_not_follow_links() {
+        let dir = temp_tree("links").canonicalize().unwrap();
+        // canonicalize gives a \\?\ path, which mklink can't use.
+        let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
+        link_dir(&dir, &dir.join("a").join("loop"));
+        let mut counts = Vec::new();
+        deep_scan(&dir, &exts(), &ScanCache::new(), &never, |p| {
+            counts.push(p.file_count)
+        })
+        .unwrap();
+        counts.sort();
+        assert_eq!(counts, [0, 3]);
+        #[cfg(windows)]
+        fs::remove_dir(dir.join("a").join("loop")).unwrap();
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -281,7 +359,7 @@ mod tests {
         let dir = temp_tree("channel");
         let cache = ScanCache::new();
         let (tx, rx) = std::sync::mpsc::channel();
-        deep_scan(&dir, &exts(), &cache, |p| tx.send(p).unwrap()).unwrap();
+        deep_scan(&dir, &exts(), &cache, &never, |p| tx.send(p).unwrap()).unwrap();
         drop(tx);
         assert_eq!(rx.iter().count(), 2);
         fs::remove_dir_all(&dir).ok();

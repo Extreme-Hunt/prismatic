@@ -1,6 +1,8 @@
+use crate::engines::sqlite::{self, SqlitePlugin};
 use crate::error::{CoreError, Result};
 use crate::file;
 use chrono::Local;
+use rusqlite::{backup::Backup, Connection, ErrorCode};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,10 +12,29 @@ const MAX_BACKUPS: usize = 10;
 pub struct BackupManager;
 
 impl BackupManager {
+    /// Copy the save to `save_backups` and delete the oldest copies past the
+    /// limit.
     pub fn create_backup(save_path: &Path) -> Result<PathBuf> {
+        let backup = Self::copy_save(save_path, SqlitePlugin::is_sqlite_file(save_path))?;
+        Self::prune_after(save_path, &backup)?;
+        Ok(backup)
+    }
+
+    /// The same for a database this process has open. It never opens the file
+    /// itself: on Unix, closing it would drop SQLite's locks.
+    pub(crate) fn create_database_backup(db: &Path) -> Result<PathBuf> {
+        let backup = Self::copy_save(db, true)?;
+        Self::prune_after(db, &backup)?;
+        Ok(backup)
+    }
+
+    fn copy_save(save_path: &Path, is_database: bool) -> Result<PathBuf> {
         if !save_path.exists() {
             return Err("Save file does not exist".into());
         }
+        // The write would be refused after this, so don't leave a copy for
+        // every try.
+        file::check_writable(save_path)?;
 
         let backup_dir = Self::backup_dir_for(save_path)?;
         fs::create_dir_all(&backup_dir).map_err(|e| format!("Failed to create backup dir: {e}"))?;
@@ -31,22 +52,29 @@ impl BackupManager {
             n += 1;
         }
 
-        fs::copy(save_path, &backup_path).map_err(|e| {
-            // An incomplete copy must not be offered as a backup.
-            fs::remove_file(&backup_path).ok();
-            format!("Failed to create backup: {e}")
-        })?;
-        // Some platforms copy the source's modification time; backups are
-        // listed and pruned by it, so stamp the backup with the time it was taken.
-        fs::File::options()
-            .write(true)
-            .open(&backup_path)
-            .and_then(|f| f.set_modified(std::time::SystemTime::now()))
-            .map_err(|e| format!("Failed to timestamp backup: {e}"))?;
-
-        Self::prune_old_backups(&backup_dir, &file_name)?;
-
+        let bytes = if is_database {
+            database_bytes(save_path)?
+        } else {
+            fs::read(save_path).map_err(|e| CoreError::io("Failed to read", save_path, e))?
+        };
+        // Written in one step: an incomplete copy must not be offered as a
+        // backup, even when the app is stopped halfway.
+        file::replace(&backup_path, &bytes)?;
+        // Keep a private save's backup private.
+        let permissions = fs::metadata(save_path).map(|m| m.permissions());
+        permissions
+            .and_then(|p| fs::set_permissions(&backup_path, p))
+            .map_err(|e| CoreError::io("Failed to protect backup", &backup_path, e))?;
         Ok(backup_path)
+    }
+
+    fn prune_after(save_path: &Path, newest: &Path) -> Result<()> {
+        let backup_dir = Self::backup_dir_for(save_path)?;
+        let file_name = save_path
+            .file_name()
+            .ok_or("Invalid file name")?
+            .to_string_lossy();
+        Self::prune_old_backups(&backup_dir, &file_name, Some(newest))
     }
 
     pub fn list_backups(save_path: &Path) -> Result<Vec<BackupEntry>> {
@@ -88,14 +116,27 @@ impl BackupManager {
         Ok(entries)
     }
 
+    /// Back up the save as it is now, then put the backup in its place.
     pub fn restore_backup(backup_path: &Path, save_path: &Path) -> Result<()> {
-        // Read first: backing up the current file can prune the oldest backup.
-        let backup = fs::read(backup_path)
-            .map_err(|e| CoreError::io("Failed to read backup", backup_path, e))?;
-        if save_path.exists() {
-            Self::create_backup(save_path)?;
+        let is_database =
+            SqlitePlugin::is_sqlite_file(backup_path) && SqlitePlugin::is_sqlite_file(save_path);
+        // Prune last: the backup to restore may be the oldest one.
+        let before = if save_path.exists() {
+            Some(Self::copy_save(save_path, is_database)?)
+        } else {
+            None
+        };
+        if is_database {
+            restore_database(backup_path, save_path)?;
+        } else {
+            let backup = fs::read(backup_path)
+                .map_err(|e| CoreError::io("Failed to read backup", backup_path, e))?;
+            file::replace(save_path, &backup)?;
         }
-        file::replace(save_path, &backup)
+        match before {
+            Some(before) => Self::prune_after(save_path, &before),
+            None => Ok(()),
+        }
     }
 
     fn backup_dir_for(save_path: &Path) -> Result<PathBuf> {
@@ -103,11 +144,13 @@ impl BackupManager {
         Ok(parent.join("save_backups"))
     }
 
-    fn prune_old_backups(backup_dir: &Path, file_name: &str) -> Result<()> {
+    /// `newest` was made just now and is kept whatever the clock says.
+    fn prune_old_backups(backup_dir: &Path, file_name: &str, newest: Option<&Path>) -> Result<()> {
         let mut backups: Vec<_> = fs::read_dir(backup_dir)
             .map_err(|e| format!("Failed to read backup dir: {e}"))?
             .filter_map(|e| e.ok())
             .filter(|e| is_backup_of(&e.file_name().to_string_lossy(), file_name))
+            .filter(|e| newest != Some(e.path().as_path()))
             .collect();
 
         backups.sort_by(|a, b| {
@@ -116,12 +159,81 @@ impl BackupManager {
             mb.cmp(&ma)
         });
 
-        for old in backups.into_iter().skip(MAX_BACKUPS) {
+        let keep = MAX_BACKUPS - usize::from(newest.is_some());
+        for old in backups.into_iter().skip(keep) {
             let _ = fs::remove_file(old.path());
         }
 
         Ok(())
     }
+}
+
+/// The whole database as one file's bytes, with the changes that are still in
+/// its `-wal` file.
+fn database_bytes(path: &Path) -> Result<Vec<u8>> {
+    let read = || -> rusqlite::Result<Vec<u8>> {
+        Ok(sqlite::open_existing(path)?.serialize("main")?.to_vec())
+    };
+    match read() {
+        Ok(bytes) => Ok(bytes),
+        // Too damaged for SQLite, but still worth a copy before it changes.
+        Err(e) if is_damaged(&e) => {
+            fs::read(path).map_err(|e| CoreError::io("Failed to read", path, e))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Copy a database over another through SQLite: a `-wal` file left next to
+/// the save would otherwise bring the replaced contents back, and the game
+/// may have the save open.
+fn restore_database(from: &Path, to: &Path) -> Result<()> {
+    let source = sqlite::open_existing(from)?;
+    // A damaged backup must not replace anything.
+    source.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()))?;
+    let copy = || -> rusqlite::Result<()> {
+        let mut target = sqlite::open_existing(to)?;
+        copy_database(&source, &mut target)
+    };
+    match copy() {
+        Err(e) if is_damaged(&e) => {
+            // The save itself is unreadable, so nothing in its journals counts.
+            drop(source);
+            let backup = database_bytes(from)?;
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let mut name = to.as_os_str().to_owned();
+                name.push(suffix);
+                match fs::remove_file(&name) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(CoreError::io("Failed to delete", PathBuf::from(name), e))
+                    }
+                    _ => {}
+                }
+            }
+            file::replace(to, &backup)
+        }
+        result => Ok(result?),
+    }
+}
+
+fn copy_database(source: &Connection, target: &mut Connection) -> rusqlite::Result<()> {
+    use rusqlite::backup::StepResult;
+    let backup = Backup::new(source, target)?;
+    match backup.step(-1)? {
+        StepResult::Done => Ok(()),
+        // Locked for longer than the connections' timeout.
+        _ => Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("the database is in use by another program".into()),
+        )),
+    }
+}
+
+fn is_damaged(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
 }
 
 /// Whether `name` is a backup of the save called `file_name`: exactly
@@ -382,7 +494,8 @@ mod tests {
         }
 
         // The test module is inside backup.rs so it can call the private method directly.
-        BackupManager::prune_old_backups(&backup_dir, "save.dat").expect("prune should succeed");
+        BackupManager::prune_old_backups(&backup_dir, "save.dat", None)
+            .expect("prune should succeed");
 
         let remaining: Vec<_> = fs::read_dir(&backup_dir)
             .unwrap()
@@ -416,7 +529,8 @@ mod tests {
             fs::write(&path, b"x").unwrap();
         }
 
-        BackupManager::prune_old_backups(&backup_dir, "save.dat").expect("prune should succeed");
+        BackupManager::prune_old_backups(&backup_dir, "save.dat", None)
+            .expect("prune should succeed");
 
         let remaining: Vec<_> = fs::read_dir(&backup_dir)
             .unwrap()
@@ -491,6 +605,112 @@ mod tests {
         assert!(!is_backup_of("a.sav2_20240101_120000", "a.sav"));
         assert!(!is_backup_of("a.sav_2024_120000", "a.sav"));
         assert!(!is_backup_of("a.sav_20240101_120000_", "a.sav"));
+    }
+
+    #[test]
+    fn a_backup_made_with_the_clock_set_back_is_kept() {
+        let dir = make_test_dir("clock_back");
+        let save_path = dir.join("save.dat");
+        write_file(&save_path, b"now");
+        for i in 0..MAX_BACKUPS as u64 {
+            let old = BackupManager::create_backup(&save_path).unwrap();
+            filetime_set(&old, SystemTime::now() + Duration::from_secs(3600 + i));
+        }
+        let newest = BackupManager::create_backup(&save_path).unwrap();
+        assert!(newest.exists());
+        let count = BackupManager::list_backups(&save_path).unwrap().len();
+        assert_eq!(count, MAX_BACKUPS);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_read_only_save_is_refused_without_a_copy() {
+        let dir = make_test_dir("read_only");
+        let save_path = dir.join("save.dat");
+        write_file(&save_path, b"x");
+        let writable = fs::metadata(&save_path).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&save_path, read_only).unwrap();
+        let error = BackupManager::create_backup(&save_path).unwrap_err();
+        fs::set_permissions(&save_path, writable).unwrap();
+        assert!(error.to_string().contains("read-only"), "{error}");
+        assert!(BackupManager::list_backups(&save_path).unwrap().is_empty());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    fn names(db: &Path) -> Vec<String> {
+        let conn = Connection::open(db).unwrap();
+        let mut stmt = conn.prepare("SELECT name FROM t ORDER BY rowid").unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    }
+
+    /// A database whose last change is only in its `-wal` file, and the
+    /// connection that keeps it there.
+    fn wal_database(path: &Path) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA wal_autocheckpoint = 0;
+             CREATE TABLE t (name TEXT);
+             INSERT INTO t VALUES ('first');
+             PRAGMA wal_checkpoint(TRUNCATE);
+             INSERT INTO t VALUES ('second');",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn a_database_backup_has_the_changes_in_the_wal_file() {
+        let dir = make_test_dir("wal_backup");
+        let db = dir.join("save.db");
+        let game = wal_database(&db);
+        let backup = BackupManager::create_backup(&db).unwrap();
+        assert_eq!(names(&backup), ["first", "second"]);
+        drop(game);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn restoring_a_database_replaces_what_is_in_the_wal_file() {
+        let dir = make_test_dir("wal_restore");
+        let db = dir.join("save.db");
+        let game = wal_database(&db);
+        let backup = BackupManager::create_backup(&db).unwrap();
+        game.execute_batch("DELETE FROM t; INSERT INTO t VALUES ('later');")
+            .unwrap();
+        // While the game has it open.
+        BackupManager::restore_backup(&backup, &db).unwrap();
+        assert_eq!(names(&db), ["first", "second"]);
+        let seen: i64 = game
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seen, 2, "the open connection sees the restored rows");
+        drop(game);
+        assert_eq!(names(&db), ["first", "second"]);
+        // What was replaced is in the backup made first.
+        let newest = BackupManager::list_backups(&db).unwrap();
+        assert!(newest
+            .iter()
+            .any(|b| names(Path::new(&b.path)) == ["later"]));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_damaged_database_can_be_backed_up_and_restored() {
+        let dir = make_test_dir("damaged_db");
+        let db = dir.join("save.db");
+        drop(wal_database(&db));
+        let backup = BackupManager::create_backup(&db).unwrap();
+        let mut bytes = fs::read(&db).unwrap();
+        bytes[16..].fill(0xff);
+        fs::write(&db, &bytes).unwrap();
+        fs::write(dir.join("save.db-wal"), b"stale").unwrap();
+        BackupManager::restore_backup(&backup, &db).unwrap();
+        assert_eq!(names(&db), ["first", "second"]);
+        fs::remove_dir_all(&dir).ok();
     }
 
     // -------------------------------------------------------------------------

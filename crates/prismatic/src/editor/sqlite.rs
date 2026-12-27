@@ -75,6 +75,20 @@ impl Pending {
         self.cells.keys().filter(|(t, _, _)| t == table).count()
     }
 
+    /// `written` is in the database now. Edits made meanwhile stay, compared
+    /// with what was written.
+    pub fn mark_saved(&mut self, written: &[CellChange]) {
+        for c in written {
+            let key = (c.table.clone(), c.rowid, c.column.clone());
+            if let Some((original, new)) = self.cells.get_mut(&key) {
+                *original = c.value.clone();
+                if new == original {
+                    self.cells.remove(&key);
+                }
+            }
+        }
+    }
+
     /// Drop the edits of rows that were deleted.
     pub fn forget_rows(&mut self, table: &str, rowids: &[i64]) {
         self.cells
@@ -114,8 +128,12 @@ pub fn edit_text(value: &Value) -> String {
 
 /// Read typed text the way SQLite stores it: whole numbers as integers,
 /// other numbers as reals, `NULL` (or nothing, for a cell that was NULL)
-/// as null, anything else as text.
+/// as null, anything else as text. Text that wasn't changed gives back the
+/// original, so leaving a cell never edits it.
 pub fn parse_cell(text: &str, original: &Value) -> Value {
+    if text == edit_text(original) {
+        return original.clone();
+    }
     let t = text.trim();
     if t.eq_ignore_ascii_case("null") || (t.is_empty() && original.is_null()) {
         return Value::Null;
@@ -193,6 +211,23 @@ mod tests {
     }
 
     #[test]
+    fn edits_made_during_a_save_stay() {
+        let mut p = Pending::default();
+        p.set("items", 1, "qty", &json!(1), json!(2));
+        p.set("items", 2, "qty", &json!(1), json!(2));
+        let written = p.changes();
+        p.set("items", 2, "qty", &json!(1), json!(1)); // taken back
+        p.set("items", 1, "qty", &json!(1), json!(5));
+        p.set("items", 3, "qty", &json!(1), json!(9));
+        p.mark_saved(&written);
+        assert_eq!(p.get("items", 1, "qty"), Some(&json!(5)));
+        assert_eq!(p.get("items", 3, "qty"), Some(&json!(9)));
+        // What was written is the value to compare with from now on.
+        p.set("items", 1, "qty", &json!(1), json!(2));
+        assert_eq!(p.len(), 1);
+    }
+
+    #[test]
     fn typed_text_follows_the_cell() {
         assert_eq!(parse_cell("42", &json!(1)), json!(42));
         assert_eq!(parse_cell("2.5", &json!(1)), json!(2.5));
@@ -206,6 +241,7 @@ mod tests {
         assert_eq!(parse_cell("", &Value::Null), Value::Null);
         assert_eq!(parse_cell("", &json!("x")), json!(""));
         assert_eq!(parse_cell("7", &Value::Null), json!(7));
+        assert_eq!(parse_cell("null", &json!("null")), json!("null"));
         assert_eq!(cell_text(&Value::Null), "NULL");
         assert_eq!(edit_text(&Value::Null), "");
         assert_eq!(cell_text(&json!("hi")), "hi");

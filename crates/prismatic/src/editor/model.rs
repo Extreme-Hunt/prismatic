@@ -4,10 +4,11 @@
 //!
 //! # Model
 //!
-//! - The loaded [`SaveData`] is held as one JSON tree (`/raw/...`,
+//! - The loaded [`SaveData`] is addressed as one JSON tree (`/raw/...`,
 //!   `/currency/amount`, `/party/0/level`, `/inventory/items/3/quantity`,
-//!   ...). That tree is the single source of truth; a typed copy is kept
-//!   for drawing.
+//!   ...). The sections are kept twice, as JSON for editing and typed for
+//!   drawing. `raw` is kept once and edited in place: it can be megabytes,
+//!   and converting it for every edit would freeze the window.
 //! - Every edit is an [`EditCommand`]: a JSON pointer into the tree, the
 //!   old and the new value, and a label for people. Commands are grouped
 //!   into undo steps ([`Document::apply`] makes a step of one,
@@ -26,9 +27,11 @@
 //!   address: [`Document::pointer_for`] finds an entry by its id, never by
 //!   its position in a filtered view.
 
-use prismatic_core::engines::types::{NameMap, SaveData, WriteScope};
+use prismatic_core::engines::types::{NameMap, SaveData, Variable, WriteScope};
 use prismatic_core::engines::EnginePlugin;
+use serde::Deserialize;
 use serde_json::Value;
+use std::cell::OnceCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -159,18 +162,52 @@ pub struct Sync {
     pub names: Arc<NameMap>,
 }
 
+/// The save as it was at one moment. Taking one is cheap; the document only
+/// copies its data when it is edited while a snapshot still shares it.
+#[derive(Debug)]
+pub struct Snapshot {
+    data: Arc<SaveData>,
+    /// The sections as JSON; `raw` is null here.
+    sections: Arc<Value>,
+}
+
+impl Snapshot {
+    pub fn data(&self) -> &SaveData {
+        &self.data
+    }
+
+    /// A copy that shares nothing, so the next edit doesn't have to make one.
+    /// Slow for a big save: for the task that writes it.
+    pub fn detach(self) -> Self {
+        Self {
+            data: Arc::new(SaveData::clone(&self.data)),
+            sections: self.sections,
+        }
+    }
+
+    fn get(&self, pointer: &str) -> Option<&Value> {
+        value_at(&self.data, &self.sections, pointer)
+    }
+}
+
 pub struct Document {
-    original: Value,
-    current: Value,
-    data: SaveData,
-    /// `raw` as last read from or written to disk, for "what changed on
-    /// disk" after a reload.
-    disk_raw: Value,
+    /// The save as loaded (or last saved).
+    original: Snapshot,
+    /// The save as it is now: `raw`, and the sections typed.
+    data: Arc<SaveData>,
+    /// The sections as it is now, as JSON; `raw` is null here.
+    sections: Arc<Value>,
+    /// The save as last read from or written to disk, for "what changed on
+    /// disk" after a reload. Only its `raw` counts.
+    disk: Arc<SaveData>,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
     depth: usize,
+    /// Every pointer in `labels`, in the order they were first edited.
     touched: Vec<String>,
     labels: HashMap<String, String>,
+    /// The pending changes of this revision, once asked for.
+    pending: OnceCell<Vec<PendingChange>>,
     scope: WriteScope,
     sync: Option<Sync>,
     revision: u64,
@@ -181,30 +218,37 @@ impl Document {
     /// scope applies and sections and raw are kept in step; without it,
     /// everything is editable and nothing is synced (tests).
     pub fn new(data: SaveData, sync: Option<Sync>, depth: usize) -> Self {
-        let disk_raw = data.raw.clone();
         let scope = sync
             .as_ref()
             .map(|s| s.plugin.write_scope())
             .unwrap_or(WriteScope::BOTH);
         let mut data = data;
+        let mut disk = None;
         if let Some(s) = &sync {
             if scope == WriteScope::BOTH {
                 // Start from raw as the engine would write it, so the first
                 // section edit doesn't bring unrelated raw differences.
+                let read = data.clone();
                 s.plugin.sections_to_raw(&mut data);
+                disk = (read.raw != data.raw).then(|| Arc::new(read));
             }
         }
-        let current = serde_json::to_value(&data).unwrap_or(Value::Null);
+        let sections = Arc::new(sections_of(&mut data, Value::Null));
+        let original = Snapshot {
+            data: Arc::new(data.clone()),
+            sections: Arc::clone(&sections),
+        };
         Self {
-            original: current.clone(),
-            current,
-            data,
-            disk_raw,
+            disk: disk.unwrap_or_else(|| Arc::clone(&original.data)),
+            original,
+            data: Arc::new(data),
+            sections,
             undo: VecDeque::new(),
             redo: Vec::new(),
             depth: depth.max(1),
             touched: Vec::new(),
             labels: HashMap::new(),
+            pending: OnceCell::new(),
             scope,
             sync,
             revision: 0,
@@ -216,19 +260,19 @@ impl Document {
         &self.data
     }
 
-    /// The save as it is now, as one JSON tree.
-    pub fn tree(&self) -> &Value {
-        &self.current
+    /// The sections as they are now, as JSON (`raw` is null).
+    pub fn sections(&self) -> &Value {
+        &self.sections
     }
 
-    /// The save as loaded (or last saved).
-    pub fn original_tree(&self) -> &Value {
-        &self.original
+    /// The sections as loaded (or last saved).
+    pub fn original_sections(&self) -> &Value {
+        &self.original.sections
     }
 
-    /// `raw` as last read from or written to disk.
-    pub fn disk_raw(&self) -> &Value {
-        &self.disk_raw
+    /// The save whose `raw` was last read from or written to disk.
+    pub fn disk(&self) -> Arc<SaveData> {
+        Arc::clone(&self.disk)
     }
 
     pub fn names(&self) -> Option<&NameMap> {
@@ -250,11 +294,11 @@ impl Document {
     }
 
     pub fn get(&self, pointer: &str) -> Option<&Value> {
-        self.current.pointer(pointer)
+        value_at(&self.data, &self.sections, pointer)
     }
 
     pub fn original(&self, pointer: &str) -> Option<&Value> {
-        self.original.pointer(pointer)
+        self.original.get(pointer)
     }
 
     /// True if the value at `pointer`, or anything under it, differs from
@@ -330,7 +374,7 @@ impl Document {
             if !self.is_editable(&c.pointer) {
                 return Err(EditError::ReadOnly(c.pointer.clone()));
             }
-            if self.current.pointer(&c.pointer) != c.old.as_ref() {
+            if self.get(&c.pointer) != c.old.as_ref() {
                 return Err(EditError::Stale(c.pointer.clone()));
             }
         }
@@ -339,9 +383,6 @@ impl Document {
             commands,
         };
         self.run(&step.commands)?;
-        for c in &step.commands {
-            self.touch(c);
-        }
         self.undo.push_back(step);
         self.redo.clear();
         self.trim();
@@ -351,52 +392,60 @@ impl Document {
     /// Set every command's new value, then sync and refresh the typed copy.
     /// On failure nothing changes.
     fn run(&mut self, commands: &[EditCommand]) -> Result<(), EditError> {
-        let mut done: Vec<&EditCommand> = Vec::new();
-        for c in commands {
-            if let Err(e) = set_at(&mut self.current, &c.pointer, c.new.clone()) {
-                for d in done.into_iter().rev() {
-                    let _ = set_at(&mut self.current, &d.pointer, d.old.clone());
-                }
-                return Err(e);
-            }
-            done.push(c);
-        }
-        let mut data: SaveData = match serde_json::from_value(self.current.clone()) {
-            Ok(data) => data,
-            Err(_) => {
-                for d in done.into_iter().rev() {
-                    let _ = set_at(&mut self.current, &d.pointer, d.old.clone());
-                }
-                let p = commands
-                    .first()
-                    .map(|c| c.pointer.clone())
-                    .unwrap_or_default();
-                return Err(EditError::BadValue(p));
+        let data = Arc::make_mut(&mut self.data);
+        let sections = Arc::make_mut(&mut self.sections);
+        let undo = |data: &mut SaveData, sections: &mut Value, done: &[EditCommand]| {
+            for c in done.iter().rev() {
+                let _ = put(data, sections, &c.pointer, c.old.clone());
             }
         };
-        if let (Some(sync), WriteScope::BOTH) = (&self.sync, self.scope) {
-            let sections = commands.iter().any(|c| !c.is_raw());
-            let raw = commands.iter().any(|c| c.is_raw());
-            if sections {
-                sync.plugin.sections_to_raw(&mut data);
-            }
-            if raw {
-                sync.plugin.raw_to_sections(&mut data, &sync.names);
-            }
-            if sections || raw {
-                self.current = serde_json::to_value(&data).unwrap_or(Value::Null);
+        for (i, c) in commands.iter().enumerate() {
+            if let Err(e) = put(data, sections, &c.pointer, c.new.clone()) {
+                undo(data, sections, &commands[..i]);
+                return Err(e);
             }
         }
-        self.data = data;
-        self.revision += 1;
+        let in_sections = commands.iter().find(|c| !c.is_raw());
+        let in_raw = commands.iter().any(EditCommand::is_raw);
+        if let Some(first) = in_sections {
+            match SaveData::deserialize(&*sections) {
+                Ok(typed) => {
+                    let raw = std::mem::take(&mut data.raw);
+                    *data = SaveData { raw, ..typed };
+                }
+                Err(_) => {
+                    undo(data, sections, commands);
+                    return Err(EditError::BadValue(first.pointer.clone()));
+                }
+            }
+        }
+        if let (Some(sync), WriteScope::BOTH) = (&self.sync, self.scope) {
+            if in_sections.is_some() {
+                sync.plugin.sections_to_raw(data);
+            }
+            if in_raw {
+                sync.plugin.raw_to_sections(data, &sync.names);
+            }
+            *sections = sections_of(data, std::mem::take(sections));
+        }
+        // Undo and redo too: undoing past a save makes a new unsaved change.
+        for c in commands {
+            self.touch(c);
+        }
+        self.changed();
         Ok(())
     }
 
+    fn changed(&mut self) {
+        self.revision += 1;
+        self.pending = OnceCell::new();
+    }
+
     fn touch(&mut self, c: &EditCommand) {
-        if !self.touched.contains(&c.pointer) {
+        let known = self.labels.insert(c.pointer.clone(), c.label.clone());
+        if known.is_none() {
             self.touched.push(c.pointer.clone());
         }
-        self.labels.insert(c.pointer.clone(), c.label.clone());
     }
 
     fn trim(&mut self) {
@@ -453,21 +502,23 @@ impl Document {
 
     /// The values that differ from the loaded save, in the order they were
     /// first edited.
-    pub fn pending(&self) -> Vec<PendingChange> {
-        self.touched
-            .iter()
-            .filter(|p| self.differs(p))
-            .map(|p| PendingChange {
-                pointer: p.clone(),
-                label: self.labels.get(p).cloned().unwrap_or_else(|| p.clone()),
-                original: self.original(p).cloned(),
-                current: self.get(p).cloned(),
-            })
-            .collect()
+    pub fn pending(&self) -> &[PendingChange] {
+        self.pending.get_or_init(|| {
+            self.touched
+                .iter()
+                .filter(|p| self.differs(p))
+                .map(|p| PendingChange {
+                    pointer: p.clone(),
+                    label: self.labels.get(p).cloned().unwrap_or_else(|| p.clone()),
+                    original: self.original(p).cloned(),
+                    current: self.get(p).cloned(),
+                })
+                .collect()
+        })
     }
 
     pub fn pending_count(&self) -> usize {
-        self.touched.iter().filter(|p| self.differs(p)).count()
+        self.pending().len()
     }
 
     /// Put one changed value back to its original, as an undoable step.
@@ -491,43 +542,111 @@ impl Document {
 
     /// Throw away every unsaved change and the history.
     pub fn discard_all(&mut self) {
-        self.current = self.original.clone();
-        if let Ok(data) = serde_json::from_value(self.current.clone()) {
-            self.data = data;
-        }
+        self.data = Arc::clone(&self.original.data);
+        self.sections = Arc::clone(&self.original.sections);
         self.undo.clear();
         self.redo.clear();
         self.touched.clear();
         self.labels.clear();
-        self.revision += 1;
+        self.changed();
     }
 
-    /// The save to write, as a typed value.
-    pub fn save_data(&self) -> SaveData {
-        self.data.clone()
+    /// The save as it is now, for reading on another thread.
+    pub fn save_data(&self) -> Arc<SaveData> {
+        Arc::clone(&self.data)
     }
 
-    /// The tree to remember while a save is written; pass it to
-    /// [`Document::mark_saved`] when the write succeeds.
-    pub fn snapshot(&self) -> Value {
-        self.current.clone()
+    /// The save to write; pass it to [`Document::mark_saved`] when the write
+    /// succeeds.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            data: Arc::clone(&self.data),
+            sections: Arc::clone(&self.sections),
+        }
     }
 
     /// `snapshot` is now on disk: it becomes the original. Edits made
-    /// while saving stay pending; the undo history is kept.
-    pub fn mark_saved(&mut self, snapshot: Value) {
-        self.disk_raw = snapshot.get("raw").cloned().unwrap_or(Value::Null);
-        self.original = snapshot;
-        let original = &self.original;
-        let current = &self.current;
-        self.touched
-            .retain(|p| original.pointer(p) != current.pointer(p));
-        self.revision += 1;
+    /// while saving stay pending; the undo history is kept. Returns the
+    /// original it replaces, as freeing a big one takes a while.
+    pub fn mark_saved(&mut self, snapshot: Snapshot) -> Snapshot {
+        self.disk = Arc::clone(&snapshot.data);
+        let before = std::mem::replace(&mut self.original, snapshot);
+        let mut touched = std::mem::take(&mut self.touched);
+        touched.retain(|p| {
+            let differs = self.differs(p);
+            if !differs {
+                self.labels.remove(p);
+            }
+            differs
+        });
+        self.touched = touched;
+        self.changed();
+        before
+    }
+}
+
+/// The sections of `data` as JSON, with null for `raw`. Variables that are
+/// the same in `before` are moved over: for some engines they hold the whole
+/// save, and an edit changes one of them.
+fn sections_of(data: &mut SaveData, mut before: Value) -> Value {
+    let raw = std::mem::take(&mut data.raw);
+    let variables = data.variables.take();
+    let mut sections = serde_json::to_value(&*data).unwrap_or(Value::Null);
+    if let Some(variables) = &variables {
+        let mut before = match before.get_mut("variables").map(Value::take) {
+            Some(Value::Array(list)) => list.into_iter(),
+            _ => Vec::new().into_iter(),
+        };
+        let same = |old: &Value, v: &Variable| {
+            old["id"] == v.id
+                && old["name"].as_str() == v.name.as_deref()
+                && old["group"].as_str() == v.group.as_deref()
+                && old["value"] == v.value
+        };
+        sections["variables"] = variables
+            .iter()
+            .map(|v| match before.next() {
+                Some(old) if same(&old, v) => old,
+                _ => serde_json::to_value(v).unwrap_or(Value::Null),
+            })
+            .collect();
+    }
+    data.variables = variables;
+    data.raw = raw;
+    sections
+}
+
+/// `pointer` without its `/raw`, or `None` if it is in a section.
+fn in_raw(pointer: &str) -> Option<&str> {
+    pointer
+        .strip_prefix("/raw")
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn value_at<'a>(data: &'a SaveData, sections: &'a Value, pointer: &str) -> Option<&'a Value> {
+    match in_raw(pointer) {
+        Some(rest) => data.raw.pointer(rest),
+        None => sections.pointer(pointer),
+    }
+}
+
+/// Set or remove one value, in `raw` or in the sections.
+fn put(
+    data: &mut SaveData,
+    sections: &mut Value,
+    pointer: &str,
+    value: Option<Value>,
+) -> Result<(), EditError> {
+    match in_raw(pointer) {
+        Some(rest) => {
+            set_at(&mut data.raw, rest, value).map_err(|_| EditError::NotFound(pointer.to_string()))
+        }
+        None => set_at(sections, pointer, value),
     }
 }
 
 pub fn is_raw_pointer(pointer: &str) -> bool {
-    pointer == "/raw" || pointer.starts_with("/raw/")
+    in_raw(pointer).is_some()
 }
 
 /// Split a JSON pointer into unescaped tokens.
@@ -815,6 +934,33 @@ mod tests {
         assert_eq!(pending[0].original, Some(json!(2)));
     }
 
+    #[test]
+    fn undoing_past_a_save_is_an_unsaved_change() {
+        let mut d = doc();
+        set_gold(&mut d, 2);
+        let snapshot = d.snapshot();
+        d.mark_saved(snapshot.detach());
+        assert_eq!(d.pending_count(), 0);
+        d.undo();
+        assert_eq!(d.data().currency.as_ref().unwrap().amount, 100);
+        assert_eq!(d.pending().len(), 1);
+        assert_eq!(d.pending()[0].original, Some(json!(2)));
+        d.redo();
+        assert_eq!(d.pending_count(), 0);
+    }
+
+    #[test]
+    fn a_snapshot_does_not_follow_later_edits() {
+        let mut d = doc();
+        set_gold(&mut d, 2);
+        let snapshot = d.snapshot();
+        let c = d.command("/raw/party/_gold", json!(3), "gold").unwrap();
+        d.apply(c).unwrap();
+        assert_eq!(snapshot.data().raw["party"]["_gold"], json!(100));
+        assert_eq!(snapshot.data().currency.as_ref().unwrap().amount, 2);
+        assert_eq!(d.data().raw["party"]["_gold"], json!(3));
+    }
+
     fn mv_data() -> SaveData {
         let raw = json!({
             "party": {"_gold": 1234, "_items": {"1": 5}, "_weapons": {}, "_armors": {}},
@@ -869,6 +1015,15 @@ mod tests {
         d.undo();
         assert_eq!(d.get("/raw/party/_gold"), Some(&json!(1234)));
         assert_eq!(d.pending_count(), 0);
+
+        // The JSON copy of the sections follows, variables included.
+        let c = d
+            .command("/raw/variables/_data/@a/1", json!(43), "variable 1")
+            .unwrap();
+        d.apply(c).unwrap();
+        let typed = serde_json::to_value(&d.data().variables).unwrap();
+        assert_eq!(typed[0]["value"], json!(43));
+        assert_eq!(d.sections()["variables"], typed);
     }
 
     #[test]
