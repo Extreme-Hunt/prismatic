@@ -159,7 +159,7 @@ To release:
 1. Set `version` in [`crates/prismatic/Cargo.toml`](crates/prismatic/Cargo.toml), for example `2.0.0`, and make sure `CHANGELOG.md` has a `## [2.0.0]` section; it becomes the release notes.
 2. Tag and push: `git tag v2.0.0 && git push origin v2.0.0`. The tag must match the version.
 
-The workflow builds every package under [Download and install](#download-and-install), signs those that update themselves, adds `SHA256SUMS.txt`, publishes the release as the latest one, and uploads `latest.json` last.
+The workflow builds every package under [Download and install](#download-and-install), signs those that update themselves, adds `SHA256SUMS.txt`, and uploads everything, `latest.json` included, to a draft that it then publishes as the latest release. A tag with a suffix, such as `v2.1.0-rc.1`, becomes a pre-release that installed copies aren't offered. A published version can't be released again.
 
 ## Licence
 

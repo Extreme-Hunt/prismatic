@@ -16,8 +16,10 @@
     <SummaryInformation Description="Prismatic save editor" Manufacturer="extremehunt" />
     <?include $(sys.SOURCEFILEDIR)install-policy.wxi?>
     <!-- Same-version upgrades let successive pre-releases of one X.Y.Z replace each other
-         (MSI versions are numeric, so 2.1.0-rc.1 and 2.1.0-rc.2 are both 2.1.0). -->
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Prismatic is already installed." />
+         (MSI versions are numeric, so 2.1.0-rc.1 and 2.1.0-rc.2 are both 2.1.0).
+         afterInstallInitialize: a failed update puts the old version back; by default it would
+         leave neither. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Prismatic is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="PrismaticIcon.ico" SourceFile="$(var.IconPath)" />
