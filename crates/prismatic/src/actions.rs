@@ -75,20 +75,26 @@ pub enum EditorAction {
     UndoOne(String),
     DiscardAll,
     FocusSearch,
-    /// Open or close the changes overlay (narrow windows).
-    ToggleChanges,
-    /// Batch mode (Ctrl+B).
+    /// Take back one edited cell of a SQLite table.
+    UndoCell {
+        table: String,
+        rowid: i64,
+        column: String,
+    },
+    /// Select every entry shown, or clear the selection (Ctrl+B).
     ToggleBatch,
-    /// Pick another save and compare the open one with it.
+    /// Show the Compare page.
     Compare,
-    /// Compare the open save with this file (a backup). `label` names it
-    /// in sentences ("the backup from 09:41"), `column` heads its column.
+    /// Pick a file from disk to compare with.
+    CompareFile,
+    /// Compare the open save with this file. `label` names it ("Backup from
+    /// 27 Dec 09:41"), `column` heads its column.
     CompareWith {
         path: PathBuf,
         label: String,
         column: String,
     },
-    /// The backups dialog.
+    /// Show the Backups page.
     Backups,
     /// Restore this backup over the open save (already confirmed), then
     /// read the save again. `when` names the backup for messages.

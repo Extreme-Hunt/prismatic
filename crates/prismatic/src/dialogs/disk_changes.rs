@@ -1,13 +1,12 @@
 //! After a reload: what changed in the file on disk compared with the copy
 //! that was open, with readable paths.
 
-use super::{Dialog, DialogResult};
+use super::{footer, Dialog, DialogResult};
 use crate::app::Cx;
 use crate::editor::humanize::{humanize_path, short_value};
-use crate::fonts::role;
 use crate::theme::palette;
 use crate::widgets::{self, PrimaryButton};
-use egui::{Align, Layout, RichText, Ui};
+use egui::{RichText, Ui};
 use prismatic_core::diff::DiffEntry;
 use prismatic_core::engines::types::NameMap;
 
@@ -42,7 +41,7 @@ impl Dialog for DiskChanges {
 
     fn ui(&mut self, ui: &mut Ui, _cx: &mut Cx<'_>, first_frame: bool) -> DialogResult {
         let p = palette(ui.ctx());
-        ui.label(widgets::title(&p, "Changed on disk"));
+        ui.label(widgets::subtitle(&p, "Changed on disk"));
         ui.add_space(4.0);
         let n = self.rows.len();
         let what = if n == 1 {
@@ -66,8 +65,9 @@ impl Dialog for DiskChanges {
             .max_height(max_h)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
                 for (path, old, new) in &self.rows {
+                    widgets::divider(ui);
                     ui.add(egui::Label::new(RichText::new(path).color(p.text)).wrap());
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -77,19 +77,14 @@ impl Dialog for DiskChanges {
                                 .color(p.text_secondary)
                         };
                         ui.label(mono(old));
-                        ui.label(
-                            RichText::new("→")
-                                .text_style(role::meta())
-                                .color(p.text_secondary),
-                        );
+                        ui.label(mono("→"));
                         ui.label(mono(new).color(p.text));
                     });
                 }
             });
-        ui.add_space(14.0);
         let mut result = DialogResult::Open;
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let close = ui.add(PrimaryButton::new("Close"));
+        footer(ui, |ui| {
+            let close = ui.add(PrimaryButton::new("Close").min_height(36.0));
             if first_frame {
                 close.request_focus();
             }

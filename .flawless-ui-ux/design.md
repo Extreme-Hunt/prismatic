@@ -1,78 +1,78 @@
 # Prismatic: design record (egui 2.0)
 
-Decided 2026-12-22 for the egui rewrite, following the approved plan (`docs/plans/2026-12-22-egui-rewrite.md`). The product facts are in `product.md` next to this file. Contrast ratios below were measured on the actual colour pairs (WCAG formula); the rendered result still has to be checked in the running app.
+The "Ledger" design, chosen and approved 2026-12-27 out of three directions; it replaces the "Obsidian Prism" look of 2026-12-22. The product facts are in `product.md` next to this file. Contrast is checked by the tests in `crates/prismatic/src/theme.rs`: at least 4.5:1 for text, 3:1 for control outlines.
 
-## Identity kept from 1.x
+## The idea
 
-1.x had a recognisable look, called "Obsidian Prism" in its CSS: near-black blue surfaces, a violet accent, and a thin spectral gradient line. It stays. The changes are for legibility and meaning, not a new brand.
+A save is a sheet of values, so the editor looks like one: ruled tables, cells that touch, numbers lined up on the right, no cards. The one strong colour is amber, and it always means "changed, not saved yet": in the cell ("was 14", then the new value) and in the bar along the bottom of the window.
 
-- **Spectral line:** a 1 px violet → blue gradient (transparent at both ends), used in **one place only**, under the top bar. It's the app's signature, not a decoration for every panel.
-- **No glow, no hover lifts, no decorative animation.** egui's short default transitions are enough.
+- Structure comes from rules: a strong rule starts a table, hairlines separate rows and columns. No gradients, glow, hover lifts or decorative animation.
+- Dark is the default; light has the same roles and is in Settings › Appearance.
 
 ## Colour roles
 
 | Role | Dark | Light | Used for |
 |---|---|---|---|
-| canvas | `#08080f` | `#f6f6fa` | window background, central pane |
-| panel | `#0e0e16` | `#ffffff` | side panes, top bar |
-| raised | `#131320` | `#eeeef5` | dialogs, menus, table header, cards |
-| hover | `#1a1a28` | `#e6e6f0` | row and button hover |
-| divider | `#2c2c40` | `#d6d6e2` | separators (decorative, no contrast requirement) |
-| control outline | `#62627e` (3.3:1 on panel) | `#85859e` (3.6:1) | text fields, checkboxes, dropdowns, so editable fields read as editable |
-| text | `#d0d0e0` (12.6:1) | `#1b1b2a` (17:1) | values, labels |
-| text secondary | `#808098` (4.8:1 on raised) | `#55556e` (6.3:1) | metadata, column headers, hints |
-| accent | `#6c5ce7` fill, white text 4.9:1 | `#5b4bd6` fill, white 6.1:1 | primary button (Save), selection fill |
-| accent text / focus | `#9d8ff5` (7:1) | `#5b4bd6` (6.1:1) | links, the focus ring (2 px), the active tab underline |
-| modified | `#f59e0b` on tint `#2a2110` (7.4:1) | `#b45309` (4.7:1) | unsaved values: an amber bar in the left margin of the row, plus a "Changed" label in the changes panel |
-| danger | `#f87171` (7:1) | `#c62828` (5.2:1) | destructive buttons, errors |
-| success | `#10b981` (7.6:1) | `#047857` (5.1:1) | "Saved" status |
+| canvas | `#14161b` | `#ffffff` | the page, tables, fields |
+| panel | `#1c1f26` | `#eef0f5` | top bar, rails, page headers, hovered rows |
+| raised | `#252a36` | `#f6f7fa` | bottom bar, dialogs, menus, messages |
+| hover | `#2e3446` | `#dde1ea` | the active section, the band with the characters' names, hovered buttons |
+| divider | `#333844` | `#d3d8e2` | hairlines (decorative) |
+| control outline | `#7a8295` | `#7d8596` | fields, checkboxes, buttons, dialogs |
+| text | `#e9ebf1` | `#16181d` | values, labels |
+| text secondary | `#a6adbd` | `#4f5665` | column headings, hints, paths, the rule that starts a table |
+| faint | `#8b93a4` | `#656c7a` | values with nothing in them: 0, None, No name |
+| accent | `#6c5ce7` | `#5b4bd6` | the main button, ticked checkboxes, switches that are ON |
+| focus | `#b8aeff` | `#5040c8` | links and the 2 px focus outline |
+| modified / tint / ink | `#d9bd6a` / `#4b3b0a` / `#ffe9a8` | `#6a5000` / `#ffe59a` / `#2b2000` | a changed cell or chip: old value / fill / new value |
+| danger / tint / fill | `#ff9d94` / `#4a1f20` / `#b3322c` | `#a8231d` / `#fbe1df` / `#b3322c` | errors / a refused cell / a button that destroys something |
+| success | `#7fd6ab` | `#046c4e` | a folder that checks out |
 
-1.x's muted text `#505068` measured 2.6:1 and is gone; metadata uses "text secondary".
+Selected rows use the accent mixed into the canvas (27% dark, 14% light). The accent presets and the custom accent stay: a custom accent too light for white text gets near-black text, and links and the focus outline are adjusted until they are readable.
 
-The accent presets from 1.x stay. A custom accent is checked when picked: if white text on it drops below 4.5:1, the button text switches to near-black. The focus ring always uses the role's accessible colour, never the raw custom colour.
-
-**Meaning never rests on colour alone:** modified values also get the margin bar and the changes-panel entry; ON/OFF switches show the words; errors carry a message.
+**Meaning never rests on colour alone:** a changed cell says what it was, switches say ON or OFF, errors say what is wrong.
 
 ## Typography
 
-Bundled fonts, so rendering doesn't depend on what's installed:
-
-- **Inter** (Regular 400, SemiBold 600) for the interface, with tabular figures turned on wherever numbers are compared.
-- **JetBrains Mono** (Regular) for raw values, paths, JSON keys and the raw tree. Its 0/O and 1/l/I are distinct.
+**IBM Plex Sans** (Regular, SemiBold) for the interface and **IBM Plex Mono** (Regular, SemiBold) for numbers, raw values and paths. Both are bundled, so rendering doesn't depend on what's installed. Digits all have the same width in each of them.
 
 | Role | Size / weight | Where |
 |---|---|---|
-| title | 18 / 600 | save name in the editor header, dialog titles |
-| section | 14 / 600 | pane headings, character names |
-| body | 14 / 400 | rows, fields, values |
-| label | 12.5 / 600 secondary | field labels, column headers |
-| meta | 12.5 / 400 secondary | sizes, dates, paths |
-| mono | 13 / 400 | raw tree, JSON values, paths |
-
-The base is 14 pt and follows the user's egui zoom (Ctrl + / Ctrl − / Ctrl 0, stored in preferences). Layouts are checked at 100% and 150% zoom.
+| title | 20 / 600 | the heading of a section or page |
+| subtitle | 16 / 600 | the lists on the start screen and in the inventory, dialog titles |
+| section | 14 / 600 | names, the active section, the changes count |
+| body | 14 / 400 | everything else |
+| label | 13 / 600 secondary | column headings |
+| meta | 13 / 400 secondary | hints |
+| numeric | Mono 14 | values; SemiBold when changed |
 
 ## Layout
 
-- **Top bar (panel):** app mark, breadcrumb `Engine › Game folder › Save`, then on the right: Undo, Redo, Reload, Compare, Backups, a "N changes" button (shown when the changes pane is collapsed), and Save (accent, disabled when nothing is pending). The spectral line sits under it.
-- **Left pane (panel, 240 px, resizable 200–360):** game card (engine logo 24 px, game folder, Change folder, Debug mode switch with its in-game hotkeys under it), then the save list (name, size, modified time) with keyboard selection.
-- **Centre (canvas):** section tabs (Party, Inventory, Variables, Switches, Raw; only those the engine fills) with a search field that stays put when switching tabs. Lists are virtualized tables. Numeric columns are right-aligned with tabular figures. Editable cells look like fields on hover or focus.
-- **Right pane, changes (panel, 300 px, resizable):** "Unsaved changes (N)", rows of `label: old → new`, each with its own undo icon button (named "Undo change to …"). Under them: Save and Discard all. Empty state: "No unsaved changes. Edits you make appear here before you save." Below 1100 px window width it collapses into the top-bar button and opens as an overlay.
-- **Start screen:** "Open a game folder…" (primary, auto-detect) and *Recent games* (engine logo, game name, folder, last opened) lead. The engine grid comes under "Or choose the engine yourself": cards with logo, name, save formats and a debug-mode note. Reorder mode offers drag and keyboard Move up/down.
-- **Status:** a status line at the bottom of the window for the persistent state (engine, save, N unsaved, last saved time). Short confirmations go there; only errors that need action get a toast, which stays until dismissed if it carries an action.
-- **Minimum window 900×600.** At 900 px the left pane narrows to 200 and the changes pane collapses.
+- **Editor, top bar (48 px):** the mark (closes the game), the game and the save as lists to switch from, the search field of the section, Undo, Redo, Settings.
+- **Editor, section rail (176 px):** the sections the save has with how much each holds, or a database's tables. At the bottom Compare, Backups, Reload from disk and the debug switch with the keys it adds.
+- **Editor, bottom bar (56 px):** "3 unsaved changes", a chip per change ("Gold 1,500 → 99,999") with its own undo, Discard all, Save. Chips that don't fit are in the list behind "2 more". With nothing pending it says when the save was last written.
+- **Party:** characters are columns, values are rows; the names stay in view while scrolling. **Inventory:** items, weapons and armors side by side; in a narrow window weapons and armors share the right half.
+- **Compare and Backups** are pages next to the sections, not dialogs. Backups says for each one what is different from the open save.
+- **Before a save is open** the page lists the saves with size and date.
+- **Start:** Open a game folder in the header, then recent games and all engines as two tables.
+- **Folder browser and Settings** fill the window. Settings has one row per setting: name and effect on the left, the control on the right.
+- **Dialogs** only ask or report: 460 px, title, text, a rule, the buttons at the right.
+- **Minimum window 900×600.** At that size party scrolls sideways under the pinned names, and the selection bar moves below the heading.
 
 ## Interaction
 
-- Shortcuts (rebindable): Ctrl+S save, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo/redo, Ctrl+R reload, Ctrl+F focus search, Ctrl+B batch mode, Ctrl+O open game folder. Shown in tooltips and in the Settings list. Text fields keep their own editing shortcuts.
-- Every dialog: focus goes to the first useful control, Esc closes, and focus returns to the control that opened it.
+- Shortcuts (rebindable): Ctrl+S save, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo/redo, Ctrl+R reload, Ctrl+F search, Ctrl+B select all or none, Ctrl+O open a game folder.
+- Every list has checkboxes; the bar for changing the selected entries together appears next to the heading while something is selected.
+- Text that can't be used stays in its cell, with the reason under it and what the save still holds.
+- Every dialog: focus goes to the first useful control, Esc closes, and focus returns to what opened it.
 - Confirmation only for consequences: restoring a backup, deleting SQLite rows, discarding all changes, reverting a debug patch. Ordinary edits are undoable and don't ask.
-- Destructive buttons say what they do ("Delete 3 rows", "Restore this backup"), never just "OK".
-- Loading is real only for file work done off the UI thread (parsing a large save, deep scan, saving): an inline spinner with text in the affected pane. The rest of the window stays usable.
+- Buttons that destroy something are red and say what they do ("Delete 3 rows", "Reload and discard"), never just "OK".
+- Loading is shown only for file work done off the UI thread, in the place where the result will appear.
 
 ## Icons
 
-egui-phosphor (regular weight). Icons sit next to text labels in the top bar; icon-only buttons get a tooltip and an accessible name. The engine logos are the existing SVGs, rasterized at build time to 24/48 px.
+egui-phosphor (regular weight), only where an icon is clearer or a word doesn't fit: search, undo, redo, settings, close, zoom. Icon-only buttons have a tooltip and an accessible name. The engine logos are the existing SVGs.
 
 ## Copy
 
-Plain and specific: "Saved. Backup kept in save_backups." / "Couldn't read this save: <reason>." / "No saves found in this folder. Saves for RPG Maker MV are usually in www/save." No exclamation marks and no reassurance slogans.
+Plain and specific: "Saved 14:20. Backup kept in save_backups." / "Couldn't read this save: <reason>." No exclamation marks and no reassurance slogans.

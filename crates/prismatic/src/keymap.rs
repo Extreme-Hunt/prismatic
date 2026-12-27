@@ -76,7 +76,7 @@ impl Command {
             Self::RedoAlt => "Redo (second shortcut)",
             Self::Reload => "Reload the save",
             Self::FocusSearch => "Search",
-            Self::ToggleBatch => "Batch mode",
+            Self::ToggleBatch => "Select all or none",
             Self::OpenFolder => "Open a game folder",
             Self::OpenSettings => "Settings",
             Self::ShowShortcuts => "Keyboard shortcuts",
@@ -492,7 +492,7 @@ mod tests {
         assert_eq!(k.text(Command::Save), "Ctrl+Alt+W");
         assert_eq!(k.text(Command::Reload), "Ctrl+R");
         assert_eq!(k.text(Command::ToggleBatch), "", "empty means unbound");
-        assert_eq!(k.tip("Batch mode", Command::ToggleBatch), "Batch mode");
+        assert_eq!(k.tip("Select all", Command::ToggleBatch), "Select all");
         assert_eq!(k.tip("Save", Command::Save), "Save (Ctrl+Alt+W)");
     }
 
@@ -601,7 +601,7 @@ mod tests {
         // Resetting Save takes Ctrl+S back; nobody else has it now.
         assert_eq!(reset(&mut map, Command::Save), None);
         assert!(is_default(&map, Command::Save));
-        // Batch mode's default is free again too.
+        // Select all's default is free again too.
         assert_eq!(reset(&mut map, Command::ToggleBatch), None);
 
         // If another action holds the default, it loses it.

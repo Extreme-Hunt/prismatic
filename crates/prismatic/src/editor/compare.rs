@@ -205,6 +205,45 @@ fn inventory_rows(a: &SaveData, b: &SaveData) -> Vec<Row> {
 }
 
 pub fn compare(a: &SaveData, b: &SaveData) -> Comparison {
+    Comparison {
+        sections: compare_sections(a, b),
+        raw: json_diff(&a.raw, &b.raw),
+    }
+}
+
+/// What [`summary`] says when nothing differs.
+pub const SAME: &str = "Nothing";
+
+/// The values that differ, in a few words: "Gold, Arden's level, 3 more".
+pub fn summary(a: &SaveData, b: &SaveData) -> String {
+    const NAMED: usize = 4;
+    let names: Vec<String> = compare_sections(a, b)
+        .into_iter()
+        .flat_map(|(section, rows)| rows.into_iter().map(move |r| (section, r)))
+        .filter(|(_, r)| r.differs())
+        .map(|(section, r)| match (section, r.group) {
+            (Section::Party, Some(who)) => {
+                // "EXP" stays, "Level" doesn't.
+                let caps = r.label.chars().nth(1).is_some_and(char::is_uppercase);
+                let what = if caps {
+                    r.label
+                } else {
+                    r.label.to_lowercase()
+                };
+                format!("{who}'s {what}")
+            }
+            _ => r.label,
+        })
+        .collect();
+    match names.len() {
+        0 if a.raw == b.raw => SAME.into(),
+        0 => "Raw values only".into(),
+        n if n <= NAMED => names.join(", "),
+        n => format!("{}, {} more", names[..NAMED - 1].join(", "), n + 1 - NAMED),
+    }
+}
+
+fn compare_sections(a: &SaveData, b: &SaveData) -> Vec<(Section, Vec<Row>)> {
     let mut sections = Vec::new();
     let has = |f: &dyn Fn(&SaveData) -> bool| f(a) || f(b);
     if has(&|d| d.party.is_some() || d.currency.is_some()) {
@@ -252,10 +291,7 @@ pub fn compare(a: &SaveData, b: &SaveData) -> Comparison {
         .collect();
         sections.push((Section::Switches, rows));
     }
-    Comparison {
-        sections,
-        raw: json_diff(&a.raw, &b.raw),
-    }
+    sections
 }
 
 #[cfg(test)]
@@ -365,6 +401,21 @@ mod tests {
             .raw
             .iter()
             .any(|l| l.kind == LineKind::Added && l.line.contains("250")));
+    }
+
+    #[test]
+    fn summaries_name_the_first_differences() {
+        let a = save(100, 3, true);
+        assert_eq!(summary(&a, &a.clone()), SAME);
+        let mut b = save(250, 1, false);
+        assert_eq!(summary(&a, &b), "Gold, Potion, Switch 2 Door open");
+        let hero = &mut b.party.as_mut().unwrap()[0];
+        hero.level = 9;
+        hero.exp = 7;
+        assert_eq!(summary(&a, &b), "Gold, Hero's level, Hero's EXP, 2 more");
+        let mut c = a.clone();
+        c.raw = json!({"gold": 100, "x": 1});
+        assert_eq!(summary(&a, &c), "Raw values only");
     }
 
     #[test]

@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src=".github/assets/screenshot.png" alt="The Prismatic editor with an RPG Maker MV save open: the game and its saves on the left, the inventory in the middle and three pending changes on the right" width="800">
+  <img src=".github/assets/screenshot.png" alt="The Prismatic editor with an RPG Maker MV save open: three characters side by side in a table, with the changed values in amber and listed in a bar at the bottom" width="800">
 </p>
 
 ---
@@ -39,7 +39,7 @@ Pick the game's engine, or let Prismatic detect it, and point it at the game or 
 | SugarCube / Twine 2 | `.save` (exported) | Variables, raw | |
 | SQLite | `.db`, `.sqlite`, `.sqlite3` | Table rows: edit cells, add and delete rows | |
 
-Debug mode is a switch in the editor's game card. It lists the files it adds, and switching it off removes them again; its state is read from the game's files, so it survives a restart.
+Debug mode is a switch at the bottom left of the editor. It lists the files it adds, and switching it off removes them again; its state is read from the game's files, so it survives a restart.
 
 ## Download and install
 
@@ -82,9 +82,9 @@ On Linux, Windows games run through Wine or Proton keep their saves inside the p
 ## Your saves are safe
 
 - **Backup before every write.** Saving, restoring and SQLite edits first copy the file to a `save_backups` folder next to it, named after the save and the time.
-- **See before you save.** The changes pane lists every pending edit as before → after, and each one has its own undo. Ctrl+Z and Ctrl+Y undo and redo across sections and the raw tree.
+- **See before you save.** A changed value says what it was, and the bar at the bottom lists every pending edit as before → after, and each one has its own undo. Ctrl+Z and Ctrl+Y undo and redo across sections and the raw tree.
 - **Compare.** Compare the open save with another save or a backup, section by section or as a line diff of the raw data.
-- **Restore.** The Backups dialog lists a save's backups and restores any of them; the current file is backed up first.
+- **Restore.** The Backups page lists a save's backups with what is different in them, and restores any of them; the current file is backed up first.
 - **Nothing is lost by accident.** Switching saves, leaving the game or closing the window with unsaved edits asks first, and Reload shows what changed on disk.
 
 ## Build from source
@@ -160,5 +160,5 @@ Prismatic is licensed under the [GNU General Public License v3.0 only](LICENSE) 
 Third-party components keep their own licences, listed in the app under **Settings → About**:
 
 - the Rust crates compiled into Prismatic ([`crates/prismatic/assets/licenses/rust-crates.txt`](crates/prismatic/assets/licenses/rust-crates.txt), generated with cargo-about; see [`crates/prismatic/about/README.md`](crates/prismatic/about/README.md));
-- [Inter](crates/prismatic/assets/fonts/Inter-OFL.txt) and [JetBrains Mono](crates/prismatic/assets/fonts/JetBrainsMono-OFL.txt), under the SIL Open Font License 1.1;
+- [IBM Plex Sans and IBM Plex Mono](crates/prismatic/assets/fonts/IBMPlex-OFL.txt), under the SIL Open Font License 1.1;
 - [marshal-rs](crates/marshal-rs/LICENSE.md), under the WTFPL.

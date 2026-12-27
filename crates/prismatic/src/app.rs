@@ -2,8 +2,7 @@
 //!
 //! Each frame:
 //! 1. input bookkeeping (focus-ring mode, zoom, global shortcuts);
-//! 2. the top bar with the spectral line, the status line, then the current
-//!    [`Screen`] in the remaining space;
+//! 2. the current [`Screen`], which draws its own bars;
 //! 3. the dialog stack, toasts and the focus ring on top;
 //! 4. the [`AppAction`]s collected while drawing are applied, asking first
 //!    when one would throw away unsaved edits (see [`App::guard`]);
@@ -22,20 +21,16 @@ use crate::prefs::{Prefs, PrefsStore};
 use crate::screens::editor::{self, EditorScreen};
 use crate::screens::start::{self, Notice, StartScreen, StartView};
 use crate::tasks::{self, Task};
-use crate::theme::{self, Palette};
+use crate::theme::Palette;
 use crate::updater::flow::{CheckFn, UpdateFlow, UpdateStatus};
-use crate::widgets::{self, FocusRing};
-use egui::{Align, Id, Layout, Margin, RichText, Ui};
-use egui_phosphor::regular as icon;
+use crate::widgets::FocusRing;
+use egui::{Id, Ui};
 use prismatic_core::engines::types::EngineInfo;
 use prismatic_core::engines::{validate_folder, EngineRegistry};
 use prismatic_core::{CoreError, Session};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-
-pub const TOP_BAR_HEIGHT: f32 = 44.0;
-pub const STATUS_HEIGHT: f32 = 26.0;
 
 /// Which main view is showing.
 pub enum Screen {
@@ -295,9 +290,6 @@ impl App {
         self.poll_detect(&ctx, &mut actions);
         self.updates.poll(&ctx, &mut self.notify);
 
-        self.top_bar(ui, &p, &mut actions);
-        self.status_line(ui, &p);
-
         let mut requests = Vec::new();
         let mut clear_drafts = false;
         {
@@ -329,9 +321,18 @@ impl App {
             clear_drafts |= cx.clear_drafts;
         }
 
+        // Pages and the editor have a bar at the bottom to stay clear of.
+        let bar = match (&self.screen, self.dialogs.is_empty()) {
+            (Screen::Start, true) => 0.0,
+            _ => editor::changes::HEIGHT,
+        };
+        if matches!(self.screen, Screen::Start) || self.dialogs.shows_page() {
+            let secs = f64::from(self.prefs.status_flash_duration);
+            self.notify.show_flash(&ctx, &p, secs, bar);
+        }
         let duration = f64::from(self.prefs.notification_duration);
         self.notify
-            .show_toasts(&ctx, &p, duration, STATUS_HEIGHT, &mut actions);
+            .show_toasts(&ctx, &p, duration, bar, &mut actions);
         self.focus_ring.paint(&ctx, &p);
 
         for (dialog, opener) in requests {
@@ -392,193 +393,6 @@ impl App {
                 actions.push(AppAction::Editor(editor_action));
             }
         }
-    }
-
-    fn top_bar(&mut self, ui: &mut Ui, p: &Palette, actions: &mut Vec<AppAction>) {
-        let panel = egui::Panel::top("top_bar")
-            .exact_size(TOP_BAR_HEIGHT)
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(p.panel)
-                    .inner_margin(Margin::symmetric(14, 0)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let mark = crate::assets::app_mark_small(p.mode);
-                    ui.add(
-                        egui::Image::new(mark)
-                            .fit_to_exact_size(egui::vec2(24.0, 24.0))
-                            .show_loading_spinner(false),
-                    );
-                    let crumbs = self.breadcrumb();
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let gear = widgets::icon_button_tip(
-                            ui,
-                            icon::GEAR_SIX,
-                            "Settings",
-                            &self.keymap.tip("Settings", Command::OpenSettings),
-                        );
-                        if gear.clicked() {
-                            actions.push(AppAction::OpenSettings {
-                                page: None,
-                                opener: Some(gear.id),
-                            });
-                        }
-                        if let Screen::Editor(editor) = &self.screen {
-                            ui.add_space(4.0);
-                            let (sep, _) =
-                                ui.allocate_exact_size(egui::vec2(1.0, 20.0), egui::Sense::hover());
-                            ui.painter().rect_filled(sep, 0, p.divider);
-                            ui.add_space(4.0);
-                            editor.toolbar(ui, &self.keymap, actions);
-                        }
-                        ui.add_space(12.0);
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            if crumbs.is_empty() {
-                                ui.label(widgets::section(p, "Prismatic"));
-                                return;
-                            }
-                            let home = ui
-                                .add(
-                                    egui::Button::new(widgets::section(p, "Prismatic"))
-                                        .frame_when_inactive(false),
-                                )
-                                .on_hover_text("Close the game and go back to the start screen");
-                            if home.clicked() {
-                                actions.push(AppAction::GoToStart);
-                            }
-                            let mut job = egui::text::LayoutJob::default();
-                            for (i, crumb) in crumbs.iter().enumerate() {
-                                let sep = egui::TextFormat {
-                                    font_id: egui::FontId::proportional(14.0),
-                                    color: p.text_secondary,
-                                    ..Default::default()
-                                };
-                                job.append("›", if i == 0 { 0.0 } else { 6.0 }, sep);
-                                let format = egui::TextFormat {
-                                    font_id: egui::FontId::proportional(14.0),
-                                    color: if i + 1 == crumbs.len() {
-                                        p.text
-                                    } else {
-                                        p.text_secondary
-                                    },
-                                    ..Default::default()
-                                };
-                                job.append(crumb, 6.0, format);
-                            }
-                            ui.add(egui::Label::new(job).truncate())
-                                .accessible_name(crumbs.join(" › "))
-                                .on_hover_text(crumbs.join(" › "));
-                        });
-                    });
-                });
-            });
-        // The spectral line: under the top bar, above the panes' fills.
-        let r = panel.response.rect;
-        let line = egui::Rect::from_min_max(
-            egui::pos2(r.left(), r.bottom() - 1.0),
-            egui::pos2(r.right(), r.bottom()),
-        );
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(
-            egui::Order::Middle,
-            Id::unique("spectral_line"),
-        ));
-        painter.rect_filled(line, 0, p.divider);
-        theme::paint_spectral_line(&painter, line, p.mode);
-    }
-
-    fn breadcrumb(&self) -> Vec<String> {
-        match &self.screen {
-            Screen::Start => Vec::new(),
-            Screen::Editor(editor) => {
-                let mut crumbs = vec![
-                    editor.engine.name.clone(),
-                    editor::game_label(&editor.game_dir),
-                ];
-                if let Some(save) = editor.selected_save_name() {
-                    crumbs.push(save.to_string());
-                }
-                crumbs
-            }
-        }
-    }
-
-    fn status_line(&mut self, ui: &mut Ui, p: &Palette) {
-        let now = ui.input(|i| i.time);
-        let flash_secs = f64::from(self.prefs.status_flash_duration);
-        let state = match &self.screen {
-            Screen::Start => "No game open".to_string(),
-            Screen::Editor(editor) => {
-                let save = editor.selected_save_name().unwrap_or("No save selected");
-                let unsaved = match editor.unsaved_count() {
-                    0 => "No unsaved changes".to_string(),
-                    1 => "1 unsaved change".to_string(),
-                    n => format!("{n} unsaved changes"),
-                };
-                let saved = editor
-                    .last_saved()
-                    .map(|t| format!(" · Last saved {t}"))
-                    .unwrap_or_default();
-                format!("{} · {save} · {unsaved}{saved}", editor.engine.name)
-            }
-        };
-        let flash = self
-            .notify
-            .current_flash(now, flash_secs)
-            .map(|f| (f.text.clone(), f.kind));
-        if flash.is_some() {
-            ui.ctx().request_repaint_after_secs(1.0);
-        }
-        egui::Panel::bottom("status_line")
-            .exact_size(STATUS_HEIGHT)
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(p.panel)
-                    .inner_margin(Margin::symmetric(14, 0)),
-            )
-            .show(ui, |ui| {
-                let r = ui.max_rect();
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(r.left() - 14.0, r.top()),
-                        egui::pos2(r.right() + 14.0, r.top() + 1.0),
-                    ),
-                    0,
-                    p.divider,
-                );
-                ui.horizontal_centered(|ui| {
-                    ui.label(widgets::meta(p, state));
-                    if let Some((text, kind)) = flash {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let color = match kind {
-                                FlashKind::Success => p.success,
-                                FlashKind::Info => p.text_secondary,
-                            };
-                            let glyph = match kind {
-                                FlashKind::Success => icon::CHECK_CIRCLE,
-                                FlashKind::Info => icon::INFO,
-                            };
-                            // A long message is cut to the space left,
-                            // keeping room for the icon.
-                            let room = (ui.available_width() - 32.0).max(0.0);
-                            ui.scope(|ui| {
-                                ui.set_max_width(room);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(text)
-                                            .text_style(crate::fonts::role::meta())
-                                            .color(color),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                            widgets::icon(ui, glyph, color, 13.0);
-                        });
-                    }
-                });
-            });
     }
 
     fn poll_detect(&mut self, ctx: &egui::Context, actions: &mut Vec<AppAction>) {
@@ -872,7 +686,12 @@ impl App {
         );
         self.start.notice = None;
         self.start.reorder = false;
-        self.screen = Screen::Editor(Box::new(EditorScreen::new(ctx, engine, game_dir)));
+        self.screen = Screen::Editor(Box::new(EditorScreen::new(
+            ctx,
+            engine,
+            game_dir,
+            self.prefs.show_unchanged_default,
+        )));
     }
 
     fn save_prefs_if_changed(&mut self) {

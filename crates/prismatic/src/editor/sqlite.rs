@@ -42,6 +42,22 @@ impl Pending {
             .map(|(_, new)| new)
     }
 
+    /// Every edit: table, row, column, the value in the database and the new
+    /// one.
+    pub fn cells(&self) -> impl Iterator<Item = (&str, i64, &str, &Value, &Value)> {
+        self.cells
+            .iter()
+            .map(|((table, rowid, column), (original, new))| {
+                (table.as_str(), *rowid, column.as_str(), original, new)
+            })
+    }
+
+    /// Take back one edit.
+    pub fn remove(&mut self, table: &str, rowid: i64, column: &str) {
+        self.cells
+            .remove(&(table.to_string(), rowid, column.to_string()));
+    }
+
     pub fn len(&self) -> usize {
         self.cells.len()
     }

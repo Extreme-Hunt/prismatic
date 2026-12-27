@@ -6,10 +6,7 @@
 
 use crate::fonts;
 use crate::prefs::{ThemeMode, DEFAULT_ACCENT};
-use egui::{
-    epaint::{Mesh, Shadow, Vertex, WHITE_UV},
-    Color32, CornerRadius, Id, Painter, Rect, Stroke, Style, Visuals,
-};
+use egui::{epaint::Shadow, Color32, CornerRadius, Id, Stroke, Style, Visuals};
 use std::sync::Arc;
 
 /// The accent presets carried over from 1.x.
@@ -29,30 +26,48 @@ pub const NEAR_BLACK: Color32 = Color32::from_rgb(0x10, 0x10, 0x18);
 /// The minimum contrast for text (WCAG AA, normal size).
 pub const TEXT_CONTRAST: f32 = 4.5;
 
+/// Corner radius of every control; tables and bars have square corners.
+pub const RADIUS: u8 = 3;
+
 /// The colour roles. See the table in design.md for where each is used.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Palette {
     pub mode: ThemeMode,
+    /// The page: tables and forms.
     pub canvas: Color32,
+    /// The top bar and the section rail.
     pub panel: Color32,
+    /// The bottom bar, dialogs, menus and messages.
     pub raised: Color32,
+    /// The active section, the characters' heading band, hovered buttons.
     pub hover: Color32,
+    /// Hairlines between rows and columns.
     pub divider: Color32,
     pub control_outline: Color32,
     pub text: Color32,
     pub text_secondary: Color32,
-    /// Fill of the primary button and of selected rows.
+    /// Values with nothing in them: 0, None, No name.
+    pub faint: Color32,
+    /// Fill of the primary button and of switches that are ON.
     pub accent: Color32,
     /// Text on an `accent` fill: white, or near-black for light accents.
     pub on_accent: Color32,
-    /// Links, the focus ring and the active tab underline: the accent
-    /// adjusted until it is readable on every surface.
+    /// Links, checkmarks and the focus ring: the accent adjusted until it
+    /// is readable on every surface.
     pub focus: Color32,
-    /// Background of selected text and of the drop target while dragging.
+    /// Background of selected rows and selected text.
     pub selection_tint: Color32,
+    /// What a changed value was ("was 14").
     pub modified: Color32,
+    /// Fill of a changed cell.
     pub modified_tint: Color32,
+    /// The new value in a changed cell.
+    pub modified_ink: Color32,
     pub danger: Color32,
+    /// Fill of a cell holding something that can't be used.
+    pub danger_tint: Color32,
+    /// Fill of a button that destroys something; its text is white.
+    pub danger_fill: Color32,
     pub success: Color32,
     /// Raw tree values by type (strings, numbers); the text itself says
     /// the type too (quotes, digits), so colour is a help, not the meaning.
@@ -69,45 +84,50 @@ impl Palette {
         let mut p = match mode {
             ThemeMode::Dark => Self {
                 mode,
-                canvas: hex(0x08080f),
-                panel: hex(0x0e0e16),
-                raised: hex(0x131320),
-                hover: hex(0x1a1a28),
-                divider: hex(0x2c2c40),
-                control_outline: hex(0x62627e),
-                text: hex(0xd0d0e0),
-                // design.md lists #808098, which is 4.47:1 on the hover fill; this is
-                // the nearest grey that stays above 4.5:1 on every dark surface.
-                text_secondary: hex(0x84849c),
+                canvas: hex(0x14161b),
+                panel: hex(0x1c1f26),
+                raised: hex(0x252a36),
+                hover: hex(0x2e3446),
+                divider: hex(0x333844),
+                control_outline: hex(0x7a8295),
+                text: hex(0xe9ebf1),
+                text_secondary: hex(0xa6adbd),
+                faint: hex(0x8b93a4),
                 accent: hex(0x6c5ce7),
                 on_accent: Color32::WHITE,
-                focus: hex(0x9d8ff5),
+                focus: hex(0xb8aeff),
                 selection_tint: Color32::TRANSPARENT,
-                modified: hex(0xf59e0b),
-                modified_tint: hex(0x2a2110),
-                danger: hex(0xf87171),
-                success: hex(0x10b981),
-                json_string: hex(0xd7a8e0),
-                json_number: hex(0x6cc6f0),
+                modified: hex(0xd9bd6a),
+                modified_tint: hex(0x4b3b0a),
+                modified_ink: hex(0xffe9a8),
+                danger: hex(0xff9d94),
+                danger_tint: hex(0x4a1f20),
+                danger_fill: hex(0xb3322c),
+                success: hex(0x7fd6ab),
+                json_string: hex(0xe3b5ea),
+                json_number: hex(0x8fd0f0),
             },
             ThemeMode::Light => Self {
                 mode,
-                canvas: hex(0xf6f6fa),
-                panel: hex(0xffffff),
-                raised: hex(0xeeeef5),
-                hover: hex(0xe6e6f0),
-                divider: hex(0xd6d6e2),
-                control_outline: hex(0x85859e),
-                text: hex(0x1b1b2a),
-                text_secondary: hex(0x55556e),
+                canvas: hex(0xffffff),
+                panel: hex(0xeef0f5),
+                raised: hex(0xf6f7fa),
+                hover: hex(0xdde1ea),
+                divider: hex(0xd3d8e2),
+                control_outline: hex(0x7d8596),
+                text: hex(0x16181d),
+                text_secondary: hex(0x4f5665),
+                faint: hex(0x656c7a),
                 accent: hex(0x5b4bd6),
                 on_accent: Color32::WHITE,
-                focus: hex(0x5b4bd6),
+                focus: hex(0x5040c8),
                 selection_tint: Color32::TRANSPARENT,
-                modified: hex(0xb45309),
-                modified_tint: hex(0xfdf1e0),
-                danger: hex(0xc62828),
-                // design.md lists #047857 (4.42:1 on the hover fill).
+                modified: hex(0x6a5000),
+                modified_tint: hex(0xffe59a),
+                modified_ink: hex(0x2b2000),
+                danger: hex(0xa8231d),
+                danger_tint: hex(0xfbe1df),
+                danger_fill: hex(0xb3322c),
                 success: hex(0x046c4e),
                 json_string: hex(0x8a2a9e),
                 json_number: hex(0x0b5f8f),
@@ -120,8 +140,8 @@ impl Palette {
         }
         (p.accent, p.on_accent) = accent_with_text(p.accent);
         p.selection_tint = match mode {
-            ThemeMode::Dark => mix(p.accent, p.panel, 0.28),
-            ThemeMode::Light => mix(p.accent, p.panel, 0.16),
+            ThemeMode::Dark => mix(p.accent, p.canvas, 0.27),
+            ThemeMode::Light => mix(p.accent, p.canvas, 0.14),
         };
         if custom.is_some() {
             let surfaces = [p.canvas, p.panel, p.raised, p.hover, p.selection_tint];
@@ -143,11 +163,11 @@ impl Palette {
 
         v.override_text_color = None;
         v.weak_text_color = Some(self.text_secondary);
-        v.panel_fill = self.panel;
+        v.panel_fill = self.canvas;
         v.window_fill = self.raised;
-        v.window_stroke = Stroke::new(1.0, self.divider);
-        v.window_corner_radius = CornerRadius::same(10);
-        v.menu_corner_radius = CornerRadius::same(8);
+        v.window_stroke = Stroke::new(1.0, self.control_outline);
+        v.window_corner_radius = CornerRadius::same(4);
+        v.menu_corner_radius = CornerRadius::same(RADIUS);
         v.window_shadow = Shadow {
             offset: [0, 8],
             blur: 28,
@@ -162,7 +182,7 @@ impl Palette {
         };
         v.faint_bg_color = self.raised;
         v.extreme_bg_color = self.canvas;
-        v.text_edit_bg_color = Some(if dark { self.canvas } else { self.panel });
+        v.text_edit_bg_color = Some(self.canvas);
         v.hyperlink_color = self.focus;
         v.warn_fg_color = self.modified;
         v.error_fg_color = self.danger;
@@ -172,16 +192,16 @@ impl Palette {
         v.selection.stroke = Stroke::new(1.0, self.focus);
         v.disabled_alpha = 0.45;
 
-        let radius = CornerRadius::same(6);
+        let radius = CornerRadius::same(RADIUS);
         let w = &mut v.widgets;
-        w.noninteractive.bg_fill = self.panel;
-        w.noninteractive.weak_bg_fill = self.panel;
+        w.noninteractive.bg_fill = self.canvas;
+        w.noninteractive.weak_bg_fill = self.canvas;
         w.noninteractive.bg_stroke = Stroke::new(1.0, self.divider);
         w.noninteractive.fg_stroke = Stroke::new(1.0, self.text);
         w.noninteractive.corner_radius = radius;
 
         w.inactive.bg_fill = v.text_edit_bg_color.unwrap_or(self.canvas);
-        w.inactive.weak_bg_fill = self.raised;
+        w.inactive.weak_bg_fill = self.canvas;
         w.inactive.bg_stroke = Stroke::new(1.0, self.control_outline);
         w.inactive.fg_stroke = Stroke::new(1.0, self.text);
         w.inactive.corner_radius = radius;
@@ -194,15 +214,22 @@ impl Palette {
             state.corner_radius = radius;
             state.expansion = 0.0;
         }
+        // Sheets draw their own rules, and cells touch.
+        v.table.cell_margin = egui::Margin::ZERO;
+        v.table.column_stroke = Stroke::NONE;
+        v.table.resize_stroke = Some(Stroke::NONE);
+        v.table.header_stroke = Stroke::NONE;
+        v.table.row_stroke = Stroke::NONE;
+        v.table.outer_stroke = Stroke::NONE;
         style.visuals = v;
 
         let s = &mut style.spacing;
         s.item_spacing = egui::vec2(8.0, 6.0);
         s.button_padding = egui::vec2(12.0, 5.0);
-        s.interact_size = egui::vec2(40.0, 30.0);
+        s.interact_size = egui::vec2(40.0, 32.0);
         s.icon_width = 16.0;
         s.icon_width_inner = 9.0;
-        s.icon_spacing = 6.0;
+        s.icon_spacing = 8.0;
         s.window_margin = egui::Margin::same(20);
         s.menu_margin = egui::Margin::same(6);
         s.scroll.bar_width = 8.0;
@@ -344,40 +371,6 @@ pub fn readable_on(color: Color32, backgrounds: &[Color32], mode: ThemeMode) -> 
         .unwrap_or(target)
 }
 
-/// The 1 px spectral line under the top bar: transparent, violet, blue,
-/// transparent (the 1.x gradient), drawn as a mesh with vertex colours.
-pub fn paint_spectral_line(painter: &Painter, rect: Rect, mode: ThemeMode) {
-    let alpha = match mode {
-        ThemeMode::Dark => 0.9,
-        ThemeMode::Light => 0.8,
-    };
-    let violet = Color32::from_rgba_unmultiplied(168, 85, 247, (255.0 * alpha) as u8);
-    let blue = Color32::from_rgba_unmultiplied(59, 130, 246, (255.0 * alpha) as u8);
-    let stops = [
-        (0.0, Color32::TRANSPARENT),
-        (1.0 / 3.0, violet),
-        (2.0 / 3.0, blue),
-        (1.0, Color32::TRANSPARENT),
-    ];
-    let mut mesh = Mesh::default();
-    for (i, &(t, color)) in stops.iter().enumerate() {
-        let x = egui::lerp(rect.left()..=rect.right(), t);
-        for y in [rect.top(), rect.bottom()] {
-            mesh.vertices.push(Vertex {
-                pos: egui::pos2(x, y),
-                uv: WHITE_UV,
-                color,
-            });
-        }
-        if i > 0 {
-            let base = (i as u32 - 1) * 2;
-            mesh.add_triangle(base, base + 1, base + 2);
-            mesh.add_triangle(base + 1, base + 2, base + 3);
-        }
-    }
-    painter.add(mesh);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,12 +406,18 @@ mod tests {
                 at_least(p.control_outline, bg, 3.0);
             }
             at_least(p.on_accent, p.accent, TEXT_CONTRAST);
+            at_least(Color32::WHITE, p.danger_fill, TEXT_CONTRAST);
             at_least(p.modified, p.modified_tint, TEXT_CONTRAST);
-            // The amber is a marker (bars, signs) on these, never body text.
-            for bg in [p.canvas, p.panel, p.raised] {
-                at_least(p.modified, bg, 3.0);
+            at_least(p.modified_ink, p.modified_tint, 7.0);
+            at_least(p.modified, p.canvas, TEXT_CONTRAST);
+            at_least(p.danger, p.danger_tint, TEXT_CONTRAST);
+            at_least(p.text, p.danger_tint, 7.0);
+            for bg in [p.canvas, p.panel] {
+                at_least(p.faint, bg, TEXT_CONTRAST);
             }
-            at_least(p.focus, p.selection_tint, TEXT_CONTRAST);
+            for text in [p.text, p.text_secondary, p.focus] {
+                at_least(text, p.selection_tint, TEXT_CONTRAST);
+            }
         }
     }
 
@@ -426,7 +425,7 @@ mod tests {
     fn default_accent_uses_the_design_values() {
         let dark = Palette::new(ThemeMode::Dark, DEFAULT_ACCENT);
         assert_eq!(dark.accent, hex(0x6c5ce7));
-        assert_eq!(dark.focus, hex(0x9d8ff5));
+        assert_eq!(dark.focus, hex(0xb8aeff));
         let light = Palette::new(ThemeMode::Light, DEFAULT_ACCENT);
         assert_eq!(light.accent, hex(0x5b4bd6));
         assert_eq!(light.on_accent, Color32::WHITE);

@@ -24,10 +24,10 @@ pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 pub const MAX_RECENT_GAMES: usize = 10;
 
 pub const DEFAULT_ACCENT: &str = "#6c5ce7";
-/// Interface fonts: the bundled Inter, or the system's UI font.
-pub const APP_FONTS: [&str; 2] = ["inter", "system"];
-/// Monospace fonts: the bundled JetBrains Mono, or the system's.
-pub const MONO_FONTS: [&str; 2] = ["jetbrains-mono", "system"];
+/// Interface fonts: the bundled IBM Plex Sans, or the system's UI font.
+pub const APP_FONTS: [&str; 2] = ["plex", "system"];
+/// Monospace fonts: the bundled IBM Plex Mono, or the system's.
+pub const MONO_FONTS: [&str; 2] = ["plex-mono", "system"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -60,7 +60,7 @@ pub struct Prefs {
     pub update_mode: UpdateMode,
     /// Seconds a toast without an action stays up.
     pub notification_duration: u32,
-    /// Seconds a confirmation stays in the status line.
+    /// Seconds a confirmation stays in the bottom bar.
     pub status_flash_duration: u32,
     pub table_page_size: u32,
     // Appearance

@@ -33,9 +33,9 @@ const PARAM_LABELS: [&str; 8] = [
     "Max HP",
     "Max MP",
     "Attack",
-    "Defense",
-    "M.Attack",
-    "M.Defense",
+    "Defence",
+    "Magic attack",
+    "Magic defence",
     "Agility",
     "Luck",
 ];
@@ -127,7 +127,7 @@ impl RpgMakerVxaPlugin {
                         let bonus = val.as_int().unwrap_or(0);
                         stats.push(Stat {
                             key: format!("{}_plus", PARAM_KEYS[i]),
-                            label: format!("{} Bonus", PARAM_LABELS[i]),
+                            label: format!("{} bonus", PARAM_LABELS[i]),
                             current: bonus as f64,
                             max: None,
                         });

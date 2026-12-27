@@ -15,7 +15,7 @@
 //!   Ctrl+Shift+C its path. The same commands are in each row's context
 //!   menu.
 //! - An edit is read as JSON, else kept as text (1.x's JsonNode), and goes
-//!   through `Document::apply`, so it is listed in the changes pane.
+//!   through `Document::apply`, so it is listed in the bottom bar.
 
 use super::cells;
 use crate::editor::humanize::humanize_path;
@@ -26,8 +26,7 @@ use crate::tasks::{self, Task};
 use crate::theme::{palette, Palette};
 use crate::widgets;
 use egui::{
-    Align, Align2, Color32, EventFilter, FontId, Id, Key, Layout, Modifiers, Rect, RichText, Sense,
-    Ui, WidgetInfo,
+    Align2, Color32, EventFilter, FontId, Id, Key, Modifiers, Rect, RichText, Sense, Ui, WidgetInfo,
 };
 use egui_phosphor::regular as icon;
 use serde_json::Value;
@@ -35,8 +34,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 const BASE: &str = "/raw";
-const ROW_H: f32 = 24.0;
-const INDENT: f32 = 16.0;
+const ROW_H: f32 = 29.0;
+const INDENT: f32 = 24.0;
+const MAX_WIDTH: f32 = 900.0;
 /// Expand all opens levels while the tree stays at or under this many rows.
 pub const EXPAND_ALL_MAX_ROWS: usize = 100_000;
 
@@ -319,7 +319,7 @@ fn value_color(p: &Palette, value: &Value) -> Color32 {
     }
 }
 
-/// The label a raw edit gets in the changes pane and the undo tooltip.
+/// The label a raw edit gets in the bottom bar and the undo tooltip.
 pub fn edit_label(doc: &Document, pointer: &str) -> String {
     let root = doc.get(BASE).unwrap_or(&Value::Null);
     let dotted = rawtree::dotted_path(root, BASE, pointer);
@@ -346,8 +346,44 @@ pub fn ui(
     let editable = doc.is_editable(BASE);
     let tree_id = Id::unique("raw_tree");
 
-    // Header: search status, match navigation, then the tree commands.
-    ui.horizontal(|ui| {
+    super::sheet::heading(ui, "Raw", |ui| {
+        if ui
+            .button("Expand all")
+            .on_hover_text(format!(
+                "Open every level, up to {} rows",
+                cells::group(EXPAND_ALL_MAX_ROWS as i64)
+            ))
+            .clicked()
+        {
+            let root = doc.get(BASE).unwrap_or(&Value::Null);
+            let all = rawtree::expand_all(root, BASE, &state.filters, EXPAND_ALL_MAX_ROWS);
+            if all.levels < all.depth {
+                out.flash = Some(format!(
+                    "Opened {} of {} levels ({} rows). Search to reach deeper values.",
+                    all.levels + 1,
+                    all.depth + 1,
+                    cells::group(all.rows as i64)
+                ));
+            }
+            state.expanded = all.expanded;
+            state.touch();
+        }
+        if ui.button("Collapse all").clicked() {
+            state.expanded.clear();
+            state.touch();
+        }
+        if ui
+            .button("Copy raw")
+            .on_hover_text("Copy the whole raw save as JSON")
+            .clicked()
+        {
+            let root = doc.get(BASE).unwrap_or(&Value::Null);
+            let text = serde_json::to_string_pretty(root).unwrap_or_default();
+            let size = super::format_size(text.len() as u64);
+            ui.ctx().copy_text(text);
+            out.flash = Some(format!("Copied the raw save ({size}) as JSON."));
+        }
+        ui.add_space(8.0);
         if state.running.is_some() {
             widgets::busy(ui, "Searching…");
         } else if let Some(result) = state.active_result() {
@@ -375,71 +411,23 @@ pub fn ui(
                     state.go_to_match(true);
                 }
             });
-        } else {
-            let total = state.rows.len();
-            ui.label(widgets::meta(
-                &p,
-                format!("{} rows shown", cells::group(total as i64)),
-            ));
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(widgets::icon_text_button(icon::COPY, "Copy raw"))
-                .accessible_name("Copy raw")
-                .on_hover_text("Copy the whole raw save as JSON")
-                .clicked()
-            {
-                let root = doc.get(BASE).unwrap_or(&Value::Null);
-                let text = serde_json::to_string_pretty(root).unwrap_or_default();
-                let size = super::format_size(text.len() as u64);
-                ui.ctx().copy_text(text);
-                out.flash = Some(format!("Copied the raw save ({size}) as JSON."));
-            }
-            if ui
-                .add(widgets::icon_text_button(
-                    icon::ARROWS_IN_LINE_VERTICAL,
-                    "Collapse all",
-                ))
-                .accessible_name("Collapse all")
-                .clicked()
-            {
-                state.expanded.clear();
-                state.touch();
-            }
-            if ui
-                .add(widgets::icon_text_button(
-                    icon::ARROWS_OUT_LINE_VERTICAL,
-                    "Expand all",
-                ))
-                .accessible_name("Expand all")
-                .on_hover_text(format!(
-                    "Open every level, up to {} rows",
-                    cells::group(EXPAND_ALL_MAX_ROWS as i64)
-                ))
-                .clicked()
-            {
-                let root = doc.get(BASE).unwrap_or(&Value::Null);
-                let all = rawtree::expand_all(root, BASE, &state.filters, EXPAND_ALL_MAX_ROWS);
-                if all.levels < all.depth {
-                    out.flash = Some(format!(
-                        "Opened {} of {} levels ({} rows). Search to reach deeper values.",
-                        all.levels + 1,
-                        all.depth + 1,
-                        cells::group(all.rows as i64)
-                    ));
-                }
-                state.expanded = all.expanded;
-                state.touch();
-            }
-        });
     });
     if renpy {
         ui.horizontal(|ui| {
             let before = state.filters;
-            ui.checkbox(&mut state.filters.hide_renpy_dialogs, "Hide Ren'Py dialogs")
-                .on_hover_text("Hide story objects: events, quests, gallery entries and dialogs");
-            ui.checkbox(&mut state.filters.hide_renpy_vars, "Hide Ren'Py variables")
-                .on_hover_text("Hide Ren'Py's own state: _ keys, renpy.* and the rollback log");
+            widgets::checkbox(
+                ui,
+                &mut state.filters.hide_renpy_dialogs,
+                "Hide Ren'Py dialogs",
+            )
+            .on_hover_text("Hide story objects: events, quests, gallery entries and dialogs");
+            widgets::checkbox(
+                ui,
+                &mut state.filters.hide_renpy_vars,
+                "Hide Ren'Py variables",
+            )
+            .on_hover_text("Hide Ren'Py's own state: _ keys, renpy.* and the rollback log");
             if state.filters != before {
                 state.touch();
             }
@@ -448,7 +436,7 @@ pub fn ui(
     if editable {
         cells::note(
             ui,
-            "Double-click a value or press Enter to edit it. Input is read as JSON; anything else is kept as text.",
+            "Double-click a value, or press Enter on it, to edit. Input is read as JSON; anything else is kept as text.",
         );
     } else {
         cells::note(
@@ -461,6 +449,10 @@ pub fn ui(
 
     // Keyboard, while the tree has focus.
     let tree_focused = ui.memory(|m| m.has_focus(tree_id));
+    if tree_focused {
+        // The current row is marked instead.
+        widgets::draws_own_ring(ui.ctx(), tree_id);
+    }
     if tree_focused && state.editing.is_none() {
         keyboard(ui, doc, state, editable, tree_id, out);
         state.refresh(doc);
@@ -487,6 +479,23 @@ pub fn ui(
         };
         ui.label(RichText::new(text).color(p.text_secondary));
         return;
+    }
+
+    let table_w = ui.available_width().min(MAX_WIDTH);
+    let key_w = (table_w / 2.0).floor();
+    ui.spacing_mut().item_spacing.y = 0.0;
+    super::sheet::top_rule(ui, table_w);
+    let (head, _) =
+        ui.allocate_exact_size(egui::vec2(table_w, super::sheet::HEAD_H), Sense::hover());
+    super::sheet::bottom_line(ui, &p, head);
+    for (x, text) in [(0.0, "Key"), (key_w, "Value")] {
+        ui.painter().text(
+            egui::pos2(head.left() + x + cells::PAD, head.center().y),
+            Align2::LEFT_CENTER,
+            text,
+            role::label().resolve(ui.style()),
+            p.text_secondary,
+        );
     }
 
     // Scroll so the cursor is visible.
@@ -517,8 +526,7 @@ pub fn ui(
     let root = doc.get(BASE).unwrap_or(&Value::Null);
 
     let output = scroll.show_rows(ui, row_h, state.rows.len(), |ui, range| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let width = ui.available_width().max(ui.clip_rect().width());
+        let width = table_w;
         for i in range {
             let row = &state.rows[i];
             let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), Sense::hover());
@@ -533,31 +541,34 @@ pub fn ui(
 
             // Background: cursor, match, hover.
             let painter = ui.painter_at(rect);
+            let value_rect =
+                Rect::from_min_max(egui::pos2(rect.left() + key_w, rect.top()), rect.max);
+            let changed = state.changed.contains(&row.pointer);
             if is_cursor {
-                painter.rect_filled(rect, 3, p.selection_tint);
-                if tree_focused {
-                    painter.rect_filled(
-                        Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height())),
-                        0,
-                        p.focus,
-                    );
-                }
+                painter.rect_filled(rect, 0, p.selection_tint);
             } else if response.hovered() {
-                painter.rect_filled(rect, 3, p.hover);
+                painter.rect_filled(rect, 0, p.panel);
+            }
+            if changed && !row.kind.is_container() {
+                painter.rect_filled(value_rect, 0, p.modified_tint);
+            }
+            super::sheet::bottom_line(ui, &p, rect);
+            super::sheet::left_line(ui, &p, value_rect);
+            if is_cursor && tree_focused {
+                painter.rect_stroke(
+                    rect,
+                    0,
+                    egui::Stroke::new(2.0, p.focus),
+                    egui::StrokeKind::Inside,
+                );
             }
             // A search match gets a find-style highlight behind its text,
             // filled in once the text is laid out.
             let highlight = painter.add(egui::Shape::Noop);
-            if state.changed.contains(&row.pointer) {
-                cells::modified_bar(
-                    ui,
-                    Rect::from_min_size(
-                        rect.min + egui::vec2(3.0, 0.0),
-                        egui::vec2(3.0, rect.height()),
-                    ),
-                );
-            }
-
+            let keys = painter.with_clip_rect(Rect::from_min_max(
+                rect.min,
+                egui::pos2(value_rect.left() - 4.0, rect.bottom()),
+            ));
             let mono = FontId::monospace(13.0);
             let x0 = rect.left() + 10.0 + row.depth as f32 * INDENT;
             let cy = rect.center().y;
@@ -573,44 +584,26 @@ pub fn ui(
                     } else {
                         icon::CARET_RIGHT
                     },
-                    FontId::new(12.0, crate::fonts::icons()),
-                    p.text_secondary,
+                    FontId::new(13.0, crate::fonts::icons()),
+                    p.text,
                 );
             }
-            let key_color = if row.kind == Kind::Array || row.key.parse::<usize>().is_err() {
-                p.text
-            } else {
-                p.text_secondary
-            };
-            let key_rect = painter.text(
-                egui::pos2(x0 + 18.0, cy),
+            let key_rect = keys.text(
+                egui::pos2(x0 + 28.0, cy),
                 Align2::LEFT_CENTER,
                 &row.key,
                 mono.clone(),
-                key_color,
+                p.text,
             );
             let summary = if row.kind.is_container() {
                 container_text(row.kind, row.children)
             } else {
                 value_text(value)
             };
-            if !row.kind.is_container() {
-                painter.text(
-                    egui::pos2(key_rect.right(), cy),
-                    Align2::LEFT_CENTER,
-                    ":",
-                    mono.clone(),
-                    p.text_secondary,
-                );
-            }
-            let vx = key_rect.right() + 14.0;
+            let vx = value_rect.left() + 12.0;
             if editing_here {
                 if let Some((_, text)) = state.editing.as_mut() {
-                    let right = rect.right().min(ui.clip_rect().right()) - 8.0;
-                    let field = Rect::from_min_max(
-                        egui::pos2(vx - 4.0, rect.top() + 1.0),
-                        egui::pos2(right.max(vx + 120.0), rect.bottom() - 1.0),
-                    );
+                    let field = value_rect.shrink2(egui::vec2(1.0, 1.0));
                     let label = format!("Edit {}", rawtree::dotted_path(root, BASE, &row.pointer));
                     let r = ui
                         .scope_builder(egui::UiBuilder::new().max_rect(field), |ui| {
@@ -620,7 +613,7 @@ pub fn ui(
                                 egui::TextEdit::singleline(text)
                                     .id(Id::unique("raw_edit"))
                                     .font(egui::TextStyle::Monospace)
-                                    .margin(egui::Margin::symmetric(4, 0))
+                                    .margin(egui::Margin::symmetric(11, 0))
                                     .align(Align2::LEFT_CENTER),
                             )
                         })
@@ -638,49 +631,71 @@ pub fn ui(
                     }
                 }
             } else if row.kind.is_container() {
-                let open = if row.kind == Kind::Array {
-                    "[…]"
+                // A closed node with changes inside says so.
+                let color = if changed && !row.expanded {
+                    p.modified
                 } else {
-                    "{…}"
+                    p.text_secondary
                 };
-                let r = painter.text(
-                    egui::pos2(vx - 4.0, cy),
-                    Align2::LEFT_CENTER,
-                    open,
-                    mono.clone(),
-                    p.text_secondary,
-                );
+                let text = if changed && !row.expanded {
+                    format!("{summary}, changed inside")
+                } else {
+                    summary.clone()
+                };
                 painter.text(
-                    egui::pos2(r.right() + 8.0, cy),
+                    egui::pos2(vx, cy),
                     Align2::LEFT_CENTER,
-                    &summary,
-                    FontId::new(12.5, egui::FontFamily::Proportional),
-                    p.text_secondary,
+                    text,
+                    mono.clone(),
+                    color,
                 );
             } else {
-                painter.text(
-                    egui::pos2(vx - 4.0, cy),
+                let r = painter.text(
+                    egui::pos2(vx, cy),
                     Align2::LEFT_CENTER,
                     &summary,
-                    mono.clone(),
-                    value_color(&p, value),
+                    if changed {
+                        FontId::new(13.0, crate::fonts::mono_semibold())
+                    } else {
+                        mono.clone()
+                    },
+                    if changed {
+                        p.modified_ink
+                    } else {
+                        value_color(&p, value)
+                    },
                 );
+                if changed {
+                    let was = match doc.original(&row.pointer) {
+                        Some(v) if !Kind::of(v).is_container() => value_text(v),
+                        Some(_) => "a list".into(),
+                        None => "not set".into(),
+                    };
+                    painter.text(
+                        egui::pos2(r.right() + 8.0, cy),
+                        Align2::LEFT_CENTER,
+                        format!("was {was}"),
+                        mono.clone(),
+                        p.modified,
+                    );
+                }
             }
 
             if row.is_match {
+                // The match may be in the key or the value of a leaf.
                 let end = if row.kind.is_container() {
-                    key_rect.right()
+                    key_rect.right().min(value_rect.left() - 6.0)
                 } else {
                     let galley = painter.layout_no_wrap(summary.clone(), mono.clone(), p.text);
-                    (vx - 4.0 + galley.size().x).min(rect.right())
+                    (vx + galley.size().x).min(rect.right() - 6.0)
                 };
                 let r = Rect::from_min_max(
-                    egui::pos2(key_rect.left() - 3.0, rect.top() + 2.0),
-                    egui::pos2(end + 3.0, rect.bottom() - 2.0),
+                    egui::pos2(key_rect.left() - 4.0, rect.top() + 4.0),
+                    egui::pos2(end + 4.0, rect.bottom() - 4.0),
                 );
                 painter.set(
                     highlight,
-                    egui::Shape::rect_filled(r, 3, crate::theme::mix(p.focus, p.canvas, 0.26)),
+                    egui::Shape::rect_filled(r, 2, crate::theme::mix(p.focus, p.canvas, 0.3)),
                 );
             }
 

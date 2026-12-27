@@ -222,9 +222,18 @@ impl RpgMakerMvPlugin {
             let mp = actor_val.get("_mp").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let tp = actor_val.get("_tp").and_then(|v| v.as_f64()).unwrap_or(0.0);
 
-            // Parameter base values
+            // Permanent bonuses, which the game adds to the class's stats.
             let param_base = actor_val.get("_paramPlus").and_then(|v| unwrap_array(v));
-            let param_labels = ["Max HP", "Max MP", "ATK", "DEF", "MAT", "MDF", "AGI", "LUK"];
+            let param_labels = [
+                "Max HP",
+                "Max MP",
+                "Attack",
+                "Defence",
+                "Magic attack",
+                "Magic defence",
+                "Agility",
+                "Luck",
+            ];
             let param_keys = ["mhp", "mmp", "atk", "def", "mat", "mdf", "agi", "luk"];
 
             let mut stats = vec![
@@ -253,7 +262,7 @@ impl RpgMakerMvPlugin {
                     if i < param_keys.len() {
                         stats.push(Stat {
                             key: param_keys[i].to_string(),
-                            label: param_labels[i].to_string(),
+                            label: format!("{} bonus", param_labels[i]),
                             current: param.as_f64().unwrap_or(0.0),
                             max: None,
                         });
