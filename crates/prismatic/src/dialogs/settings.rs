@@ -1448,8 +1448,8 @@ mod tests {
         );
         let groups = group_licences(list);
         let crates: Vec<&String> = groups.iter().flat_map(|g| &g.crates).collect();
-        assert!(crates.iter().any(|c| c.starts_with("egui ")));
-        assert!(crates.iter().any(|c| c.starts_with("egui-phosphor ")));
+        assert!(crates.iter().any(|c| *c == "egui"));
+        assert!(crates.iter().any(|c| *c == "egui-phosphor"));
         // Our own GPL crates are not third-party.
         assert!(!crates.iter().any(|c| c.starts_with("prismatic")));
         let mut names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();

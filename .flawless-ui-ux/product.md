@@ -10,7 +10,7 @@ The core promise is that a save is never lost. Every write is preceded by a back
 
 ## Platforms and stack
 
-- Windows and Linux desktop. No macOS target today. *(confirmed)*
+- Windows, Linux and macOS desktop. *(macOS since the user request of 2026-12-27)*
 - Being rewritten from Tauri + Svelte to native Rust with egui. The Rust engine code is kept. *(confirmed, user request)*
 
 ## Supported engines
